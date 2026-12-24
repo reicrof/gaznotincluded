@@ -26,6 +26,18 @@ Use **Host a room**, then share the code shown in the ready room. Guests choose 
 
 For an existing direct server certificate setup, run `./Play.sh --host --cert /path/cert.pem --key /path/key.pem --port 42000`. On each guest run `./Play.sh --connect HOST --ca /path/ca.pem --port 42000` with a hostname or address covered by that certificate. Keep the host key private.
 
+To test relay routing, run `./Play.sh --join CODE --relay --net-stats` with the host’s actual code. The console reports the path Fieldwork established for each peer. Leave out `--relay` for normal room-code routing. Everyone needs the updated game because the network protocol changed.
+
+### Guest controls and network diagnostics
+
+Guests see movement, aiming, recoil and muzzle flashes locally. The host determines impacts, health, inventory, purchases and revives. The guest replays unacknowledged movement for up to 300 ms and blends small corrections. The movement estimate clips against the fixed lodge. Moving furniture, ramps and vehicle contacts can still cause corrections when the host resolves them.
+
+The game sends a sequenced movement sample each tick. Reliable requests carry individual actions, including trigger presses, item use, purchases and lobby changes. The host checks each request against the current run and processes queued actions in order. It stops applying a guest’s held controls after 15 ticks without fresh input.
+
+Every three ticks the host publishes a complete player and robot update for each guest, with that guest’s inventory. Separate updates carry furniture, dropped items and active smoke or fire. Each group refreshes on change and at least every 15 ticks during play. Guests discard out-of-order updates and clear predictions on run changes.
+
+Use `--net-stats` to log round-trip time, jitter, bytes transferred and sampled queue depth. On a guest, `ack` is the mean delay from sending movement to receiving a host acknowledgment. `age` and `maxGap` measure ticks since the last update and the longest gap between updates. `maxCorrection` measures blended position corrections in metres. `snaps` counts larger position adjustments, including test teleports.
+
 ## Source checkout
 
 Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. Override it with `FIELDWORK=/absolute/path`. The Makefile takes an isolated archive of the pinned Fieldwork revision and applies the matching changes in `engine/fieldwork.patch`. It uses the existing Linux SDK dependencies. The patch mirrors changes already applied to the shared engine. Do not apply it a second time there.
@@ -33,6 +45,9 @@ Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. O
 - `make test` runs deterministic headless game checks. `./Play.sh --test --threaded` repeats them with threaded physics.
 - `./Play.sh --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
 - `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1 using Fieldwork's development certificates in build/release/local-net. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
+- `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
+- `python3 -B tests/coop.py 9 --impaired --threaded` runs nine guests through the pinned Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering. Direct tests use the same development certificates as the short loopback check.
+- `python3 -B tests/coop.py 9 --relay` launches the existing Rust binary on loopback with a temporary certificate and configuration. It checks the actual relay path at both ends. The default binary is `../RoomDirectory/target/release/room-directory`. Set `ROOM_DIRECTORY` to override the path. This test requires OpenSSL and does not contact the public service.
 - `make package` prepares dist/Grenville and its compressed archive.
 - `./Play.sh --preview 1` opens a brief hands-off preview of the snowy lodge. Modes 2–8 show the ready room, first person, survivor selection, combat, store, settings and class selection.
 - `./Play.sh --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire.
@@ -51,4 +66,4 @@ This is a new game implementation built from the design documents. The GLB libra
 
 Characters use articulated mesh sections and procedural IK. Extreme poses may reveal seams or clipping. The feet follow the stride cycle and do not yet plant against individual steps or slopes. The cloud layer and depth and height fog are shader effects.
 
-Vehicle handling is simplified. Weapons and melee use sampled collision. The host owns game state. Loopback tests do not exercise the public directory or poor network conditions. Vehicle suspension, the remaining debug tools, other platforms and final balancing are still open.
+Vehicle handling is simplified. Weapons and melee use sampled collision. The host owns game state. Local tests cover simulated poor network conditions and a local relay. Public internet routing and play between physical machines still need a playtest. Vehicle suspension, the remaining debug tools, other platforms and final balancing are still open.

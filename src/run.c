@@ -336,6 +336,23 @@ static void quad(App *g)
             q->speed *= .6;
          }
 }
+V walk_velocity(Player *p, const Cmd *c)
+{
+   V move = unit(add(mul(forward(c->yaw), c->move), mul(right(c->yaw), c->strafe)));
+   p->walk = c->move || c->strafe;
+   if (!c->run)
+      p->tired = false;
+   p->rest = fmaxf(0, p->rest - DT);
+   bool sprint = c->run && p->walk && p->stamina > 0 && !p->tired && !p->rest && !p->hold;
+   p->stamina = clamp(p->stamina + DT * (sprint ? -.2 : p->rest ? 0 : .2), 0, 1);
+   if (sprint && p->stamina < .0001)
+   {
+      p->tired = true;
+      p->rest = 3;
+      p->stamina = 0;
+   }
+   return mul(move, sprint ? 6.72 : p->hold ? 2.5 : 4.2);
+}
 static void player_tick(App *g, int i)
 {
    Player *p = &g->m.player[i];
@@ -378,20 +395,7 @@ static void player_tick(App *g, int i)
    weapons(g, i);
    if (p->seat)
       return;
-   V move = unit(add(mul(forward(p->yaw), c->move), mul(right(p->yaw), c->strafe)));
-   p->walk = c->move || c->strafe;
-   if (!c->run)
-      p->tired = false;
-   p->rest = fmaxf(0, p->rest - DT);
-   bool sprint = c->run && p->walk && p->stamina > 0 && !p->tired && !p->rest && !p->hold;
-   p->stamina = clamp(p->stamina + DT * (sprint ? -.2 : p->rest ? 0 : .2), 0, 1);
-   if (sprint && p->stamina < .0001)
-   {
-      p->tired = true;
-      p->rest = 3;
-      p->stamina = 0;
-   }
-   V speed = mul(move, sprint ? 6.72 : p->hold ? 2.5 : 4.2);
+   V speed = walk_velocity(p, c);
    speed.y = fw_entity_velocity(g->reg, g->pawn[i]).y;
    fw_solid_contacts_t contacts = fw_body_solid_contacts(body(g, g->pawn[i]));
    for (unsigned j = 0; j < contacts.count; j++)
@@ -518,6 +522,8 @@ void simulate(App *g)
          {
             Cmd *c = &g->cmd[i];
             Player *p = &m->player[i];
+            if (p->role != c->role || p->avatar != c->avatar)
+               p->ready = 0;
             p->role = c->role;
             p->avatar = c->avatar;
             if (c->actions & READY)

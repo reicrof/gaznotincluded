@@ -176,7 +176,9 @@ static void update(fw_game_t *game, bool paused)
       g->style = 0;
    }
    receive(g);
-   if (g->opts.autoPlay)
+   if (g->opts.coopTest)
+      coop_check(g);
+   else if (g->opts.autoPlay)
       automatic(g);
    if (g->opts.defense)
       defense_check(g);
@@ -304,6 +306,16 @@ int main(int argc, char **argv)
          o.host = true;
       else if (!strcmp(a, "--autoplay"))
          o.autoPlay = true;
+      else if (!strcmp(a, "--coop-test"))
+         o.autoPlay = o.coopTest = true;
+      else if (!strcmp(a, "--local-directory") && j + 1 < argc)
+      {
+         o.directoryPort = atoi(argv[++j]);
+         if (o.directoryPort < 1024 || o.directoryPort > 65535)
+            return 2;
+      }
+      else if (!strcmp(a, "--net-stats"))
+         o.netStats = true;
       else if (!strcmp(a, "--relay"))
          o.relay = true;
       else if (!strcmp(a, "--connect") && j + 1 < argc)
@@ -333,11 +345,15 @@ int main(int argc, char **argv)
          return 2;
       }
    }
-   if ((o.autoPlay && (!o.headless || (!o.cert && !o.connect))) ||
+   if ((o.autoPlay && (!o.headless || (!o.cert && !o.connect && !o.directoryPort))) ||
+       (o.directoryPort && (!o.roots || (!o.host && !o.code) || o.connect || o.cert)) || (o.relay && !o.code) ||
        ((o.test || o.style) && (o.host || o.connect || o.code)) || (o.solo && (o.host || o.connect || o.code)) ||
        (o.host && (o.connect || o.code)) || (o.connect && o.code))
    {
-      fprintf(stderr, "Select one launch mode. Automated sessions require direct headless connections.\n");
+      fprintf(
+          stderr,
+          "Select one launch mode. Automated sessions require headless direct or local directory connections. --relay "
+          "requires --join.\n");
       return 2;
    }
    fw_hdr_t hdr = {.tone_mapper = FW_TONE_MAP_ACES, .exposure_ev = 0, .bloom_strength = .15, .bloom_threshold = 1};

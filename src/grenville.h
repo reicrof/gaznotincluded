@@ -308,16 +308,73 @@ enum
 typedef struct
 {
    int clients;
-   bool defense, test, headless, autoPlay, threaded, solo, host, relay;
+   bool defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest;
    int frames, style;
    const char *connect, *code, *cert, *key, *roots;
-   int port;
+   int port, directoryPort;
 } Launch;
 typedef struct
 {
    V last, travel;
    float stride, weight, air;
 } Gait;
+
+enum
+{
+   INPUT_HISTORY = 64,
+   REQUESTS = 32,
+   LOOT_PAGES = 4,
+   SCENE_PAGES = 2 + LOOT_PAGES,
+   LOOT_PER_PAGE = DROPS / LOOT_PAGES
+};
+typedef struct
+{
+   unsigned run, id;
+   bool lobby;
+   Cmd cmd;
+} Request;
+typedef struct
+{
+   Request items[REQUESTS];
+   unsigned head, count, last;
+} Requests;
+typedef struct
+{
+   unsigned tick;
+   size_t size;
+   uint8_t data[FW_NET_PAYLOAD];
+} ScenePage;
+typedef struct
+{
+   uint64_t sequence;
+   unsigned sent;
+   Cmd cmd;
+} Sample;
+typedef struct
+{
+   Sample history[INPUT_HISTORY];
+   uint64_t ack;
+   V error;
+   float vertical, kick, cooldown;
+   bool grounded;
+   int shownShots;
+   unsigned predictedAt, feedbackCount;
+} Prediction;
+typedef struct
+{
+   Match target;  // Latest authoritative state. Only the guest's display is smoothed.
+   Prediction prediction;
+   uint64_t seq, lastFrame, input[MAXP];
+   Cmd continuous[MAXP];
+   unsigned heard[MAXP], arrived, lastRun, requestId;
+   Requests requests[MAXP];  // Slot zero is the guest's outgoing queue.
+   ScenePage pages[SCENE_PAGES];
+   int blend, propBlend, lootBlend[LOOT_PAGES], lastRole, lastAvatar;
+   fw_net_path_t path[MAXP];
+   unsigned maxQueue, maxGap, rejected, ackSamples, snaps;
+   double ackMs;
+   float maxCorrection;
+} Multiplayer;
 typedef struct
 {
    fw_game_t *game;
@@ -357,16 +414,14 @@ typedef struct
    fw_net_t *net;
    fw_peer_t peers[MAXP];
    bool guest, connected;
-   unsigned seq, stamp[48];
-   int port;
+   Multiplayer mp;
    bool toggle, aiming;
-   unsigned char packet[24576];
-   int filled;
    bool leave;
    int lastSeat;
    float sfx, uiVol, nameSize;
    char prefs[1024];
-   int checks;
+   int checks, coopSteps;
+   unsigned readyRun;
    unsigned testStart;
 } App;
 static inline bool playing(App *g)
@@ -432,7 +487,7 @@ void lobby(App *g);
 void simulate(App *g);
 void cue(App *g, V a, V b, int kind, int sound);
 void effect(App *g, Effect e);
-void emit(App *g, Effect e);
+void emit(App *g, Effect e, int except);
 bool network(App *g);
 void close_net(App *g);
 void transmit(App *g);
@@ -461,7 +516,13 @@ void enemies(App *g);
 void begin_wave(App *g);
 void interact(App *g, int i);
 void send_cmd(App *g, Cmd c);
+V walk_velocity(Player *p, const Cmd *c);
+void client_tick(App *g, Cmd c);
+void reconcile(App *g, uint64_t ack, bool snap);
+void local_flash(App *g, Player *p);
+bool network_checks(void);
 void defense_check(App *g);
+void coop_check(App *g);
 V flight(App *g, Robot *r, V goal);
 
 void visuals_tick(App *g);

@@ -307,7 +307,9 @@ void weapons(App *g, int i)
    V muzzle = add(add(o, mul(d, .42)), add(mul(right(p->yaw), p->aim ? 0 : .105f), up(-.1)));
    V reach = sub(muzzle, o);
    Hit close = sample(g, o, unit(reach), len(reach), .025f, BOT, -1);
-   cue(g, muzzle, muzzle, 5, gun <= SNUB ? 0 : gun >= BENELLI ? 2 : 1);
+   Effect flash = {muzzle, muzzle, 5, gun <= SNUB ? 0 : gun >= BENELLI ? 2 : 1, 0};
+   effect(g, flash);
+   emit(g, flash, i); // The firing guest plays this locally and reconciles the shot count.
    if (close.what)
    {
       if (impact(g, close, i, gun, 0))

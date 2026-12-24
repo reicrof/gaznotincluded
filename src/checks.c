@@ -199,6 +199,7 @@ void test_tick(App *g)
    {
       case 1:
       {
+         CHECK(network_checks());
          for (int library = 0; library < 2; library++)
          {
             FILE *f = fopen(library ? "assets/motion.glb" : "assets/grenville.glb", "rb");
@@ -424,4 +425,213 @@ void defense_check(App *g)
    }
    if (best < 28)
       g->local.actions = DOWN;
+}
+
+// Two real networked runs. The fixture positions the party, shortens breaks
+// and stocks magazines. Every robot in the first run dies from normal gameplay.
+static void face(App *g, V target)
+{
+   Player p = *self(g);
+   aim(&p, target);
+   g->yaw = p.yaw;
+   g->pitch = p.pitch;
+}
+
+void coop_check(App *g)
+{
+   Match *m = &g->m;
+   Player *p = self(g);
+   unsigned t = m->ticks;
+   if (g->now > 24000)
+   {
+      fprintf(stderr, "Co-op timeout in run %u wave %d with %d enemies\n", m->run, m->wave, left(g));
+      fw_game_exit(g->game, 8);
+      return;
+   }
+   if (g->guest && !g->connected)
+      return;
+   if (!m->phase)
+   {
+      if (g->guest)
+      {
+         if (!p->ready && g->readyRun != m->run + 1)
+         {
+            g->local.actions |= READY;
+            g->readyRun = m->run + 1;
+         }
+      }
+      else
+      {
+         const char *code = fw_net_room_name(g->net);
+         if (*code && !g->testStart)
+         {
+            printf("Room %s\n", code);
+            g->testStart = g->now;
+         }
+         int n = 0;
+         for (int i = 1; i < MAXP; i++)
+            n += m->player[i].in && m->player[i].ready;
+         if (n == g->opts.clients)
+            g->local.actions |= GO;
+      }
+      return;
+   }
+   CHECK(m->count == g->opts.clients + 1);
+   if (m->phase == WIN || m->phase == LOSS)
+   {
+      CHECK(m->run == 1 ? m->phase == WIN && m->wave == 5 : m->phase == LOSS);
+      if (!g->testStart)
+      {
+         g->testStart = g->now;
+         int kills = 0, shots = 0;
+         for (int i = 0; i < MAXP; i++)
+         {
+            kills += m->player[i].kills;
+            shots += m->player[i].shots;
+         }
+         printf(
+             "Result run=%u wave=%d players=%d kills=%d shots=%d balance=%d\n",
+             m->run,
+             m->wave,
+             m->count,
+             kills,
+             shots,
+             m->balance);
+         if (m->run == 1)
+         {
+            CHECK(shots && kills && m->balance == 2);
+            if (g->guest)
+               CHECK(g->mp.ackSamples && g->mp.prediction.feedbackCount);
+         }
+         else
+         {
+            CHECK(!kills && !shots && !m->balance);
+            if (g->guest)
+               fw_game_exit(g->game, 0);
+         }
+      }
+      if (!g->guest && g->now - g->testStart > 75)
+      {
+         if (m->run == 1)
+            g->local.actions |= STOP;
+         else
+            fw_game_exit(g->game, 0);
+         g->testStart = 0;
+      }
+      return;
+   }
+   g->testStart = 0;
+   if (m->run == 2)
+   {
+      CHECK(!p->shots && !m->balance);
+      if (g->guest)
+         g->keys[FW_KEY_W] = t >= 10 && t < 32;
+      if (!g->guest && t == 80)
+      {
+         CHECK(m->player[1].pos.z < 1.5f);
+         printf("Second run guest movement confirmed\n");
+      }
+      if (!g->guest && t == 90)
+         for (int i = 0; i < MAXP; i++)
+            damage_player(g, i, 20, ZERO);
+      return;
+   }
+   if (m->phase == PREP)
+   {
+      if (!g->guest)
+      {
+         if (t == 3)
+         {
+            m->balance = 4;
+            fw_entity_teleport(g->reg, g->pawn[0], v(2.25, .91, -1), &ZERO);
+            fw_entity_teleport(g->reg, g->pawn[1], v(3.45, .91, -1), &ZERO);
+         }
+         if (t == 65)
+         {
+            CHECK(m->balance == 2 && m->player[1].gear[2].type == FRAG);
+            damage_player(g, 0, 20, ZERO);
+         }
+         if (t == 130)
+         {
+            CHECK(p->hp == 3);
+            fw_entity_teleport(g->reg, g->furn[1].id, v(3.45, .51, -2.34), &ZERO);
+         }
+         // Observe the actual impact, independent of friction or the chair settling.
+         if (t > 140 && m->player[1].shots)
+            for (int j = 0; j < COUNT(g->fx); j++)
+               if (g->fx[j].kind == 2 && len(sub(g->fx[j].a, m->prop[1].pos)) < .65f)
+                  g->coopSteps |= 8;
+         if (t == 215)
+         {
+            CHECK(m->player[1].shots == 1);
+            CHECK(g->coopSteps & 8);
+            fw_entity_teleport(g->reg, g->furn[1].id, g->furn[1].pos, &ZERO);
+            fw_entity_teleport(g->reg, g->pawn[0], v(-1.8, .91, 2), &ZERO);
+            fw_entity_teleport(g->reg, g->pawn[1], v(-.87, .91, 2), &ZERO);
+            printf("Guest purchase, revive and chair shot passed\n");
+            m->clock = 1;
+         }
+      }
+      else if (g->me == 1)
+      {
+         if (t >= 20 && t < 65 && !(g->coopSteps & 1))
+         {
+            face(g, STORE);
+            g->local.buy = FRAG;
+            g->coopSteps |= 1;
+         }
+         if (t >= 80 && t < 130 && !(g->coopSteps & 2))
+         {
+            face(g, add(m->player[0].pos, up(-.49)));
+            g->local.actions |= USE;
+            g->coopSteps |= 2;
+         }
+         if (t >= 165 && !(g->coopSteps & 4))
+         {
+            CHECK(m->balance == 2 && m->player[0].hp == 3 && m->prop[1].pos.x > 3);
+            face(g, add(m->prop[1].pos, up(-.04)));
+            g->local.actions |= DOWN;
+            g->coopSteps |= 4;
+         }
+      }
+      return;
+   }
+   if (m->phase == BREAK)
+   {
+      if (!g->guest && m->clock < 3570)
+      {
+         printf("Finished wave %d at tick %u\n", m->wave, t);
+         for (int i = 0; i < MAXP; i++)
+            if (m->player[i].in)
+               refill(m->player + i, false);
+         m->clock = 1;
+      }
+      return;
+   }
+   if (!p->hp)
+      return;
+   if (!held(p)->ammo)
+   {
+      if (!p->load && g->now % 12 == 0)
+         g->local.actions |= RELOAD;
+      return;
+   }
+   float best = g->guest ? 14 : 30;
+   int pick = -1;
+   for (int i = 0; i < ENEMIES; i++)
+   {
+      Robot *r = m->enemy + i;
+      if (!r->hp)
+         continue;
+      V pos = add(r->pos, up(botHeight(r->kind) * .35f));
+      float d = len(sub(pos, eye(p)));
+      if (d < best && (g->guest || clear(g, eye(p), pos)))
+      {
+         pick = i;
+         best = d;
+         face(g, pos);
+      }
+   }
+   if (pick >= 0 && g->now % 16 == 0)
+      g->local.actions |= DOWN;
 }

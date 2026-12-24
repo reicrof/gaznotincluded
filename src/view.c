@@ -90,7 +90,7 @@ void cue(App *g, V a, V b, int kind, int sound)
 {
    Effect e = {a, b, kind, sound, 0};
    effect(g, e);
-   emit(g, e);
+   emit(g, e, -1);
 }
 fw_camera_t camera(const fw_game_t *game, float alpha)
 {
