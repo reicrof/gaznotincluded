@@ -48,7 +48,10 @@ def trial(args, tmp, stack):
             time.sleep(.03)
         raise RuntimeError(f"Waiting for {pattern} in {log.name}: {log.read_text()}")
 
-    common = [str(BUILD / "grenville"), "--headless", "--coop-test", "--clients", str(args.guests)]
+    mode = "--playtest" if args.playtest else "--coop-test"
+    if args.continuity:
+        mode = "--continuity-test"
+    common = [str(BUILD / "grenville"), "--headless", mode, "--clients", str(args.guests)]
     if args.threaded:
         common += ["--threaded"]
     port = free_port()
@@ -74,11 +77,13 @@ def trial(args, tmp, stack):
                                        "--key", certs / "key.pem"])
         time.sleep(.25)
         guest = common + ["--connect", "127.0.0.1", "--ca", certs / "cert.pem"]
-    for i in range(args.guests):
+    if args.continuity:
+        wait_line(host, r"Waiting for (late player)")
+    for i in range(1 if args.continuity else args.guests):
         connect = list(guest)
         if not args.relay:
             endpoint = port
-            if args.impaired:
+            if args.impaired or args.continuity:
                 sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
                 sock.bind(("127.0.0.1", 0))
                 endpoint = sock.getsockname()[1]
@@ -86,8 +91,9 @@ def trial(args, tmp, stack):
             connect += ["--port", str(endpoint)]
         spawn(f"guest{i+1}", connect + ["--net-stats"])
 
-    deadline = time.monotonic() + 410
+    deadline = time.monotonic() + (960 if args.playtest else 410)
     last = ""
+    started_second = False
     while time.monotonic() < deadline:
         for name, proc, log in processes:
             if proc.poll() or (name == "directory" and proc.poll() is not None):
@@ -99,15 +105,28 @@ def trial(args, tmp, stack):
             print(output[len(last):], end="", flush=True)
             last = output
         if links:
+            blackout = False
+            if args.continuity:
+                blackout = output.count("Interrupt ") > output.count("Reservation ")
+                if "Waiting for intermission player" in output and not started_second:
+                    spawn("guest2", guest + ["--port", str(port), "--net-stats"])
+                    started_second = True
             for link in links:
-                link.pump(True, False, max_wait=0)
+                link.pump(not args.continuity, blackout, max_wait=0)
             time.sleep(.0005)
         else:
             time.sleep(.03)
     else:
         raise TimeoutError("Co-op trial did not finish")
     expected = re.findall(r"^Result .+$", host.read_text(), re.M)
-    assert len(expected) == 2 and "wave=5" in expected[0] and "run=2" in expected[1], expected
+    if args.continuity:
+        assert started_second and len(expected) == 1 and "resumed=1" in expected[0]
+        assert host.read_text().count("Reservation ") == 2 and links[0].dropped > 0
+    elif args.playtest:
+        assert len(expected) == 1 and "wave=5" in expected[0] and "victory" in expected[0], expected
+        assert host.read_text().count("Intermission complete after 3600 ticks") == 4
+    else:
+        assert len(expected) == 2 and "wave=5" in expected[0] and "run=2" in expected[1], expected
     path = "relay" if args.relay else "direct"
     assert host.read_text().count("path=" + path) >= args.guests
     for name, _, log in processes:
@@ -116,21 +135,30 @@ def trial(args, tmp, stack):
             assert "Peer 0 path=" + path in out, out[-600:]
             assert re.findall(r"^Result .+$", out, re.M) == expected, out[-600:]
             stats = [line for line in out.splitlines() if line.startswith("Net ")]
+            if args.continuity:
+                continue
             assert stats and all("rejected=0 " in line for line in stats), out[-600:]
             print(name, stats[-1])
-    if links:
+    if links and not args.continuity:
         assert all(l.dropped and l.duplicates and l.reorder for l in links)
         print("Dropped", sum(l.dropped for l in links), "of", sum(l.sent for l in links), "UDP packets")
-    print(f"PASS {args.guests+1} players, {path}, matching results and restart")
+    scenario = "five full waves" if args.playtest else "restart"
+    if args.continuity:
+        scenario = "late joins and two automatic resumes"
+    print(f"PASS {args.guests+1} players, {path}, matching results, {scenario}")
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("guests", type=int, choices=range(1, 10))
     route = cli.add_mutually_exclusive_group()
+    route.add_argument("--playtest", action="store_true", help="normal five-wave direct game with earned supplies")
+    route.add_argument("--continuity", action="store_true", help="two late arrivals and two outages")
     route.add_argument("--relay", action="store_true")
     route.add_argument("--impaired", action="store_true")
     cli.add_argument("--threaded", action="store_true")
     args = cli.parse_args()
+    if args.continuity and args.guests != 2:
+        cli.error("--continuity uses two guests")
     with tempfile.TemporaryDirectory(prefix="grenville-") as folder, ExitStack() as stack:
         trial(args, Path(folder), stack)

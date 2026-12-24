@@ -12,26 +12,28 @@ static void preferences(App *g, bool save)
       snprintf(
           data,
           sizeof data,
-          "%d %d %f %f %f %f %f",
+          "%d %d %f %f %f %f %f %d",
           g->palette,
           g->toggle,
           g->sens,
           g->vol,
           g->sfx,
           g->uiVol,
-          g->nameSize);
+          g->nameSize,
+          g->headphones);
       if (!fw_game_preferences_write(g->prefs, data))
          message(g, "Could not save settings");
    }
    else
    {
-      int palette, toggle;
+      int palette, toggle, headphones = 0;
       float sens, vol, sfx, ui, names;
       if (fw_game_preferences_read(g->prefs, data, sizeof data) &&
-          sscanf(data, "%d %d %f %f %f %f %f", &palette, &toggle, &sens, &vol, &sfx, &ui, &names) == 7)
+          sscanf(data, "%d %d %f %f %f %f %f %d", &palette, &toggle, &sens, &vol, &sfx, &ui, &names, &headphones) >= 7)
       {
          g->palette = clamp(palette, 0, 4);
          g->toggle = !!toggle;
+         g->headphones = !!headphones;
          g->sens = clamp(sens, .0003, .006);
          g->vol = clamp(vol, 0, 1);
          g->sfx = clamp(sfx, 0, 1);
@@ -51,6 +53,10 @@ static bool init(fw_game_t *game)
    g->hover = -1;
    g->sfx = g->uiVol = g->nameSize = 1;
    preferences(g, false);
+   char lighting_path[1024] = {0};
+   if (!g->opts.headless)
+      fw_game_preferences_path("Grenville", "GazNotIncluded", "lighting.txt", lighting_path, sizeof lighting_path);
+   lighting_init(&g->lighting, lighting_path);
    g->dust = fw_particles_create(game->level, (fw_particle_limits_t){24576, 4096});
    if (!g->dust)
       return false;
@@ -155,6 +161,9 @@ static void update(fw_game_t *game, bool paused)
 {
    (void)paused;
    App *g = game->state;
+   // Freeze the solo scene for comparisons. A network session must keep ticking.
+   if (g->lighting.open && !g->net)
+      return;
    g->now++;
    g->time += DT;
    if (g->ttl)
@@ -176,7 +185,11 @@ static void update(fw_game_t *game, bool paused)
       g->style = 0;
    }
    receive(g);
-   if (g->opts.coopTest)
+   if (g->opts.playtest)
+      playtest(g);
+   else if (g->opts.continuity)
+      continuity_check(g);
+   else if (g->opts.coopTest)
       coop_check(g);
    else if (g->opts.autoPlay)
       automatic(g);
@@ -190,6 +203,24 @@ static void update(fw_game_t *game, bool paused)
       g->m.power = 1;
       for (int j = 0; j < 2; j++)
          g->m.enemy[j].pos = v(j ? -4 : 0, .9, -9);
+   }
+   if (g->opts.style == 26 && g->now == 6)
+   {
+      begin_wave(g);
+      g->m.invulnerable = true;
+      g->m.enemy[0] = (Robot){.kind = LASER, .hp = 3, .pos = {-5, .9, -5}};
+      g->m.enemy[1] = (Robot){.kind = HEAVY, .hp = 12, .pos = {-.9, 1.35, -2.3}};
+      g->m.enemy[2] = (Robot){.kind = BOMB, .hp = 2, .pos = {-3.3, .675, -3.4}};
+      g->m.enemy[3] = (Robot){.kind = DRONE, .hp = 3, .pos = {1.6, 2.4, -3.5}};
+   }
+   if ((g->opts.style == 27 || g->opts.style == 28) && g->now == 6)
+   {
+      bool outside = g->opts.style == 27;
+      fw_entity_teleport(g->reg, g->pawn[0], outside ? v(4, .95, 28) : v(1, .95, 5), &ZERO);
+      g->yaw = outside ? -.29f : PI - .31f;
+      g->pitch = outside ? .16f : 0;
+      if (!outside)
+         g->m.power = 1;
    }
    if (g->opts.style == 6 && g->now == 5)
       go(g, SHOP);
@@ -257,7 +288,8 @@ static void update(fw_game_t *game, bool paused)
    for (int i = 0; i < COUNT(g->fx); i++)
       if (g->fx[i].time > 0)
          g->fx[i].time -= DT;
-   g->ads += (self(g)->aim - g->ads) * .26f;
+   float response = handling[held(local)->type].aimRate;
+   g->ads += (local->aim - g->ads) * (local->aim ? response : .30f);
    visuals_tick(g);
    if (g->audio)
       sound(g);
@@ -267,7 +299,7 @@ static void update(fw_game_t *game, bool paused)
 static fw_physics_t *physics(fw_game_t *game)
 {
    App *g = game->state;
-   return playing(g) && !g->guest ? g->world : NULL;
+   return playing(g) && !g->guest && (!g->lighting.open || g->net) ? g->world : NULL;
 }
 static void published(fw_game_t *game)
 {
@@ -287,6 +319,13 @@ static void shutdown_game(fw_game_t *game)
 }
 int main(int argc, char **argv)
 {
+   if (argc == 3 && !strcmp(argv[1], "--check-lighting"))
+   {
+      if (lighting_check_map(argv[2]))
+         return 0;
+      fprintf(stderr, "Missing or invalid Grenville lighting file: %s\n", argv[2]);
+      return 1;
+   }
    Launch o = {.port = 42000, .clients = 1};
    setbuf(stdout, NULL);
    for (int j = 1; j < argc; j++)
@@ -294,6 +333,8 @@ int main(int argc, char **argv)
       const char *a = argv[j];
       if (!strcmp(a, "--defense"))
          o.test = o.headless = o.defense = true;
+      else if (!strcmp(a, "--playtest"))
+         o.playtest = o.headless = true;
       else if (!strcmp(a, "--test"))
          o.test = o.headless = true;
       else if (!strcmp(a, "--headless"))
@@ -306,6 +347,8 @@ int main(int argc, char **argv)
          o.host = true;
       else if (!strcmp(a, "--autoplay"))
          o.autoPlay = true;
+      else if (!strcmp(a, "--continuity-test"))
+         o.autoPlay = o.continuity = true;
       else if (!strcmp(a, "--coop-test"))
          o.autoPlay = o.coopTest = true;
       else if (!strcmp(a, "--local-directory") && j + 1 < argc)
@@ -345,7 +388,8 @@ int main(int argc, char **argv)
          return 2;
       }
    }
-   if ((o.autoPlay && (!o.headless || (!o.cert && !o.connect && !o.directoryPort))) ||
+   if ((o.playtest && (o.test || o.autoPlay || o.style || o.frames || o.solo || o.code || (o.host && !o.cert))) ||
+       (o.autoPlay && (!o.headless || (!o.cert && !o.connect && !o.directoryPort))) ||
        (o.directoryPort && (!o.roots || (!o.host && !o.code) || o.connect || o.cert)) || (o.relay && !o.code) ||
        ((o.test || o.style) && (o.host || o.connect || o.code)) || (o.solo && (o.host || o.connect || o.code)) ||
        (o.host && (o.connect || o.code)) || (o.connect && o.code))
@@ -367,7 +411,7 @@ int main(int argc, char **argv)
        .frame_bytes = 64u << 20,
        .live_session = true,
        .threaded_physics = o.threaded,
-       .fixed_frame = o.test,
+       .fixed_frame = o.test || (o.playtest && !o.host && !o.connect),
        .hdr = &hdr};
    fw_game_module_t module = {
        .state_size = sizeof(App),

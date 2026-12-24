@@ -19,6 +19,54 @@ void lobby(App *g)
       fw_net_lock(g->net, false);
    build_lodge(g, 1);
 }
+static V spawn(int j)
+{
+   return v(-1.8f + (j % 5) * .93f, .93f, 2 + 1.3f * (j / 5));
+}
+static Player starter(int role, int avatar, int bot)
+{
+   Player p = {.in = 1, .joined = 1, .bot = bot, .role = role, .avatar = avatar, .stamina = 1};
+   p.hp = maxhp(&p);
+   give(&p, equip(role == ASSAULT ? AXE : role == SUPPORT ? PISTOL : FIELD));
+   if (role != SUPPORT)
+      give(&p, equip(FRAG));
+   if (role != ASSAULT)
+      give(&p, equip(FIRE));
+   return p;
+}
+// Reuse the grounded hall spawns when the chassis is entirely surrounded.
+// The authored floor below a spawn stays in place even if a prop covers it.
+V arrival_point(App *g, int i)
+{
+   for (int j = 0; j < 100; j++)
+   {
+      V candidate = j < 10 ? spawn((i + j) % 10) : v((j % 9 - 4) * 1.2f, .93f, 1.2f * (j / 9 - 5));
+      if (len(flat(sub(candidate, g->m.bike.pos))) > 1.8f && standing_space(g, &candidate, i))
+      {
+         return candidate;
+      }
+   }
+   return spawn(i);
+}
+// The original roster fixes the lodge and wave sizes for this run.
+// Only an authenticated resume of this seat can reuse its inventory.
+void arrive(App *g, int i, bool returning)
+{
+   Match *m = &g->m;
+   Player *p = &m->player[i];
+   if (!returning || !p->joined)
+      *p = starter(SUPPORT, i, 0);
+   p->in = 1;
+   g->cmd[i] = (Cmd){.role = p->role, .avatar = p->avatar};
+   if (!playing(g))
+      return;
+   p->pos = arrival_point(g, i);
+   p->hp = m->phase == WAVE ? 0 : maxhp(p);
+   p->flash = p->jump = p->swipe = p->kick = p->cool = p->shield = p->gripTime = 0;
+   p->blocked = p->aim = p->action = p->gripTarget = p->consumedToss = 0;
+   place_pawn(g, i);
+   memset(g->mp.pages, 0, sizeof g->mp.pages);
+}
 void start(App *g)
 {
    Match *m = &g->m;
@@ -41,23 +89,10 @@ void start(App *g)
          Player *p = &m->player[i];
          int j = m->count++;
          m->bots += roster[i].bot;
-         *p = (Player){
-             .in = 1,
-             .joined = 1,
-             .bot = roster[i].bot,
-             .role = roster[i].role,
-             .avatar = roster[i].avatar,
-             .stamina = 1,
-             .pos = {-1.8 + (j % 5) * .93, .93, 2 + 1.3 * (j / 5)}};
-         p->hp = maxhp(p);
-         give(p, equip(p->role == ASSAULT ? AXE : p->role == SUPPORT ? PISTOL : FIELD));
-         if (p->role != SUPPORT)
-            give(p, equip(FRAG));
-         if (p->role != ASSAULT)
-            give(p, equip(FIRE));
+         *p = starter(roster[i].role, roster[i].avatar, roster[i].bot);
+         p->pos = spawn(j);
       }
-   if (g->net)
-      fw_net_lock(g->net, true);
+   update_lock(g);
    build_lodge(g, m->count);
    reset_world(g);
    if (m->debug)
@@ -73,6 +108,8 @@ void begin_wave(App *g)
    m->phase = WAVE;
    m->clock = 0;
    m->wave++;
+   memset(m->bike.contact, 0, sizeof m->bike.contact);
+   memset(m->bike.cooldown, 0, sizeof m->bike.cooldown);
    const char *types =
        ((const char *[]){"0", "0001", "001002", "00120103", "0012010304"})[m->wave > 5 ? 4 : m->wave - 1];
    int n = fminf(40, 2 * (m->count + m->wave - 1));
@@ -87,7 +124,6 @@ void begin_wave(App *g)
                             : 3,
           .pos = {36 * sinf(a), k == DRONE ? 1.65f : botHeight(k) * .5f, 36 * cosf(a)},
           .yaw = -a};
-      fw_nav_set_goal(g->agent[i], ZERO);
    }
    cue(g, BUTTON, BUTTON, 0, 7);
 }
@@ -97,10 +133,10 @@ static void offer(App *g, Player *p, V pt, float radius, int action, int target,
    V d = sub(pt, eye(p));
    float along = dot(d, look(p));
    float err = len(sub(d, mul(look(p), along)));
-   float reach = action == ACT_RIDE ? 2.85f : action == ACT_GEN ? 2.63f : action == ACT_SHOP ? 2.23f : 2.01f;
+   float reach = action == ACT_GEN ? 2.63f : action == ACT_SHOP ? 2.23f : 2.01f;
    if (along <= 0 || len(d) > reach || err > radius || err / radius >= *best)
       return;
-   if (cast(g, eye(p), unit(d), len(d) - radius, 0, -1).what)
+   if (cast(g, eye(p), unit(d), len(d) - (action == ACT_RIDE ? .05f : radius), 0, -1).what)
       return;
    *best = err / radius;
    p->action = action;
@@ -115,11 +151,19 @@ static void carry(App *g, int i, Hit h)
 {
    Player *p = &g->m.player[i];
    Cmd *c = &g->cmd[i];
-   if (!c->use)
+   if (!c->use || (c->actions & CANCEL))
    {
+      if (p->hold)
+         p->throwTime = 0;
+      p->gripTarget = 0;
       p->hold = 0;
       p->gripTime = 0;
       return;
+   }
+   if (!p->hold && (p->action != ACT_PROP || p->gripTarget != h.index + 1))
+   {
+      p->gripTime = 0;
+      p->gripTarget = p->action == ACT_PROP ? h.index + 1 : 0;
    }
    if (!p->hold && p->action == ACT_PROP && (p->gripTime += DT) >= .18f)
    {
@@ -127,6 +171,7 @@ static void carry(App *g, int i, Hit h)
          if (g->m.player[j].hold == h.index + 1)
             return;
       p->hold = h.index + 1;
+      p->throwTime = 0;
       Pose a = g->m.prop[h.index];
       a.q[3] *= -1;
       g->grip[i] = twist(sub(h.point, a.pos), a.q);
@@ -140,11 +185,15 @@ static void carry(App *g, int i, Hit h)
    V grip = add(pose.pos, twist(g->grip[i], pose.q));
    V delta = sub(add(eye(p), mul(look(p), 1.68)), grip);
    bool large = f->kind == TABLE || f->kind == COUCH || f->kind == SHELF || f->kind == CANOE || f->kind == WOODPILE;
-   if (len(delta) > 2.45)
+   V reach = sub(grip, eye(p));
+   Hit cover = cast(g, eye(p), unit(reach), len(reach) - .05f, 0, -1);
+   if (len(delta) > 2.45 || (cover.what && !(cover.what == PROP && cover.index == j)))
    {
-      p->hold = 0;
+      p->throwTime = p->gripTime = p->hold = 0;
       return;
    }
+   if (large)
+      delta.y = 0;
    V desired = mul(delta, 7);
    if (!large)
       desired.y += 1;
@@ -155,17 +204,25 @@ static void carry(App *g, int i, Hit h)
       push.y = 0;
    float strength = p->role == ASSAULT ? 2 : 1;
    push = mul(push, strength);
+   // Bound the spring at the contact point, even when an off-centre
+   // grip changes direction abruptly on a freely rotating body.
+   if (len(push) > 2.3f)
+      push = mul(unit(push), 2.3f);
    if (c->actions & DROP)
    {
-      if (!large && p->throwTime >= .39)
+      push = ZERO;
+      if (!large && p->throwTime >= .4f)
       {
          V velocity = fw_entity_velocity(g->reg, f->id);
-         V next = add(velocity, mul(look(p), 6 * strength));
+         // Limit release speed at the next publication, including the
+         // gravity step that follows this queued impulse.
+         V freeFall = add(velocity, mul(fw_physics_gravity(g->world), DT));
+         V next = add(freeFall, mul(look(p), 6 * strength));
          float cap = f->kind == CHAIR || f->kind == LOG ? 8 : 6;
-         push = sub(mul(unit(next), fminf(cap, len(next))), velocity);
+         push = sub(mul(unit(next), fminf(cap, len(next))), freeFall);
       }
       p->hold = 0;
-      p->throwTime = 0;
+      p->gripTime = p->throwTime = 0;
    }
    fw_body_push(b, mul(push, fw_body_mass(b)), grip);
 }
@@ -181,11 +238,11 @@ void interact(App *g, int i)
    if (p->seat)
    {
       p->action = ACT_EXIT;
-      if ((c->actions & USE) && fabsf(q->speed) < 3 && q->grounded)
+      if ((c->actions & USE) && hypotf(q->speed, q->side) < 3 && q->grounded)
          for (int s = -1; s <= 1; s += 2)
          {
             V pos = add(q->pos, add(up(.5), mul(right(q->yaw), 1.64 * s)));
-            if (clear(g, q->pos, pos))
+            if (standing_space(g, &pos, i) && clear(g, q->pos, pos))
             {
                q->seats[p->seat - 1] = 0;
                p->seat = 0;
@@ -210,34 +267,50 @@ void interact(App *g, int i)
    if (m->power == 2)
       offer(g, p, GENERATOR, .94, ACT_GEN, 0, &best);
    offer(g, p, STORE, .72, ACT_SHOP, 0, &best);
-   offer(g, p, q->pos, 1, ACT_RIDE, 0, &best);
+   for (int k = 0; k < 2; k++)
+      offer(g, p, add(seat_pos(q, k), up(-.66f)), .64f, ACT_RIDE, k, &best);
    for (int j = 0; j < MAXP; j++)
       if (m->player[j].in && !m->player[j].hp)
          offer(g, p, add(m->player[j].pos, up(-.49)), .53, ACT_REVIVE, j, &best);
    for (int j = 0; j < DROPS; j++)
       if (m->loot[j].gear.type && !m->loot[j].armed)
          offer(g, p, m->loot[j].pos, .33, ACT_GET, j, &best);
-   if (c->toss && !p->load && !c->fire && !(c->actions & (BASH | RELOAD | USE)))
+   // Q edges are ordered, but the continuous sample can arrive later.
+   // Keep a shove consumed until release, even through a missing sample.
+   if (c->actions & PUSH)
+      p->consumedToss = false;
+   if ((c->actions & PUSH) && !p->hold && p->action == ACT_RIDE && !(c->actions & CANCEL))
+   {
+      p->consumedToss = true;
+      p->throwTime = 0;
+      shove(q, d);
+   }
+   if (c->toss && !p->consumedToss && !p->load && !c->fire && !c->slot &&
+       !(c->actions & (BASH | RELOAD | USE | CANCEL)))
       p->throwTime += DT;
+   bool carrying = p->hold != 0;
    carry(g, i, h);
-   if (p->hold)
+   if (p->hold || carrying)
       return;
    Gear *w = held(p);
    if (c->actions & DROP)
    {
-      if (p->action == ACT_RIDE)
-         q->speed += dot(d, forward(q->yaw)) * 4;
-      else if (p->throwTime >= .39 && w->type && clear(g, o, add(o, mul(d, .55))))
+      p->consumedToss = false;
+      if (p->throwTime >= .4f && w->type && clear(g, o, add(o, mul(d, .55))))
       {
          Gear one = *w;
          one.n = 1;
-         if (drop_item(g, one, add(o, mul(d, .4)), add(mul(d, w->type == CORE ? 24 : 4), up(1)), i, false) && !--w->n)
+         V velocity = add(mul(d, 4), up(1));
+         if (w->type == CORE)
+            velocity = add(velocity, mul(flat(d), 20));
+         if (drop_item(g, one, add(o, mul(d, .4)), velocity, i, false) && !--w->n)
             *w = (Gear){0};
       }
       p->throwTime = 0;
    }
-   if (c->buy)
-      buy(g, p, c->buy);
+   if (c->buy &&
+       (c->revision != p->revision || c->wallet != m->balance || c->purchases != m->purchases || !buy(g, p, c->buy)))
+      p->refused++;
    if (!(c->actions & USE))
       return;
    int j = p->target;
@@ -272,69 +345,29 @@ void interact(App *g, int i)
       case ACT_REVIVE:
       {
          Player *r = &m->player[j];
-         if (!clear(g, add(r->pos, up(-.54)), add(r->pos, up(.78))))
+         V spot = r->pos;
+         if (!standing_space(g, &spot, j))
             return;
+         r->pos = spot;
          r->hp = (maxhp(r) + 1) / 2;
          r->shield = 2;
          fw_entity_teleport(g->reg, g->pawn[j], r->pos, &ZERO);
          break;
       }
       case ACT_RIDE:
-         if (fabsf(q->speed) > 3)
+         if (hypotf(q->speed, q->side) > 3)
             return;
-         for (int k = 0; k < 2; k++)
-            if (!q->seats[k])
-            {
-               q->seats[k] = i + 1;
-               p->seat = k + 1;
-               fw_entity_teleport(g->reg, g->pawn[i], v(48, i + 10, 0), &ZERO);
-               break;
-            }
+         if (q->seats[j])
+            return;
+         q->seats[j] = i + 1;
+         p->seat = j + 1;
+         p->throwTime = p->charge = p->gripTime = 0;
+         fw_entity_teleport(g->reg, g->pawn[i], v(48, i + 10, 0), &ZERO);
          break;
       default:
          return;
    }
    cue(g, o, o, 0, 11);
-}
-static void quad(App *g)
-{
-   Quad *q = &g->m.bike;
-   if (q->seats[0])
-   {
-      Cmd *c = &g->cmd[q->seats[0] - 1];
-      q->speed += c->move * DT * 12 * (g->m.upgrades & 1 ? 1.3 : 1);
-      if (c->actions & JUMP)
-         q->speed = 0;
-      q->yaw += c->strafe * DT * 1.85f * clamp(q->speed, -1, 1);
-   }
-   float speed = g->m.upgrades & 1 ? 15.6 : 12;
-   q->speed = clamp(q->speed * .992, -7, speed);
-   V a = q->pos, d = mul(forward(q->yaw), q->speed < 0 ? -1 : 1);
-   if (cast(g, add(a, up(.27)), d, 1.18 + fabsf(q->speed) * DT, 0, -1).what)
-      q->speed *= -.26;
-   q->pos = add(a, mul(forward(q->yaw), q->speed * DT));
-   q->vy -= DT * 9.81f;
-   q->pos.y += q->vy * DT;
-   Hit h = cast(g, add(q->pos, up(.27)), up(-1), 1.45, 0, -1);
-   bool grounded = h.what && q->pos.y <= h.point.y + .621;
-   if (grounded)
-   {
-      q->pos.y = h.point.y + .62;
-      q->vy = clamp((q->pos.y - a.y) / DT, 0, 6);
-   }
-   else if (q->grounded && q->vy > 0 && (g->m.upgrades & 1))
-      q->vy *= sqrtf(1.3f);
-   q->grounded = grounded;
-   for (int k = 0; k < 2; k++)
-      if (q->seats[k])
-         g->m.player[q->seats[k] - 1].pos = add(q->pos, add(up(.84), mul(forward(q->yaw), k ? -.55 : .12)));
-   if (fabsf(q->speed) > 4)
-      for (int i = 0; i < ENEMIES; i++)
-         if (g->m.enemy[i].hp && len(sub(g->m.enemy[i].pos, q->pos)) < 1.56)
-         {
-            damage_bot(g, i, 3, q->seats[0] - 1);
-            q->speed *= .6;
-         }
 }
 V walk_velocity(Player *p, const Cmd *c)
 {
@@ -383,8 +416,12 @@ static void player_tick(App *g, int i)
       p->blocked = c->fire;
       p->charge = 0;
    }
-   if (c->actions & (DOWN | BASH | RELOAD | USE | CANCEL))
+   if ((c->actions & (DOWN | BASH | RELOAD | USE | CANCEL)) || c->slot || c->fire || p->load)
+   {
+      if (c->toss)
+         p->consumedToss = true;
       p->throwTime = 0;
+   }
    if (c->actions & CANCEL)
    {
       p->charge = 0;
@@ -564,8 +601,15 @@ void simulate(App *g)
          m->power = 1;
       for (int i = 0; i < MAXP; i++)
          if (m->player[i].in && m->player[i].hp)
+         {
+            Player *p = &m->player[i];
+            Gear before[5];
+            memcpy(before, p->gear, sizeof before);
             player_tick(g, i);
-      quad(g);
+            if (memcmp(before, p->gear, sizeof before))
+               p->revision++;
+         }
+      drive(g);
       projectiles(g);
       if (m->phase != WAVE && !m->freeze && --m->clock <= 0)
          begin_wave(g);
@@ -583,17 +627,20 @@ void simulate(App *g)
          for (int i = 0; i < MAXP; i++)
          {
             Player *p = m->player + i;
-            if (!p->hp)
+            if (!p->in || !p->hp)
                continue;
-            if (m->upgrades & 2)
-               refill(p, true);
+            if ((m->upgrades & 2) && refill(p, true))
+               p->revision++;
             if (m->upgrades & 4)
                p->hp = fminf(maxhp(p), p->hp + maxhp(p) * .2f);
          }
       }
       if (!playing(g))
+      {
+         update_lock(g);
          for (int i = 0; i < MAXP; i++)
-            m->player[i].load = m->player[i].charge = m->player[i].hold = 0;
+            m->player[i].throwTime = m->player[i].load = m->player[i].charge = m->player[i].hold = 0;
+      }
    }
    else if (h->actions & STOP)
       lobby(g);

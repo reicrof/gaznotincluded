@@ -14,6 +14,7 @@ void release_world(App *g)
    fw_physics_destroy(g->world);
    fw_alloc_release(g->arena);
    g->world = NULL;
+   g->routes = NULL;
 }
 static void shape(Furniture *f, V c, V s)
 {
@@ -89,18 +90,10 @@ void reset_world(App *g)
       Player *p = &g->m.player[i];
       if (!p->in)
          continue;
-      g->pawn[i] = fw_entity_create(
-          g->reg,
-          (fw_entity_desc_t){
-              .object = p,
-              .kind = 2,
-              .world = g->world,
-              .collider = {
-                  .center = p->pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .normal_mask = ~0u}});
-      if (!g->pawn[i].value)
-         abort();
+      place_pawn(g, i);
    }
    sync_props(g);
+   reset_routes(g);
    if (g->audio)
       fw_audio_configure_occlusion(g->audio, g->world, NULL);
 }
@@ -117,21 +110,6 @@ void sync_props(App *g)
    for (int i = 0; i < MAXP; i++)
       if (g->pawn[i].value && g->m.player[i].hp > 0 && !g->m.player[i].seat)
          g->m.player[i].pos = fw_entity_position(g->reg, g->pawn[i]);
-}
-void paths(App *g)
-{
-   for (int i = 0; i < 2; i++)
-      fw_nav_begin_tick(g->nav[i], 24);
-}
-V way(App *g, Robot *r, V target)
-{
-   int i = r - g->m.enemy;
-   fw_nav_agent_t *a = g->agent[i];
-   V next;
-   if ((g->m.ticks + i) % 19 == 0 || fw_nav_status(a) == FW_NAV_IDLE)
-      fw_nav_set_goal(a, flat(target));
-   fw_nav_status_t s = fw_nav_waypoint(g->nav[r->kind == HEAVY], a, flat(r->pos), &next);
-   return s == FW_NAV_FOLLOWING ? next : target;
 }
 static V local(V p, const fw_shape_t *s)
 {
@@ -223,109 +201,25 @@ bool clear(App *g, V a, V b)
    return cast(g, a, unit(d), len(d) - .045f, 0, -1).what == MISS;
 }
 
-// Drone waypoints live above the ground navmeshes. Rasterize only the two
-// altitudes that fit the chalet's windows, retaining settled and moving cover.
-enum
+// A peer can enter an already live world. Reuse its Fieldwork entity
+// across transport outages without resetting the other players' bodies.
+void place_pawn(App *g, int i)
 {
-   SIDE = 177,
-   DECK = SIDE * SIDE,
-   AIR = 2 * DECK
-};
-static float height(int level)
-{
-   return level ? 2.57f : 1.65f;
-}
-static V center_of(int cell)
-{
-   return v((cell % SIDE) * .5f - 44, height(cell / DECK), (cell % DECK / SIDE) * .5f - 44);
-}
-static int cell_at(V pos)
-{
-   int x = clamp(roundf((pos.x + 44) * 2), 0, SIDE - 1), z = clamp(roundf((pos.z + 44) * 2), 0, SIDE - 1);
-   return x + z * SIDE + (pos.y > 2.11f ? DECK : 0);
-}
-static void block_cells(int *parent, V pos, V extent)
-{
-   int x0 = clamp(ceilf((pos.x - extent.x + 43.64f) * 2), 0, SIDE - 1),
-       x1 = clamp(floorf((pos.x + extent.x + 44.36f) * 2), 0, SIDE - 1);
-   int z0 = clamp(ceilf((pos.z - extent.z + 43.64f) * 2), 0, SIDE - 1),
-       z1 = clamp(floorf((pos.z + extent.z + 44.36f) * 2), 0, SIDE - 1);
-   for (int layer = 0; layer < 2; layer++)
-      if (fabsf(height(layer) - pos.y) < extent.y + .34f)
-         for (int z = z0; z <= z1; z++)
-            for (int x = x0; x <= x1; x++)
-               parent[x + z * SIDE + layer * DECK] = -1;
-}
-static V absolute(V d)
-{
-   return v(fabsf(d.x), fabsf(d.y), fabsf(d.z));
-}
-static V flight_route(App *g, V from, V to)
-{
-   int parent[AIR] = {0}, queue[AIR];
-   for (int i = 0; i < g->lodge.ns; i++)
+   Player *p = g->m.player + i;
+   V pos = p->hp ? p->pos : v(-48, -6, i);
+   if (g->pawn[i].value)
    {
-      Wall *w = g->lodge.solid + i;
-      V e = mul(w->sz, .5);
-      e.y += fabsf(sinf(w->tilt)) * e.z;
-      block_cells(parent, w->p, e);
+      fw_entity_teleport(g->reg, g->pawn[i], pos, &ZERO);
+      return;
    }
-   for (int i = 0; i < PROPS; i++)
-      for (unsigned j = 0; j < g->furn[i].count; j++)
-      {
-         fw_shape_t *s = &g->furn[i].shape[j];
-         V extent =
-             add(add(mul(absolute(s->axes[0]), s->size.x), mul(absolute(s->axes[1]), s->size.y)),
-                 mul(absolute(s->axes[2]), s->size.z));
-         block_cells(parent, s->center, mul(extent, .5));
-      }
-   int root = cell_at(from), head = 0, tail = 1, best = root;
-   to.y = 1.65f;
-   float nearest = 1e8f;
-   parent[root] = root + 1;
-   queue[0] = root;
-   while (head < tail)
-   {
-      int index = queue[head++];
-      V diff = sub(center_of(index), to);
-      float distance = dot(diff, diff);
-      if (distance < nearest)
-      {
-         nearest = distance;
-         best = index;
-         if (distance < .22f)
-            break;
-      }
-      int x = index % SIDE, z = index % DECK / SIDE;
-      int next[] = {
-          x ? index - 1 : index,
-          x + 1 < SIDE ? index + 1 : index,
-          z ? index - SIDE : index,
-          z + 1 < SIDE ? index + SIDE : index,
-          index < DECK ? index + DECK : index - DECK};
-      for (int j = 0; j < 5; j++)
-         if (!parent[next[j]])
-         {
-            parent[next[j]] = index + 1;
-            queue[tail++] = next[j];
-         }
-   }
-   if (best == root)
-      return center_of(root);
-   int next = best;
-   while (parent[next] - 1 != root)
-      next = parent[next] - 1;
-   int stride = next - root;
-   for (int j = best; j != next; j = parent[j] - 1)
-      if (j - (parent[j] - 1) != stride)
-         best = parent[j] - 1;
-   return center_of(best);
-}
-V flight(App *g, Robot *r, V goal)
-{
-   V from = r->pos;
-   goal.y = 1.65f;
-   if (!r->waypoint.y || len(sub(from, r->waypoint)) < .13f || (g->m.ticks + (r - g->m.enemy)) % 48 == 0)
-      r->waypoint = flight_route(g, from, goal);
-   return r->waypoint;
+   g->pawn[i] = fw_entity_create(
+       g->reg,
+       (fw_entity_desc_t){
+           .object = p,
+           .kind = 2,
+           .world = g->world,
+           .collider = {
+               .center = pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .normal_mask = ~0u}});
+   if (!g->pawn[i].value)
+      abort();
 }

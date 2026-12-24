@@ -7,7 +7,11 @@ M := $(FIELDWORK)/.sdk/mbedtls-Linux
 CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror=implicit-function-declaration -I$(SDK)/include -Isrc -MMD -MP
 LIBS := $(SDK)/libfieldwork_net.a $(SDK)/libfieldwork.a $(FIELDWORK)/.sdk/lib/libSDL3.a $(M)/lib/libmbedx509.a $(M)/lib/libmbedcrypto.a -pthread -ldl -lm -lz
 OBJS = $(patsubst src/%.c,build/%.o,$(wildcard src/*.c))
-.PHONY: all run test package
+# The pinned F12 workspace has no game panel API. Bind the two editor
+# callbacks only in Grenville's executable, leaving libfieldwork intact.
+EDITOR_FLAGS := -Wl,--wrap=editor_event,--wrap=editor_panel_draw
+build/lighting_editor.o build/editor_test.o: CFLAGS := -DNDEBUG -I$(FW)/src -I$(FW)/vendor/cgltf -I$(FIELDWORK)/.sdk/include $(CFLAGS)
+.PHONY: all run test test-editor package
 all: build/grenville
 build/sdk.ready: Makefile engine/fieldwork.patch
 	mkdir -p $(FW)
@@ -22,22 +26,35 @@ build/sdk.ready: Makefile engine/fieldwork.patch
 	touch $@
 build/%.o: src/%.c build/sdk.ready
 	$(CC) $(CFLAGS) -c $< -o $@
-build/grenville: $(OBJS) build/sdk.ready $(wildcard assets/* assets/fx/*.wav)
+# Only source builds get an authoring directory. Link the directory so
+# atomic saves replace the tracked file and never a link to that file.
+build/map-source:
+	mkdir -p build
+	ln -s ../maps $@
+build/grenville: $(OBJS) build/sdk.ready $(wildcard assets/* assets/fx/*.wav) | build/map-source
 	cp -r assets/. build/assets/
-	$(CC) $(OBJS) $(LIBS) -o $@
+	$(CC) $(OBJS) $(EDITOR_FLAGS) $(LIBS) -o $@
 run: all
 	cd build && ./grenville
 test: all
 	cd build && ./grenville --test
 	cd build && ./grenville --test --threaded
 	cd build && ./grenville --defense
+build/editor_test.o: tests/editor.c build/sdk.ready
+	$(CC) $(CFLAGS) -c $< -o $@
+build/editor_test: build/grenville build/editor_test.o
+	$(CC) $(OBJS) build/editor_test.o $(EDITOR_FLAGS) -Wl,--wrap=fw_game_run $(LIBS) -o $@
+test-editor: build/editor_test
+	python3 -B tests/editor.py
 package: all
 	mkdir -p dist/Grenville
-	cp -r build/{assets,grenville,shaders} README.md Play.sh dist/Grenville/
+	install -Dm644 maps/grenville.lighting dist/Grenville/maps/grenville.lighting
+	./build/grenville --check-lighting dist/Grenville/maps/grenville.lighting
+	cp -r build/{assets,grenville,shaders} README.md ENGINE_NOTES.md Play.sh dist/Grenville/
 	mkdir -p dist/Grenville/licenses
 	(cd $(FW)/vendor && cp --parents picoquic/LICENSE opus/COPYING stb/LICENSE.txt ltc/LICENSE.txt pcg/LICENSE.txt qu3e/LICENSE.txt recastnavigation/License.txt picoquic_mbedtls/{LICENSE,MBEDTLS-LICENSE} "$(abspath dist/Grenville/licenses)")
 	sed -n '/cgltf is distributed under MIT license/,$$p' $(FW)/vendor/cgltf/cgltf.h > dist/Grenville/licenses/cgltf.txt
 	sed -n '1,/^ \*\//p' $(FW)/vendor/picotls/include/picotls.h > dist/Grenville/licenses/picotls.txt
 	cp -r "$(FIELDWORK)/build/release/licenses/SDL3" dist/Grenville/licenses/
 	tar -C dist -czf dist/Grenville-linux-x86_64.tar.gz Grenville
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) build/editor_test.d

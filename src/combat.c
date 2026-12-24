@@ -1,4 +1,23 @@
 #include "grenville.h"
+static V landing(App *g, int i, const Quad *q)
+{
+   // A rider may be several metres above the snow at impact.
+   // Try the sides first, then the fore and aft of the chassis.
+   for (int j = 0; j < 12; j++)
+   {
+      V delta = mul(right(q->yaw + (j % 2) * PI + (j / 2) * PI / 6), 1.68f);
+      V from = add(q->pos, delta);
+      if (!clear(g, q->pos, from))
+         continue;
+      Hit ground = cast(g, from, up(-1), 12, 0, -1);
+      if (ground.what != MAP)
+         continue;
+      V pos = add(ground.point, up(.92f));
+      if (standing_space(g, &pos, i))
+         return pos;
+   }
+   return arrival_point(g, i);
+}
 void damage_player(App *g, int i, int dmg, V from)
 {
    Player *p = &g->m.player[i];
@@ -11,9 +30,20 @@ void damage_player(App *g, int i, int dmg, V from)
    p->hitDir = atan2f(dir.x, -dir.z);
    if (!p->hp)
    {
-      p->hold = p->load = p->charge = 0;
+      p->hold = p->load = p->charge = p->throwTime = p->gripTime = 0;
       if (p->seat)
-         g->m.bike.seats[p->seat - 1] = 0;
+      {
+         Quad *q = &g->m.bike;
+         q->seats[p->seat - 1] = 0;
+         p->pos = landing(g, i, q);
+      }
+      else
+      {
+         // Also ground on-foot knockouts during a jump.
+         Hit ground = cast(g, p->pos, up(-1), 3, 0, -1);
+         if (ground.what == MAP)
+            p->pos = add(ground.point, up(.92f));
+      }
       p->seat = 0;
       fw_entity_teleport(g->reg, g->pawn[i], v(-48 + i, -5, 0), &ZERO);
    }
@@ -31,10 +61,10 @@ void damage_bot(App *g, int i, int dmg, int owner)
       if (owner >= 0)
          g->m.player[owner].kills++;
       drop_item(g, equip(CORE), r->pos, up(2.7), -1, false);
-      cue(g, r->pos, r->pos, 4, 5);
+      cue(g, r->pos, r->pos, 4, r->kind == BOMB && owner < 0 ? 4 : 5);
    }
 }
-static Hit sample(App *g, V o, V d, float range, float width, int target, int ignore)
+Hit sample(App *g, V o, V d, float range, float width, int target, int ignore)
 {
    V a = unit(cross(d, v(0, 1, 0))), b = cross(a, d);
    Hit best = cast(g, o, d, range, target, ignore);
@@ -48,7 +78,7 @@ static Hit sample(App *g, V o, V d, float range, float width, int target, int ig
    }
    return best;
 }
-static V spread(V d, float angle, unsigned seed)
+V spread(V d, float angle, unsigned seed)
 {
    V x = unit(cross(d, v(0, 1, 0))), y = cross(x, d);
    float t = noise(seed) * 6.283f;
@@ -66,7 +96,7 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee)
    if (h.what == BOT)
    {
       damage_bot(g, h.index, melee ? melee : h.part ? item[gun].head : item[gun].body, owner);
-      cue(g, h.point, h.point, 2, 5);
+      cue(g, h.point, h.point, 2, g->m.enemy[h.index].hp ? 17 : -1);
    }
    else
       cue(g, h.point, h.point, 2, -1);
@@ -114,7 +144,7 @@ static void blast(App *g, Drop *d)
       {
          Robot *r = &g->m.enemy[j];
          if (r->hp && len(sub(c, r->pos)) < 4 && clear(g, c, r->pos))
-            damage_bot(g, j, 3, d->owner);
+            damage_bot(g, j, 3, d->owner < MAXP ? d->owner : -1);
       }
       for (int i = 0; i < PROPS; i++)
       {
@@ -127,11 +157,28 @@ static void blast(App *g, Drop *d)
       for (int i = 0; i < FIELDS; i++)
          if (!g->m.area[i].type)
          {
-            g->m.area[i] = (Field){c, t == SMOKE ? 10 : 8, t, d->owner};
+            g->m.area[i] = (Field){c, t == SMOKE ? 10 : 8, t, d->owner < MAXP ? d->owner : -1};
             break;
          }
    cue(g, c, c, 4, t == SMOKE ? 7 : 4);
    *d = (Drop){0};
+}
+// The sweep ends at the first surface. An unthrown drop at the
+// dispenser, or one behind furniture, must stay on the floor.
+static bool deposit(App *g, Drop *d, V from, V to)
+{
+   if (d->gear.type != CORE || !d->thrown || from.x >= STORE.x)
+      return false;
+   V path = sub(to, from);
+   float t = clamp(dot(sub(STORE, from), path) / fmaxf(.000001f, dot(path, path)), 0, 1);
+   V point = fw_lerp(from, to, t), intake = v(4.735, 1.3, -1);
+   if (len(sub(STORE, point)) > 1.55f || !clear(g, point, intake))
+      return false;
+   *d = (Drop){0};
+   g->m.balance++;
+   g->m.deposits++;
+   cue(g, point, intake, 7, 11);
+   return true;
 }
 void projectiles(App *g)
 {
@@ -162,6 +209,9 @@ void projectiles(App *g)
       V delta = mul(d->vel, DT);
       float ds = len(delta);
       Hit h = cast(g, c, unit(delta), ds + .085f, 0, -1);
+      V end = h.what ? add(c, mul(unit(delta), fmaxf(0, h.dist - .085f))) : add(c, delta);
+      if (deposit(g, d, c, end))
+         continue;
       if (h.what)
       {
          if (d->armed && d->gear.type == FIRE)
@@ -182,14 +232,6 @@ void projectiles(App *g)
       {
          d->pos.y = .18;
          d->vel = ZERO;
-      }
-      if (d->gear.type == CORE && d->thrown && d->pos.x < STORE.x && len(sub(STORE, d->pos)) < 1.55f &&
-          clear(g, d->pos, v(4.735, 1.3, -1)))
-      {
-         g->m.balance++;
-         cue(g, STORE, STORE, 2, 11);
-         *d = (Drop){0};
-         continue;
       }
       if (d->armed && (d->timer -= DT) <= 0)
          blast(g, d);
@@ -230,6 +272,30 @@ void weapons(App *g, int i)
       p->aim = p->load = p->charge = 0;
       return;
    }
+   // Play the mechanical cues on the same timeline as the hand and bolt.
+   // A tube load restarts this clock for each shell and can be interrupted.
+   if (p->load > 0 && gun >= PISTOL && gun <= FIELD)
+   {
+      bool hinge = gun == DOUBLE || gun == SNUB;
+      int rifle = gun >= UZI;
+      int sounds[] = {
+          hinge            ? 26
+          : gun >= BENELLI ? 29
+                           : 20 + rifle,
+          hinge            ? 27
+          : gun >= BENELLI ? 30
+                           : 22 + rifle,
+          hinge            ? 28
+          : gun >= BENELLI ? -1
+                           : 24 + rifle};
+      const float phases[] = {.20f, .59f, .80f};
+      for (int j = 0; j < 3; j++)
+      {
+         float at = (1 - phases[j]) * s->reload;
+         if (sounds[j] >= 0 && p->load > at && p->load - DT <= at)
+            cue(g, o, o, 0, sounds[j]);
+      }
+   }
    if (p->load > 0 && (p->load -= DT) <= 0)
    {
       p->load = 0;
@@ -244,7 +310,8 @@ void weapons(App *g, int i)
    if (!p->load && (c->actions & RELOAD) && reload_pocket(p, w) >= 0)
    {
       p->load = s->reload;
-      cue(g, o, o, 0, 3);
+      if (gun <= NINE)
+         cue(g, o, o, 0, 3);
    }
    p->aim = c->ads && gun > 0 && gun < AXE && !p->load;
    if (p->hold || p->cool > 0)
@@ -309,7 +376,7 @@ void weapons(App *g, int i)
    Hit close = sample(g, o, unit(reach), len(reach), .025f, BOT, -1);
    Effect flash = {muzzle, muzzle, 5, gun <= SNUB ? 0 : gun >= BENELLI ? 2 : 1, 0};
    effect(g, flash);
-   emit(g, flash, i); // The firing guest plays this locally and reconciles the shot count.
+   emit(g, flash, i);  // The firing guest plays this locally and reconciles the shot count.
    if (close.what)
    {
       if (impact(g, close, i, gun, 0))
@@ -342,169 +409,4 @@ void weapons(App *g, int i)
       for (int j = 0; j < s->pellets; j++)
          scored |= impact(g, hits[j], i, gun, 0);
    p->hits += scored;
-}
-static bool smoke(App *g, V a, V b)
-{
-   V dir = unit(sub(b, a));
-   for (int i = 0; i < FIELDS; i++)
-   {
-      Field *f = &g->m.area[i];
-      if (f->type != SMOKE)
-         continue;
-      V gap = sub(f->pos, a);
-      if (len(sub(gap, mul(dir, clamp(dot(dir, gap), 0, len(sub(b, a)))))) < 4)
-         return true;
-   }
-   return false;
-}
-void enemies(App *g)
-{
-   paths(g);
-   for (int j = 0; j < ENEMIES; j++)
-   {
-      Robot *r = &g->m.enemy[j];
-      if (!r->hp)
-         continue;
-      int k = r->kind;
-      float best = 1e6;
-      int who = -1;
-      for (int i = 0; i < MAXP; i++)
-      {
-         Player *p = &g->m.player[i];
-         float dd = len(sub(p->pos, r->pos));
-         if (p->in && p->hp && dd < best)
-         {
-            best = dd;
-            who = i;
-         }
-      }
-      if (who < 0)
-         return;
-      Player *p = &g->m.player[who];
-      V a = r->pos, b = p->pos;
-      V delta = sub(b, a), dir = unit(delta);
-      bool visible = clear(g, a, b);
-      bool seen = visible && !smoke(g, a, b);
-      r->rest -= DT;
-      r->flash -= DT;
-      if (r->timer > 0 && k != BOMB && k != HEAVY && (!seen || who != r->target))
-         r->timer = 0;
-      if (k != HEAVY || r->timer <= 0)
-         r->yaw = atan2f(delta.x, -delta.z);
-      if (r->timer > 0)
-      {
-         if ((r->timer -= DT) > 0)
-            continue;
-         if (k == BOMB || k == HEAVY)
-         {
-            for (int i = 0; i < MAXP; i++)
-            {
-               V diff = sub(g->m.player[i].pos, a);
-               if (len(diff) < (k == BOMB ? 3 : 2.2f) && clear(g, a, add(a, diff)) &&
-                   (k == BOMB || dot(unit(flat(diff)), forward(r->yaw)) >= .5))
-                  damage_player(g, i, 2, a);
-            }
-            if (k == BOMB)
-            {
-               damage_bot(g, j, 99, -1);
-               cue(g, a, a, 4, 4);
-            }
-            else
-               r->rest = 1.4;
-         }
-         else
-         {
-            int dealt[MAXP] = {0};
-            for (int t = 0; t < (k == DRONE ? 9 : 1); t++)
-            {
-               Hit h = sample(
-                   g,
-                   a,
-                   spread(dir, k == DRONE ? 10 : 0, j * 359 + g->m.ticks + t),
-                   k == DRONE ? 10 : 16,
-                   k == DRONE ? .012 : .08,
-                   HUMAN,
-                   -1);
-               if (h.what == HUMAN)
-                  dealt[h.index]++;
-               cue(g, a, h.point, k == LASER ? 6 : 1, t ? -1 : k == LASER ? 1 : 2);
-            }
-            for (int i = 0; i < MAXP; i++)
-               if (dealt[i])
-                  damage_player(g, i, fminf(2, dealt[i]), a);
-            if (k == DRONE)
-            {
-               Hit stop = cast(g, a, mul(dir, -1), 12.5, 0, -1);
-               r->pos = sub(a, mul(dir, fmaxf(0, stop.dist - .4)));
-               r->pos.y = clamp(r->pos.y, 1.65, 2.57);
-            }
-            r->rest = k == DRONE ? 1.5 : 1.2;
-         }
-         continue;
-      }
-      float reach = ((float[]){1.14, 16, 1.5, 2.2, 10})[k];
-      if (best <= reach && (seen || (k == WALK && visible)) && r->rest <= 0)
-      {
-         if (k == WALK)
-         {
-            damage_player(g, who, 1, a);
-            r->rest = .7;
-         }
-         else
-         {
-            r->timer = ((float[]){0, .3, .65, .8, .55})[k];
-            r->target = who;
-         }
-         continue;
-      }
-      if (seen && best < ((float[]){.84, 10, 1, 1.6, 6})[k])
-         continue;
-      V next;
-      if (k == DRONE)
-      {
-         next = v(b.x, 1.65, b.z);
-         if (!clear(g, a, next) || r->waypoint.y)
-            next = flight(g, r, b);
-      }
-      else
-      {
-         bool pass = seen && clear(g, add(flat(a), up(.39)), add(flat(b), up(.39)));
-         next = pass ? b : way(g, r, b);
-      }
-      V wish = unit(k == DRONE ? sub(next, a) : flat(sub(next, a)));
-      for (int i = 0; i < ENEMIES; i++)
-         if (i != j && g->m.enemy[i].hp)
-         {
-            V diff = flat(sub(a, g->m.enemy[i].pos));
-            if (len(diff) < .92)
-               wish = add(wish, mul(unit(diff), .9f));
-         }
-      float speed = k == HEAVY ? 1 : k == BOMB ? 4.8 : k == DRONE ? 2.4 : k == LASER ? 1.6 : seen ? 3.2 : 1.6;
-      float radius = k == HEAVY ? .65f : .34f;
-      wish = unit(wish);
-      Hit barrier = cast(g, a, wish, radius + speed * DT, 0, -1);
-      if (k != DRONE && !barrier.what)
-         barrier = cast(g, add(flat(a), up(.39)), wish, radius + speed * DT, 0, -1);
-      if (barrier.what == PROP)
-      {
-         fw_body_t *ob = body(g, g->furn[barrier.index].id);
-         fw_body_push(ob, mul(wish, fw_body_mass(ob) * .08f), barrier.point);
-      }
-      if (!barrier.what)
-         r->pos = add(a, mul(wish, speed * DT));
-      else if (k == DRONE)
-      {
-         r->waypoint = ZERO;
-         if (a.y > 2.57f && !cast(g, a, up(-1), .38, 0, -1).what)
-            r->pos.y -= DT;
-      }
-      else if (!seen)
-      {
-         V ortho = cross(up(1), wish);
-         if (j & 1)
-            ortho = mul(ortho, -1);
-         if (!cast(g, a, ortho, radius + .1f, 0, -1).what)
-            r->pos = add(a, mul(ortho, speed * DT));
-      }
-   }
 }

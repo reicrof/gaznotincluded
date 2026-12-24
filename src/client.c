@@ -42,9 +42,19 @@ static void smooth_others(App *g)
             continue;
          a->pos = blend(a->pos, b->pos, t);
          a->yaw = angle(a->yaw, b->yaw, t);
+         // Smooth the visible attack between host frames without starting
+         // a new attack or predicting damage, a beam or a detonation.
+         if (g->now > mp->arrived)
+         {
+            if (a->timer > 0)
+               a->timer = fmaxf(.001f, a->timer - DT);
+            a->rest = fmaxf(0, a->rest - DT);
+         }
       }
       g->m.bike.pos = blend(g->m.bike.pos, mp->target.bike.pos, t);
       g->m.bike.yaw = angle(g->m.bike.yaw, mp->target.bike.yaw, t);
+      g->m.bike.pitch = angle(g->m.bike.pitch, mp->target.bike.pitch, t);
+      g->m.bike.roll = angle(g->m.bike.roll, mp->target.bike.roll, t);
    }
    if (mp->propBlend)
    {
@@ -188,7 +198,7 @@ void client_tick(App *g, Cmd c)
       return;
    Player predicted = replay(g);
    pr->error = mul(pr->error, .68f);
-   p->pos = add(predicted.pos, pr->error);
+   p->pos = p->seat ? seat_pos(&g->m.bike, p->seat - 1) : add(predicted.pos, pr->error);
    p->walk = predicted.walk;
    p->stamina = predicted.stamina;
    p->yaw = c.yaw;

@@ -14,4 +14,9 @@ V display_muzzle(App *g, V origin);
 void mesh(Models *m, int id, Pose3 pose);
 fw_parts_t grouped(Models *m);
 void survivor(Models *m, int index, V feet, float yaw, float height, const Player *p, int avatar);
-void automaton(Models *m, int index, const Robot *r);
+typedef struct
+{
+   V visor, chest, wrist[2], elbow[2];
+} RobotPose;
+RobotPose automaton(Models *m, int index, const Robot *r);
+V drone_pose(Models *m, const Robot *r);

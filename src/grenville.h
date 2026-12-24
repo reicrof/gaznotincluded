@@ -158,7 +158,8 @@ enum
    FREE = 512,
    STOP = 1024,
    TOOL = 2048,
-   CANCEL = 4096
+   CANCEL = 4096,
+   PUSH = 8192
 };
 enum
 {
@@ -202,14 +203,18 @@ typedef struct
 {
    float yaw, pitch;
    int8_t move, strafe, run, fire, ads, use, toss, slot, role, avatar, waves, buy;
-   uint16_t actions;
+   uint16_t actions, wallet, revision, purchases;
 } Cmd;
 typedef struct
 {
    V pos;
    float hp, jump, rest, yaw, pitch, stamina, kick, load, charge, throwTime, cool, shield, flash, hitDir, swipe,
        gripTime;
+   int8_t gripTarget;
+   bool consumedToss;
    int16_t kills, shots, hits;
+   uint16_t revision;
+   uint8_t refused;
    int8_t bot, in, joined, blocked, tired, ready, role, avatar, sel, hold, seat, aim, action, target, walk;
    Gear gear[5];
 } Player;
@@ -218,7 +223,10 @@ typedef struct
    V pos;
    float yaw, timer, rest, flash;
    int8_t kind, hp, target;
-   V waypoint;
+   // The host owns steering and recoil. Guests only need the pose and attack clocks.
+   V waypoint, goal, recoil, anchor;
+   unsigned repath, stalled, progress, retry;
+   bool navigating;
 } Robot;
 typedef struct
 {
@@ -243,13 +251,21 @@ typedef struct
 {
    V pos;
    float yaw, speed, vy;
+   float pitch, roll;
+   float slip;
+   bool powering;
    bool grounded;
    int8_t seats[2];
+   float shove, parking, side;
+   float cooldown[ENEMIES];
+   bool contact[ENEMIES];
 } Quad;
 typedef struct
 {
    unsigned run, ticks;
    int phase, wave, waves, count, level, clock, power, balance, upgrades, debug, bots, invulnerable, freeze;
+   uint16_t deposits, purchases;
+   uint8_t lastBuyer, lastItem;
    Quad bike;
    Player player[MAXP];
    Robot enemy[ENEMIES];
@@ -287,7 +303,11 @@ typedef struct
 {
    fw_instance_t art[4300];
    int n, ns, doors, windows;
-   int lights[48], nl;
+   struct
+   {
+      int box, source;
+   } lights[48];
+   int nl;
    Wall solid[680];
    int mesh[620];
    V xyz[620];
@@ -311,7 +331,7 @@ enum
 typedef struct
 {
    int clients;
-   bool defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest;
+   bool playtest, defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest, continuity;
    int frames, style;
    const char *connect, *code, *cert, *key, *roots;
    int port, directoryPort;
@@ -320,6 +340,7 @@ typedef struct
 {
    V last, travel;
    float stride, weight, air;
+   int foot;
 } Gait;
 
 enum
@@ -378,13 +399,58 @@ typedef struct
    double ackMs;
    float maxCorrection;
 } Multiplayer;
+
+// Local rendering preferences. Never part of the replicated Match.
+enum
+{
+   LAMP_HALL = 0,
+   LAMP_WING = 3,
+   LAMP_PORCH = 7,
+   LAMP_DISPENSER = 15,
+   LAMP_BUTTON,
+   LAMP_SHED,
+   LAMP_COUNT
+};
+enum
+{
+   GRID_AUTO,
+   GRID_ON,
+   GRID_OFF
+};
+typedef struct
+{
+   V position, color;
+   float intensity, radius;
+} Lamp;
+typedef struct
+{
+   float ambient[2], moon, density;
+   V fog[2];  // Blackout, powered.
+   Lamp lamps[LAMP_COUNT];
+} LightSettings;
+typedef struct
+{
+   LightSettings map, local, saved, draft;
+   char path[1024], source[4096];
+   uint64_t mapHash;
+   unsigned revision;
+   bool open, inspector, lamps, hasLocal;
+   int preview, selected, drag;
+   const char *status;
+} Lighting;
+
 typedef struct
 {
    fw_game_t *game;
+   Lighting lighting;
    fw_particle_system_t *dust;
    Gait gait[MAXP + ENEMIES];
    float swayX, swayY, lastYaw, lastPitch, drawTime;
-   int shown;
+   int shown, seenHits, seenKills;
+   unsigned seenRun, seenPurchases, seenDeposits, seenRefused;
+   char receipt[96];
+   float receiptTime;
+   float hitTime, killTime;
 
    Launch opts;
    fw_physics_t *world;
@@ -398,6 +464,7 @@ typedef struct
    Effect fx[160];
    int nextFx;
    unsigned now;
+   struct Routes *routes;
    fw_nav_mesh_t *nav[2];
    Id botId[ENEMIES];
    fw_nav_agent_t *agent[ENEMIES];
@@ -413,9 +480,11 @@ typedef struct
    const fw_part_t *model[240];
    fw_audio_t *audio;
    const fw_audio_clip_t *sounds[SOUNDS];
-   bool headphones;
+   fw_alloc_t *acousticArena;
+   fw_physics_t *acousticWorld;
    fw_audio_playback_t wind, hearth, generator;
    fw_audio_playback_t motor[MOTOR_LAYERS], flames[FIELDS];
+   bool headphones;
    fw_net_t *net;
    fw_peer_t peers[MAXP];
    bool guest, connected;
@@ -426,9 +495,25 @@ typedef struct
    float sfx, uiVol, nameSize;
    char prefs[1024];
    int checks, coopSteps;
+   struct
+   {
+      int phase, step;
+      unsigned since;
+   } trial;
    unsigned readyRun;
    unsigned testStart;
 } App;
+extern const LightSettings lighting_defaults;
+extern const char *const lamp_names[LAMP_COUNT];
+void lighting_init(Lighting *lighting, const char *path);
+bool lighting_save(Lighting *lighting);
+bool lighting_save_map(Lighting *lighting);
+bool lighting_check_map(const char *path);
+const LightSettings *lighting_current(const App *g);
+bool lighting_powered(const App *g);
+fw_light_t lighting_lamp(const App *g, int index, float flicker);
+void lighting_glass(const App *g, fw_instance_t *glass, int source);
+void clear_controls(App *g, bool cancel);
 static inline bool playing(App *g)
 {
    return g->m.phase >= PREP && g->m.phase <= BREAK;
@@ -476,20 +561,41 @@ static inline float botHeight(int k)
 #define STORE v(5.2f, 1.3f, -1.f)
 #define BREAKER v(2.f, 1.5f, -14.5f)
 #define GENERATOR v(3, 1, -23)
+typedef struct
+{
+   float rise, back, aimRate;
+} Handling;
+extern const Handling handling[ITEMS];
+float view_fov(App *g);
 Gear equip(int type);
 int reserve(Player *p, Gear *w);
+int pockets(Player *p, Gear *w);
+const char *offer_error(Match *m, Player *p, int t);
 bool buy(App *g, Player *p, int what);
 void build_lodge(App *g, int count);
 void reset_world(App *g);
+void place_pawn(App *g, int i);
+V arrival_point(App *g, int i);
+void arrive(App *g, int i, bool returning);
+void update_lock(App *g);
 void release_world(App *g);
 void sync_props(App *g);
 void paths(App *g);
-V way(App *g, Robot *r, V target);
+void reset_routes(App *g);
+void pursue(App *g, Robot *r, V target, float speed);
+void kick_drone(App *g, Robot *r);
+bool sightline(App *g, V from, V to);
+Hit sample(App *g, V o, V d, float range, float width, int target, int ignore);
+V spread(V d, float angle, unsigned seed);
 Hit cast(App *g, V origin, V dir, float range, int targets, int ignore);
 bool clear(App *g, V a, V b);
 void start(App *g);
 void lobby(App *g);
 void simulate(App *g);
+bool standing_space(App *g, V *center, int ignore);
+void drive(App *g);
+void shove(Quad *q, V direction);
+V seat_pos(Quad *q, int seat);
 void cue(App *g, V a, V b, int kind, int sound);
 void effect(App *g, Effect e);
 void emit(App *g, Effect e, int except);
@@ -506,9 +612,12 @@ fw_camera_t camera(const fw_game_t *game, float alpha);
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
 bool media(App *g);
 bool open_audio(App *g);
-bool spatial_mode(App *g, bool headphones);
-void landscape_sound(App *g, V listener);
 void sound(App *g);
+float gust(float t);
+void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
+void guest_acoustics(App *g, bool active);
+void landscape_sound(App *g, V listener);
+bool spatial_mode(App *g, bool headphones);
 void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out);
 void test_tick(App *g);
 int reload_pocket(Player *p, Gear *w);
@@ -521,6 +630,7 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed);
 void weapons(App *g, int index);
 void projectiles(App *g);
 void enemies(App *g);
+float windup(const Robot *r);
 void begin_wave(App *g);
 void interact(App *g, int i);
 void send_cmd(App *g, Cmd c);
@@ -531,7 +641,8 @@ void local_flash(App *g, Player *p);
 bool network_checks(void);
 void defense_check(App *g);
 void coop_check(App *g);
-V flight(App *g, Robot *r, V goal);
+void continuity_check(App *g);
+void playtest(App *g);
 
 void visuals_tick(App *g);
 void burst_fx(App *g, Effect e);

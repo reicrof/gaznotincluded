@@ -32,6 +32,8 @@ static void panel(Lodge *l, bool side, float z, float t, float w, float y, float
    if (w <= 0 || h <= 0)
       return;
    solid(l, along(side, t, y + h / 2, z), along(side, w, h, .31f), 0);
+   // A recessed backing keeps bright mist from leaking through plank joints.
+   box(l, along(side, t, y + h * .5f, z), along(side, w, h, .27f), wood(.21f), FW_CONCRETE, 0, 0);
    int rows = (int)ceilf(h / .32f);
    for (int i = 0; i < rows; i++)
       box(l,
@@ -98,11 +100,12 @@ void build_lodge(App *g, int count)
       solid(l, p, s, 0); \
       B(p, s, c);        \
    } while (0)
-#define L(p, s)                            \
+#define L(id, p, s)                        \
    do                                      \
    {                                       \
       assert(l->nl < COUNT(l->lights));    \
-      l->lights[l->nl++] = l->n;           \
+      l->lights[l->nl].box = l->n;         \
+      l->lights[l->nl++].source = (id);    \
       box(l, p, s, gold, FW_SIGNAL, 0, 0); \
    } while (0)
    S(v(0, -.35, 0), v(122, .5, 122), snow);
@@ -147,7 +150,11 @@ void build_lodge(App *g, int count)
             {
                B(v(x, 3.12, z + sign * .285), v(.084, .19, .36), iron);
                B(v(x, 2.89, z + sign * .46), v(.338, .064, .315), iron);
-               L(v(x, 2.646, z + sign * .46), v(.25, .426, .213));
+               // Columns run west to east, with the north lamp first in each pair.
+               int column = j == 0 ? 1 : 0;
+               if (side > 0)
+                  column = 3 - column;
+               L(LAMP_PORCH + 2 * column + (sign > 0), v(x, 2.646, z + sign * .46), v(.25, .426, .213));
                B(v(x, 2.4, z + sign * .46), v(.325, .065, .297), iron);
                for (int b = -1; b <= 1; b += 2)
                   B(v(x + .125 * b, 2.65, z + sign * .574), v(.029, .49, .035), iron);
@@ -177,6 +184,12 @@ void build_lodge(App *g, int count)
       for (int j = 0; j < 10; j++)
       {
          float x = sign * (j + .5f) * 1.8f, h = 4.65 * (1 - (j + .5f) * .1f);
+         // Close both gables and approximate the pitched underside in
+         // overlapping strips. The roof must stop steep drone recoil too.
+         float roof = 6.91f + (9.65f - fabsf(x)) * tanf(.254f);
+         solid(l, v(x, roof, 0), v(1.8f, .58f, 35.6f), 0);
+         for (int end = -1; end <= 1; end += 2)
+            solid(l, v(x, 4.7f + h * .5f, 15 * end), v(1.8f, h, .28f), 0);
          B(v(x, 4.7f + h * .5f, 15 * sign), v(1.8, h, .28), wood(.65));
          B(v(x, 4.7f + h * .5f, -15 * sign), v(1.8, h, .28), wood(.6));
       }
@@ -195,7 +208,7 @@ void build_lodge(App *g, int count)
             if (i % 2 == 0)
             {
                B(v(0, 4.12, i * 4.4), v(.08, .9, .08), iron);
-               L(v(0, 3.7, i * 4.4), v(.54, .27, .54));
+               L(LAMP_HALL + 1 + i / 2, v(0, 3.7, i * 4.4), v(.54, .27, .54));
             }
          }
       solid(l, v(45 * sign, 4, 0), v(2, 12, 92), 0);
@@ -235,13 +248,13 @@ void build_lodge(App *g, int count)
    S(v(4.8, .53, 1), v(1.05, 1.06, 1.1), wood(.45));
    box(l, BUTTON, v(.48, .18, .51), v(4, .04, .025), FW_SIGNAL, 0, 0);
    S(BREAKER, v(.85, .98, .42), iron);
-   L(add(BREAKER, v(0, .22, .22)), v(.53, .12, .08));
+   L(-1, add(BREAKER, v(0, .22, .22)), v(.53, .12, .08));
    S(GENERATOR, v(2.1, 1.95, 1.22), v(.85, .34, .05));
    for (int i = -1; i <= 1; i += 2)
       S(v(3 + i * 2, 1.7, -23.4), v(.25, 3.6, 3.1), wood(.56));
    S(v(3, 1.7, -25), v(4, 3.5, .2), wood(.5));
-   B(v(3, 3.56, -23.3), v(4.9, .28, 4.6), iron);
-   L(v(3, 2.62, -22.2), v(.24, .25, .23));
+   S(v(3, 3.56, -23.3), v(4.9, .28, 4.6), iron);
+   L(LAMP_SHED, v(3, 2.62, -22.2), v(.24, .25, .23));
    B(v(2.4, .05, -19), v(.11, .1, 8), iron);
    // Ten beds in five wooden double bunks.
    for (int i = 0; i < 5; i++)
@@ -348,7 +361,7 @@ void build_lodge(App *g, int count)
          V p = add(v(0, 3.82, z), mul(forward(a), .74));
          box(l, p, v(.63, .108, .1), iron, FW_PANEL, 0, -a);
          if (!(j % 2))
-            L(add(p, up(.153)), v(.09, .23, .09));
+            L(LAMP_HALL + 1 + i, add(p, up(.153)), v(.09, .23, .09));
       }
    }
 

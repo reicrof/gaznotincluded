@@ -86,7 +86,11 @@ static Aim weapon(Models *m, Pose3 p, int id, float scale, float reload, float k
       p = tilt(p, .99 + .39 * lift - sweep * 1.13);
    Pose3 obj = uniform(p, length);
    mesh(m, id, obj);
-   Pose3 mag = shift(p, -.042 * exchange, -.245 * exchange, -.063 * exchange);
+   // The support hand carries the detached magazine out and back.
+   Pose3 mag =
+       shift(p, (id == SAW ? -.12f : -.042f) * exchange, -(shortGun ? .164f : .245f) * exchange, -.063 * exchange);
+   if (id == AK)
+      mag = tilt(mag, -.24f * exchange);
    mesh(m, id + 50, uniform(mag, length));
    Pose3 slide = shift(p, 0, 0, -bolt * (shortGun ? .034 : .065));
    if (id == DOUBLE)
@@ -142,6 +146,13 @@ static Aim weapon(Models *m, Pose3 p, int id, float scale, float reload, float k
       leftGrip.origin = fw_lerp(leftGrip.origin, well, reach);
       roll += ((shell ? .69 : .25) - roll) * reach;
    }
+   if (!shell && id != SNUB && id != AXE && reload > .62f)
+   {
+      float pull = ramp(reload, .62f, .74f) * (1 - ramp(reload, .89f, 1));
+      V handle = socket(slide, shortGun ? -.012f : -.031f, .016f, (shortGun ? .24f : fit.mag) * length);
+      leftGrip.origin = fw_lerp(leftGrip.origin, handle, pull);
+      roll += (.48f - roll) * pull;
+   }
    out.hand[1] = bank(leftGrip, roll);
    if (!shortGun && id != AXE)
       out.hand[1] = tilt(out.hand[1], -.19f * (1 - reach));
@@ -179,6 +190,7 @@ static float reload_time(const Player *p, int id)
 static Pose3 carry(App *g, Pose3 cameraFrame, int id, float kick, float sweep, float load)
 {
    float a = ease(g->ads);
+   Handling h = handling[id];
    float draw = ease(g->drawTime / .26);
    float hip = 1 - a;
    Gait gait = g->gait[g->me];
@@ -206,11 +218,11 @@ static Pose3 carry(App *g, Pose3 cameraFrame, int id, float kick, float sweep, f
        cameraFrame,
        hip * side - .093 * sweep + .049 * load,
        -hip * down - a * sight - .18 * draw + .012 * kick + .025 * load,
-       depth + (.075 * a) + sweep * .168 - kick * .033);
+       depth + (.075 * a) + sweep * .168 - kick * h.back);
    V aim = unit(sub(d, mul(x, hip * (pistol ? .113 : .156) + load * .32f)));
    gun = frame(gun.origin, unit(cross(aim, y)), y, aim);
    gun = bank(
-       tilt(gun, hip * .017 + .117 * kick * kick * (1 - .4 * a) + .294 * load - draw * .64 - sweep * .19),
+       tilt(gun, hip * .017 + h.rise * kick * kick * (1 - .4 * a) + .294 * load - draw * .64 - sweep * .19),
        -.54 * load - .037 * hip - .28 * sweep - .21 * draw);
    return gun;
 }
@@ -315,7 +327,16 @@ static Pose3 boneX(V base, V end, V upAxis, float rest, int side, float width)
    V z = unit(cross(x, upAxis)), y = unit(cross(z, x));
    return (Pose3){base, x, mul(y, width), mul(z, width), {0}};
 }
-static void character(Models *m, int i, V feet, float yaw, float height, const Player *p, int avatar, const Robot *r)
+static void character(
+    Models *m,
+    int i,
+    V feet,
+    float yaw,
+    float height,
+    const Player *p,
+    int avatar,
+    const Robot *r,
+    RobotPose *mounts)
 {
    const App *g = m->g;
    float scale = height / 1.8f, t = g->time;
@@ -327,18 +348,38 @@ static void character(Models *m, int i, V feet, float yaw, float height, const P
    if (fallen)
       base = tilt(shift(base, 0, .18, -.77), 1.48);
    Pose3 torso = shift(base, .026 * w * sinf(stride), dip - (seated ? .22 : 0), 0);
+   float brace = r ? ease(windup(r)) : 0, slam = 0;
+   if (r && r->kind == HEAVY)
+   {
+      // Plant the feet, raise both fists and commit to one forward swing.
+      float swing = r->timer > 0 ? ramp(windup(r), .81f, 1) : 0;
+      slam = r->rest > 0 ? ramp(r->rest, 1.02f, 1.36f) : swing;
+      brace *= 1 - swing;
+      torso = shift(torso, 0, -.08f * brace - .13f * slam, .095f * slam);
+   }
+   if (r && r->kind == BOMB && r->timer > 0)
+      torso = shift(torso, .018f * brace * sinf(t * 68), -.15f * brace, 0);
+   float hit = r ? clamp(r->flash / .12f, 0, 1) : 0;
+   if (hit > 0)
+      torso = shift(bank(torso, .06f * hit), 0, 0, -.086f * hit);
    int model = 100 + avatar * 12;
    mesh(m, model, torso);
-   float pitch = p ? p->pitch : 0;
+   float pitch = p ? p->pitch : .29f * hit;
    Pose3 head = tilt(shift(torso, 0, 1.569, -.005), clamp(pitch, -.65, .65) * .73f);
    mesh(m, model + 1, head);
+   if (mounts)
+   {
+      mounts->visor = socket(head, 0, .064f, .142f);
+      mounts->chest = socket(torso, 0, 1.31f, .15f);
+   }
    int id = p ? p->gear[p->sel].type : 0;
    bool armed = p && id && id <= AXE && !fallen && p->seat != 1 && !p->hold;
    Aim aim = {0};
    if (armed)
    {
       float k = p->kick / .15, sw = sinf(p->swipe * PI / .32), load = reload_time(p, id);
-      Pose3 grip = tilt(shift(torso, .155, 1.30 + .14 * p->aim, .308 + .116 * sw), pitch * .68 + .1 * k);
+      Pose3 grip =
+          tilt(shift(torso, .155, 1.30 + .14 * p->aim, .308 + .116 * sw), pitch * .68 + handling[id].rise * k * k);
       float gunLength = .91f * (id == AXE ? .745f : item[id].length);
       Pose3 gun = shift(grip, 0, stock[id].drop * gunLength, -stock[id].grip * gunLength);
       int first = m->n;
@@ -383,7 +424,29 @@ static void character(Models *m, int i, V feet, float yaw, float height, const P
       V shoulder = socket(torso, sign * .19, 1.39, -.045);
       Pose3 palm = shift(torso, sign * .265, .814, .134 - .15f * w * sinf(arc));
       if (r)
-         palm = shift(torso, sign * .298, 1.02 + (r->timer > 0 ? .24 : 0), .27 + .16f * w * sinf(arc));
+      {
+         float lift = 0, reach = 0, spread = 0;
+         if (r->kind == HEAVY)
+         {
+            lift = .81f * brace + .055f * slam;
+            reach = .34f * slam;
+            spread = .11f * brace;
+         }
+         else if (r->kind == BOMB)
+         {
+            spread = -.14f * brace;
+            lift = .24f * brace;
+         }
+         else if (r->kind == WALK && !j)
+         {
+            float punch = ramp(r->rest, .42f, .65f);
+            lift = .28f * punch;
+            reach = .31f * punch;
+         }
+         else if (r->kind == LASER)
+            lift = .24f * brace;
+         palm = shift(torso, sign * (.298f + spread), 1.02f + lift, .27f + reach + .16f * w * sinf(arc));
+      }
       if (p && p->hold)
          palm = shift(torso, sign * .22, 1.24, .57);
       if (armed)
@@ -408,17 +471,69 @@ static void character(Models *m, int i, V feet, float yaw, float height, const P
           m,
           model + 4 + j,
           boneX(arm.joint, arm.end, fabsf(dot(b, unit(base.y))) > .84 ? mul(base.z, -1) : base.y, .274, sign, scale));
-      if (r)
-         joint(m, arm.joint, .048 * scale);
+      if (mounts)
+      {
+         joint(m, arm.joint, .048f * scale);
+         mounts->wrist[j] = arm.end;
+         mounts->elbow[j] = arm.joint;
+      }
       glove(m, palm, sign, aim);
    }
 }
 void survivor(Models *m, int index, V feet, float yaw, float height, const Player *p, int avatar)
 {
-   character(m, index, feet, yaw, height, p, avatar, NULL);
+   character(m, index, feet, yaw, height, p, avatar, NULL, NULL);
 }
-void automaton(Models *m, int index, const Robot *r)
+RobotPose automaton(Models *m, int index, const Robot *r)
 {
    float h = botHeight(r->kind);
-   character(m, index, sub(r->pos, up(h * .5)), r->yaw, h, NULL, 10, r);
+   RobotPose mounts;
+   character(m, index, sub(r->pos, up(h * .5)), r->yaw, h, NULL, 10, r, &mounts);
+   return mounts;
+}
+
+// The airframe and both rotors share a pivot. Only the pose tumbles. The
+// server moves the collision body along the opposite of the shot vector.
+V drone_pose(Models *m, const Robot *r)
+{
+   float age = 1.5f - r->rest;
+   float tumble = 2 * PI * ramp(age, 0, .91f);
+   float settle = ramp(age, .66f, .94f) * (1 - ramp(age, .97f, 1.5f));
+   float pitch = tumble + .29f * settle * sinf((age - .89f) * 17);
+   if (r->timer > 0)
+   {
+      V d = sub(m->g->m.player[r->target].pos, r->pos);
+      pitch = atan2f(d.y, len(flat(d))) * ramp(windup(r), 0, .32f);
+   }
+   Pose3 base = frame(r->pos, right(r->yaw), up(1), forward(r->yaw));
+   base = bank(tilt(base, pitch), .17f * settle * sinf(age * 19) + r->flash * 1.2f);
+   Pose3 hull = base;
+   hull.x = mul(hull.x, .64f);
+   hull.y = mul(hull.y, .39f);
+   hull.z = mul(hull.z, .66f);
+   mesh(m, 80, hull);
+   mesh(m, 83, uniform(shift(base, 0, -.03f, .31f), .31f));
+   for (int sign = -1; sign <= 1; sign += 2)
+   {
+      Pose3 hub = shift(base, .58f * sign, 0, 0), housing = hub;
+      housing.x = mul(hub.x, .59f);
+      housing.y = mul(hub.y, .21f);
+      housing.z = mul(hub.z, .59f);
+      mesh(m, 81, housing);
+      // Integrate a slow rotor through the tumble, accelerating back up
+      // to cruising speed over the final half second of recovery.
+      float spin = 31 * m->g->time;
+      if (r->rest > 0)
+      {
+         float coast = fminf(.5f, r->rest);
+         spin += 25 * (r->rest - coast + coast * coast);
+      }
+      spin *= sign;
+      Pose3 blades = hub;
+      blades.x = mul(add(mul(hub.x, cosf(spin)), mul(hub.z, sinf(spin))), .49f);
+      blades.z = mul(sub(mul(hub.z, cosf(spin)), mul(hub.x, sinf(spin))), .49f);
+      blades.y = mul(hub.y, .13f);
+      mesh(m, 82, blades);
+   }
+   return socket(base, 0, .075f, .332f);
 }

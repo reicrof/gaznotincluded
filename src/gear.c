@@ -26,6 +26,21 @@ const Spec item[ITEMS] = {
     [GAS] = {"Premium Gas", 8},
     [REFILL] = {"Field Refill", 10},
     [HEAL] = {"Wave Healing", 12}};
+// Visual rise (radians), travel (metres), and ADS response per fixed step.
+// These never move the host's aim or affect a round already in flight.
+const Handling handling[ITEMS] = {
+    [PISTOL] = {.147, .035, .30},
+    [NINE] = {.105, .025, .33},
+    [SNUB] = {.223, .039, .31},
+    [UZI] = {.073, .021, .28},
+    [AK] = {.126, .038, .21},
+    [M4] = {.078, .027, .23},
+    [SAW] = {.080, .035, .14},
+    [SNIPER] = {.188, .069, .13},
+    [HUNT] = {.145, .048, .18},
+    [BENELLI] = {.154, .049, .20},
+    [DOUBLE] = {.210, .066, .17},
+    [FIELD] = {.178, .056, .19}};
 Gear equip(int t)
 {
    Gear w = {.type = t, .n = t != EMPTY, .ammo = item[t].cap};
@@ -35,7 +50,7 @@ Gear equip(int t)
       w.shells = 20;
    return w;
 }
-static int pockets(Player *p, Gear *w)
+int pockets(Player *p, Gear *w)
 {
    return item[w->type].mags + (p->role == SUPPORT && item[w->type].mags);
 }
@@ -122,29 +137,54 @@ bool give(Player *p, Gear w)
    p->gear[free] = w;
    return true;
 }
-bool buy(App *g, Player *p, int t)
+// Evaluate on a copy so the counter can explain rejected offers using
+// exactly the same rules as the host. Commit inventory and price together.
+static const char *order(Match *m, Player *p, int t)
 {
-   Match *m = &g->m;
-   if (!playing(g) || !p->hp || t <= EMPTY || t >= ITEMS || t == CORE || (!m->debug && p->action != ACT_SHOP))
-      return false;
-   int price = m->debug ? 0 : item[t].price;
-   if (m->balance < price)
-      return false;
+   if (!p->hp || (!m->debug && p->action != ACT_SHOP))
+      return "Move closer";
+   if (t <= EMPTY || t >= ITEMS || t == CORE)
+      return "Unavailable";
    if (t >= GAS)
    {
-      int mask = 1 << (t - GAS);
-      if (m->upgrades & mask)
-         return false;
-      m->upgrades |= mask;
+      if (m->upgrades & (1 << (t - GAS)))
+         return "Owned";
    }
    else if (t == AMMO)
    {
       if (!refill(p, false))
-         return false;
+         return "No refill needed";
    }
    else if (!give(p, equip(t)))
+   {
+      for (int i = 0; i < slots(p); i++)
+         if (p->gear[i].type == t)
+            return t >= FRAG ? "Full stack" : "Carried";
+      return "No free slot";
+   }
+   if (!m->debug && m->balance < item[t].price)
+      return "Need more cores";
+   return NULL;
+}
+const char *offer_error(Match *m, Player *p, int t)
+{
+   Player preview = *p;
+   return order(m, &preview, t);
+}
+bool buy(App *g, Player *p, int t)
+{
+   Match *m = &g->m;
+   Player next = *p;
+   if (!playing(g) || order(m, &next, t))
       return false;
-   m->balance -= price;
+   *p = next;
+   if (t >= GAS)
+      m->upgrades |= 1 << (t - GAS);
+   if (!m->debug)
+      m->balance -= item[t].price;
+   m->purchases++;
+   m->lastBuyer = p - m->player;
+   m->lastItem = t;
    cue(g, p->pos, p->pos, 0, 11);
    return true;
 }

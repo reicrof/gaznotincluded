@@ -21,10 +21,9 @@ static void audio_checks(App *g)
 {
    CHECK(open_audio(g));
    CHECK(spatial_mode(g, true));
-   CHECK(fw_audio_configure_occlusion(g->audio, g->world, NULL));
-   g->m.bike = (Quad){.pos = {0, .5, 21}, .speed = 9, .grounded = true, .seats = {1, 0}};
-   Cmd saved_driver = g->cmd[0];
-   g->cmd[0] = (Cmd){.move = 1, .strafe = 1};
+   guest_acoustics(g, true);
+   CHECK(g->acousticWorld);
+   g->m.bike = (Quad){.pos = {0, .5, 21}, .speed = 9, .grounded = true, .seats = {1, 0}, .powering = true, .slip = .7f};
    sound(g);
    for (int i = 0; i < COUNT(g->motor); i++)
       CHECK(fw_audio_playing(g->audio, g->motor[i]));
@@ -48,21 +47,233 @@ static void audio_checks(App *g)
    g->m.area[0] = (Field){0};
    g->m.area[1].time = .5f;
    g->m.power = 3;
-   g->cmd[0].move = 0;
+   g->m.bike.powering = false;
    sound(g);
    CHECK(g->flames[1] == fire && fw_audio_playing(g->audio, fire));
    CHECK(g->generator == generator && fw_audio_playing(g->audio, generator));
    CHECK(g->motor[4] == skid && fw_audio_playing(g->audio, skid));
    CHECK(fw_audio_playing(g->audio, g->wind) && fw_audio_playing(g->audio, g->hearth));
-   g->cmd[0] = saved_driver;
    g->m.power = power;
    memcpy(g->m.area, saved, sizeof(saved));
    CHECK(spatial_mode(g, false));
+   guest_acoustics(g, false);
    g->m.bike = (Quad){.pos = {0, .56f, 21}};
    sound(g);
-   puts("HRTF, ambience layers and occlusion passed");
+   fw_audio_configure_occlusion(g->audio, g->world, NULL);
+   printf("All %d audio assets, HRTF, ambience layers and guest occlusion passed\n", SOUNDS);
 }
 
+static void furniture_checks(App *g)
+{
+   Match *m = &g->m, original = *m;
+   Player *p = m->player, *mate = p + 1;
+   p->role = ASSAULT;
+   p->pos = v(0, .9, 2);
+   // Switching between two nearby targets must restart the grab timer.
+   fw_entity_teleport(g->reg, g->furn[1].id, v(-.5, .54, .66), &ZERO);
+   fw_entity_teleport(g->reg, g->furn[2].id, v(.5, .54, .66), &ZERO);
+   sync_props(g);
+   p->pos = v(0, .9, 2);
+   g->cmd[0] = g->cmd[1] = (Cmd){.use = 1};
+   for (int i = 1; i <= 2; i++)
+   {
+      aim(p, add(m->prop[i].pos, up(-.05)));
+      for (int j = 0; j < 8; j++)
+         interact(g, 0);
+      CHECK(!p->hold && p->gripTarget == i + 1);
+   }
+   for (int j = 0; j < 4; j++)
+      interact(g, 0);
+   CHECK(p->hold == 3);
+   mate->pos = p->pos;
+   mate->yaw = p->yaw;
+   mate->pitch = p->pitch;
+   for (int j = 0; j < 12; j++)
+      interact(g, 1);
+   CHECK(!mate->hold);
+   // Publish the grab impulse before calculating the throw, as in a live tick.
+   fw_physics_step(g->world);
+   sync_props(g);
+   p->pos = v(0, .9, 2);
+   p->throwTime = .45f;
+   g->cmd[0].actions = DROP;
+   interact(g, 0);
+   CHECK(!p->hold && held(p)->type == PISTOL);
+   fw_physics_step(g->world);
+   V velocity = fw_entity_velocity(g->reg, g->furn[2].id);
+   printf("Chair speed %.3f\n", len(velocity));
+   CHECK(len(velocity) > 2 && len(velocity) <= 8.001f);
+   *m = original;
+   reset_world(g);
+   g->cmd[0] = g->cmd[1] = (Cmd){0};
+}
+
+static void vehicle_checks(App *g)
+{
+   Match *m = &g->m, original = *m;
+   Player *p = m->player;
+   Quad *q = &m->bike;
+   Cmd *cmd = g->cmd;
+   for (int i = 0; i < 60; i++)
+      drive(g);
+   printf("ATV y %.3f vy %.3f grounded %d\n", q->pos.y, q->vy, q->grounded);
+   CHECK(q->grounded && fabsf(q->pos.y - .50f) < .015f && fabsf(q->vy) < .01f);
+   p->pos = v(1.3, .92, 21);
+   aim(p, q->pos);
+   *cmd = (Cmd){.actions = PUSH, .toss = 1};
+   interact(g, 0);
+   CHECK(q->side < -3 && q->parking > 0 && q->shove > .79f && !p->throwTime);
+   float sideways = q->side;
+   shove(q, right(q->yaw));
+   CHECK(q->side == sideways);
+   for (int j = 0; j < 50; j++)
+      drive(g);
+   CHECK(q->grounded && !q->parking && !q->shove && q->pos.x < -.7f);
+   *cmd = (Cmd){0};
+   p->seat = 1;
+   for (int j = 0; j < 5; j++)
+   {
+      float speed = ((float[]){2.4f, 2.5f, 5, 8, -5})[j];
+      int dmg = ((int[]){0, 1, 2, 3, 2})[j];
+      *q = (Quad){.pos = {0, .6, 21}, .speed = speed, .grounded = true, .seats = {1, 0}};
+      Robot *r = m->enemy;
+      *r = (Robot){.pos = {0, .92, 21 - copysignf(1.5f, speed)}, .hp = 12};
+      drive(g);
+      CHECK(r->hp == 12 - dmg);
+      // Holding contact beyond cooldown cannot cause a second impact.
+      q->cooldown[0] = 0;
+      drive(g);
+      CHECK(r->hp == 12 - dmg);
+   }
+   *q = (Quad){.pos = {0, .6, 21}, .speed = 9, .grounded = true};
+   m->enemy[0] = (Robot){.pos = {0, .9, 19.5}, .hp = 3};
+   drive(g);
+   CHECK(m->enemy[0].hp == 3);
+   *q = (Quad){.pos = {0, .6, 21}, .speed = 9, .grounded = true, .seats = {1, 0}};
+   drive(g);
+   CHECK(!m->enemy[0].hp && p->kills == 1 && !p->shots);
+   *q = (Quad){.pos = {1.61, .6, 19}, .speed = 11, .grounded = true, .seats = {1, 0}};
+   cmd->move = 1;
+   for (int j = 0; j < 30; j++)
+      drive(g);
+   CHECK(q->pos.z > 17.84f && q->pos.z < 18.35f && !q->speed);
+   *q = (Quad){.pos = {26, .6, 0}, .yaw = PI, .speed = 7, .grounded = true, .seats = {1, 0}};
+   float height = 0, tilt = 0;
+   bool launched = false;
+   for (int j = 0; j < 97; j++)
+   {
+      drive(g);
+      height = fmaxf(height, q->pos.y);
+      tilt = fmaxf(tilt, q->pitch);
+      launched |= !q->grounded && q->vy > 1;
+   }
+   printf("Ramp peak %.2fm pitch %.2f airborne %d z %.2f\n", height, tilt, launched, q->pos.z);
+   CHECK(launched && height > 2.3f && tilt > .15f && q->pos.z > 11);
+   *q = (Quad){.pos = {0, .5, 21}, .speed = 10, .grounded = true, .seats = {1, 0}};
+   cmd->strafe = 1;
+   for (int j = 0; j < 7; j++)
+      drive(g);
+   CHECK(q->powering && q->slip > 0);
+   cmd->actions = JUMP;
+   drive(g);
+   CHECK(q->slip == 0 && !q->speed && !q->powering);
+   q->pos = v(0, 4, 21);
+   p->pos = seat_pos(q, 0);
+   damage_player(g, 0, 10, q->pos);
+   CHECK(!q->seats[0] && !p->seat && p->pos.y < 1 && p->pos.y > .78f);
+   Player *mate = p + 1;
+   mate->pos = add(p->pos, v(0, 0, 1.25));
+   aim(mate, add(p->pos, up(-.49)));
+   g->cmd[1].actions = USE;
+   fw_entity_teleport(g->reg, g->furn[35].id, add(p->pos, v(.44, .5, 0)), &ZERO);
+   sync_props(g);
+   mate->pos = add(p->pos, v(0, 0, 1.25));
+   interact(g, 1);
+   CHECK(!p->hp);
+   fw_entity_teleport(g->reg, g->furn[35].id, g->furn[35].pos, &ZERO);
+   sync_props(g);
+   mate->pos = add(p->pos, v(0, 0, 1.25));
+   interact(g, 1);
+   CHECK(p->hp == 3);
+   // Block every landing point at once while the ATV is airborne.
+   for (int j = 0; j < 12; j++)
+   {
+      V ring = mul(right(q->yaw + j * PI / 6), 1.68f);
+      m->enemy[j] = (Robot){.hp = 3, .pos = add(v(0, .86, 21), ring)};
+   }
+   p->shield = 0;
+   p->seat = 1;
+   q->seats[0] = 1;
+   p->pos = seat_pos(q, 0);
+   damage_player(g, 0, 10, q->pos);
+   CHECK(!p->hp && p->pos.y < 1 && p->pos.z < 10 && standing_space(g, &p->pos, 0));
+   g->cmd[1] = (Cmd){0};
+   *m = original;
+   reset_world(g);
+   *cmd = (Cmd){0};
+}
+
+static void trade_checks(App *g)
+{
+   Match *m = &g->m, original = *m;
+   Player *p = m->player;
+   m->balance = 40;
+   p->pos = v(3.45, .91, -1);
+   aim(p, STORE);
+   interact(g, 0);
+   CHECK(!offer_error(m, p, AMMO));  // Support starts with one empty bonus pocket.
+   CHECK(buy(g, p, AMMO) && reserve(p, held(p)) == 35);
+   CHECK(offer_error(m, p, AMMO) && !buy(g, p, AMMO) && m->balance == 38);
+   CHECK(offer_error(m, p, PISTOL) && !buy(g, p, PISTOL));
+   CHECK(!offer_error(m, p, AK) && p->gear[2].type == EMPTY);
+   send_cmd(g, (Cmd){.buy = AK});
+   p->revision++;
+   interact(g, 0);
+   CHECK(!p->gear[2].type && m->balance == 38 && p->refused == 1);
+   send_cmd(g, (Cmd){.buy = AK});
+   m->balance--;
+   interact(g, 0);
+   CHECK(!p->gear[2].type && p->refused == 2);
+   send_cmd(g, (Cmd){.buy = AK});
+   interact(g, 0);
+   CHECK(p->gear[2].type == AK && m->balance == 30 && m->purchases == 2);
+   g->cmd[0] = (Cmd){0};
+   CHECK(buy(g, p, GAS) && buy(g, p, HEAL) && buy(g, p, REFILL) && !m->balance);
+   held(p)->mag[0] = held(p)->mag[1] = 0;
+   m->phase = WAVE;
+   m->wave = m->waves;
+   p->hp = 3;
+   m->player[1].hp = 0;
+   simulate(g);
+   CHECK(m->phase == WIN && fabsf(p->hp - 4.2f) < .001f && !m->player[1].hp);
+   CHECK(reserve(p, held(p)) == 28);
+   simulate(g);
+   CHECK(reserve(p, held(p)) == 28 && fabsf(p->hp - 4.2f) < .001f);
+   *m = original;
+   p->pitch = .44f;
+   for (int i = 0; i < 2; i++)
+   {
+      p->gear[0] = equip(i ? CORE : APPLE);
+      p->throwTime = .45f;
+      g->cmd[0].actions = DROP;
+      interact(g, 0);
+   }
+   CHECK(m->loot[0].gear.type == APPLE && m->loot[1].gear.type == CORE);
+   CHECK(m->loot[0].vel.y == m->loot[1].vel.y && fabsf(6 * m->loot[0].vel.z - m->loot[1].vel.z) < .001f);
+   *m = original;
+   g->cmd[0] = (Cmd){0};
+   CHECK(drop_item(g, equip(CORE), v(4.25, 1.3, -1), ZERO, -1, false));
+   CHECK(drop_item(g, equip(CORE), v(5.95, 1.3, -1), ZERO, 0, false));
+   projectiles(g);
+   CHECK(!m->deposits && m->loot[0].gear.type == CORE && m->loot[1].gear.type == CORE);
+   CHECK(drop_item(g, equip(CORE), v(4.2, 1.3, 1), v(0, 0, -240), 0, false));
+   projectiles(g);
+   CHECK(m->deposits == 1 && !m->loot[2].gear.type);
+   projectiles(g);
+   CHECK(m->deposits == 1);
+   *m = original;
+   reset_world(g);
+}
 static void inventory_checks(App *g)
 {
    Match *m = &g->m;
@@ -185,6 +396,280 @@ static void inventory_checks(App *g)
    printf("Host rules, all twelve weapons, axe, grenade fields and recovery passed\n");
 }
 
+static void advance_enemies(App *g, int ticks)
+{
+   for (int t = 0; t < ticks; t++)
+   {
+      g->m.ticks++;
+      enemies(g);
+   }
+}
+
+static void enemy_checks(App *g)
+{
+   Match original = g->m;
+   Match *m = &g->m;
+   Player *p = m->player, *mate = p + 1;
+   Robot *r = m->enemy;
+   // The closer survivor is behind the west wall. A visible survivor
+   // stepping behind cover or deploying smoke must cancel the charge.
+   p->pos = v(-8.4, .9, -3);
+   mate->pos = v(0, .9, -3);
+   *r = (Robot){.kind = LASER, .hp = 3, .pos = {-5, .9, -3}};
+   advance_enemies(g, 1);
+   CHECK(r->target == 1 && r->timer > 0);
+   mate->pos = v(-8.4, .9, -2);
+   advance_enemies(g, 1);
+   CHECK(!r->timer && mate->hp == 5);
+   mate->pos = v(0, .9, -3);
+   advance_enemies(g, 1);
+   CHECK(r->timer > 0);
+   m->area[0] = (Field){v(-2, .9, -3), 10, SMOKE, 0};
+   advance_enemies(g, 18);
+   CHECK(!r->timer && mate->hp == 5);
+   m->area[0] = (Field){0};
+   advance_enemies(g, 18);
+   CHECK(r->timer > 0 && mate->hp == 5);
+   advance_enemies(g, 1);
+   CHECK(mate->hp == 4 && r->rest > 1.19f);
+   CHECK(g->fx[(g->nextFx - 1) % COUNT(g->fx)].kind == 3);
+
+   // A center ray fits beside the post but the beam edge would hit it.
+   // Reposition instead of repeatedly firing into the same doorway.
+   *r = (Robot){.kind = LASER, .hp = 3, .pos = {1.51, .9, 16}};
+   mate->pos = v(1.51, .9, 14);
+   p->pos = v(-16, .9, -12);
+   CHECK(clear(g, r->pos, mate->pos));
+   advance_enemies(g, 1);
+   CHECK(!r->timer && r->navigating);
+
+   // Heavy facing stays fixed. The original victim can dodge and a
+   // replacement inside the cone receives the committed attack.
+   p->pos = v(0, .9, -1.5);
+   mate->pos = v(0, .9, 1.5);
+   mate->shield = 0;
+   *r = (Robot){.kind = HEAVY, .hp = 12, .pos = {0, 1.35, 0}};
+   advance_enemies(g, 1);
+   CHECK(r->timer > 0 && r->target == 0);
+   p->pos = v(1.4, .9, 0);
+   mate->pos = v(0, .9, -1.5);
+   advance_enemies(g, 47);
+   CHECK(r->timer > 0 && fabsf(r->yaw) < .001 && mate->hp == 4);
+   advance_enemies(g, 1);
+   CHECK(mate->hp == 2 && p->hp == 6 && r->rest > 1.39f);
+
+   // A kill disarms a fuse. An armed runner that loses its target still
+   // detonates once. The pillar protects the other player.
+   *r = (Robot){.kind = BOMB, .hp = 2, .pos = {0, .675, 0}};
+   advance_enemies(g, 1);
+   CHECK(r->timer > 0);
+   damage_bot(g, 0, 2, 0);
+   advance_enemies(g, 40);
+   CHECK(p->hp == 6 && p->kills == 1 && m->loot[0].gear.type == CORE);
+   *r = (Robot){.kind = BOMB, .hp = 2, .pos = {1.3, .675, 16.68}};
+   p->pos = v(.2, .9, 16.68);
+   mate->pos = v(2.9, .9, 16.68);
+   mate->shield = 0;
+   advance_enemies(g, 1);
+   CHECK(r->timer > 0);
+   p->pos = v(-1.4, .9, 16.68);
+   m->area[0] = (Field){p->pos, 10, SMOKE, 0};
+   advance_enemies(g, 39);
+   CHECK(!r->hp && p->hp == 4 && mate->hp == 2 && p->kills == 1 && m->loot[1].gear.type == CORE);
+   m->area[0] = (Field){0};
+
+   // Nine pellets share one damage cap. Recoil takes 15 ticks along
+   // the complete shot vector, truncating against wood even at 50 m/s.
+   mate->in = 0;
+   p->pos = v(0, 1.65, -2);
+   p->shield = 0;
+   *r = (Robot){.kind = DRONE, .hp = 3, .pos = {0, 1.65, 0}};
+   advance_enemies(g, 33);
+   CHECK(r->timer > 0 && p->hp == 4);
+   int before = g->nextFx;
+   advance_enemies(g, 1);
+   CHECK(p->hp == 2 && g->nextFx - before == 10 && r->pos.z == 0);
+   advance_enemies(g, 1);
+   CHECK(r->pos.z > .82 && r->pos.z < .84);
+   advance_enemies(g, 14);
+   CHECK(fabsf(r->pos.z - 12.5f) < .002f);
+   advance_enemies(g, 1);
+   CHECK(fabsf(r->pos.z - 12.5f) < .002f);
+   r->pos = v(4, 1.65, 13);
+   r->rest = 1.5f;
+   r->recoil = unit(v(0, .15, 1));
+   advance_enemies(g, 15);
+   CHECK(r->pos.z > 14.5f && r->pos.z < 14.53f && r->pos.y > 1.85 && !len(r->recoil));
+
+   r->pos = v(0, 1.65, 0);
+   r->recoil = up(1);
+   r->rest = 1.5f;
+   advance_enemies(g, 15);
+   CHECK(r->pos.y > 8 && r->pos.y < 9 && !len(r->recoil));
+   r->pos = v(0, 1.65, 15);
+   r->recoil = up(1);
+   r->rest = 1.5f;
+   advance_enemies(g, 15);
+   CHECK(fabsf(r->pos.y - 2.9f) < .001f && !len(r->recoil));
+
+   // Park three drones against the east limit with unreachable goals.
+   // Two searches fit per tick. The third must get a turn on the next tick.
+   for (int i = 0; i < 3; i++)
+      m->enemy[i] = (Robot){.kind = DRONE, .hp = 3, .pos = {43.5, 1.65, 2 * i}};
+   for (int t = 0; t < 2; t++)
+   {
+      m->ticks++;
+      paths(g);
+      for (int i = 0; i < 3; i++)
+         pursue(g, m->enemy + i, v(46, 1.65, 2 * i), 2.4f);
+   }
+   for (int i = 0; i < 3; i++)
+      CHECK(m->enemy[i].retry > m->ticks);
+   memset(m->enemy, 0, sizeof m->enemy);
+
+   // The south window admits a drone and excludes a ground unit.
+   *r = (Robot){.kind = DRONE, .hp = 3, .pos = {12, 1.65, 18}};
+   V goal = v(12, .9, 12);
+   for (int i = 0; i < 130; i++)
+   {
+      paths(g);
+      pursue(g, r, goal, 2.4f);
+   }
+   CHECK(r->pos.z < 14);
+   *r = (Robot){.kind = WALK, .hp = 3, .pos = {12, .9, 18}};
+   for (int i = 0; i < 130; i++)
+   {
+      paths(g);
+      pursue(g, r, goal, 2.4f);
+   }
+   CHECK(r->pos.z > 15.45f);
+
+   // Changing goals discards an unfinished recovery detour.
+   r->waypoint = v(11, .9, 18);
+   r->repath = m->ticks + 480;
+   r->goal = goal;
+   pursue(g, r, v(2, .9, 9), 1.6f);
+   CHECK(!r->waypoint.y && r->goal.x == 2);
+
+   // Let an actual table settle across the south opening. A walker
+   // must make it around the lodge to the remaining north entrance.
+   fw_entity_teleport(g->reg, g->furn[0].id, v(0, .42, 15), &ZERO);
+   sync_props(g);
+   for (int i = 0; i < 45; i++)
+      paths(g);
+   *r = (Robot){.kind = WALK, .hp = 3, .pos = {0, .9, 19}};
+   goal = v(0, .9, 0);
+   bool north = false;
+   for (int i = 0; i < 4200 && len(sub(r->pos, goal)) > 1; i++)
+   {
+      m->ticks++;
+      paths(g);
+      pursue(g, r, goal, 1.6f);
+      if (r->pos.z < -15)
+         north = true;
+   }
+   printf(
+       "Barricade detour ended at %.2f, %.2f via north %d status %d\n",
+       r->pos.x,
+       r->pos.z,
+       north,
+       fw_nav_status(g->agent[0]));
+   CHECK(north && len(sub(r->pos, goal)) <= 1);
+   // Barricade the other door too. An approach from off-axis has to
+   // reach a real opening and apply force to the furniture.
+   fw_entity_teleport(g->reg, g->furn[5].id, v(0, .42, -15), &ZERO);
+   sync_props(g);
+   for (int i = 0; i < 45; i++)
+      paths(g);
+   *r = (Robot){.kind = HEAVY, .hp = 12, .pos = {5, 1.35, 20}};
+   int contact = g->nextFx;
+   for (int i = 0; i < 1100 && g->nextFx == contact; i++)
+   {
+      m->ticks++;
+      paths(g);
+      pursue(g, r, goal, 1);
+   }
+   CHECK(g->nextFx > contact && r->pos.z > 15.5f && fabsf(r->pos.x) < 1.2f);
+   fw_entity_teleport(g->reg, g->furn[5].id, g->furn[5].pos, &ZERO);
+   fw_entity_teleport(g->reg, g->furn[0].id, g->furn[0].pos, &ZERO);
+   sync_props(g);
+   *r = (Robot){.kind = HEAVY, .hp = 12, .pos = {0, 1.35, 19}};
+   for (int i = 0; i < 360; i++)
+   {
+      m->ticks++;
+      paths(g);
+      pursue(g, r, goal, 1);
+   }
+   CHECK(r->pos.z < 14);
+   *m = original;
+   reset_world(g);
+   printf("Enemy target selection, cover, attack timing, flight and barricades passed\n");
+}
+
+// Drive every approach in the large layout into a firing lane. This
+// isolates route failures from ammunition, damage and aim.
+static bool siege_check(App *g)
+{
+   Match *m = &g->m;
+   m->debug = 0;
+   build_lodge(g, 10);
+   reset_world(g);
+   for (int w = 4; w <= 5; w++)
+   {
+      m->phase = BREAK;
+      m->wave = w - 1;
+      begin_wave(g);
+      int n = left(g);
+      for (int tick = 0; tick < 4500 && left(g); tick++)
+      {
+         m->ticks++;
+         paths(g);
+         for (int i = 0; i < n; i++)
+         {
+            Robot *r = m->enemy + i;
+            if (!r->hp)
+               continue;
+            V goal = ZERO;
+            float best = 1e6;
+            for (int j = 0; j < MAXP; j++)
+            {
+               V d = sub(r->pos, m->player[j].pos);
+               if (len(d) < best)
+               {
+                  best = len(d);
+                  goal = m->player[j].pos;
+               }
+            }
+            V head = add(r->pos, up(.35f * botHeight(r->kind)));
+            if (best < 14 && clear(g, add(goal, up(.62f)), head))
+               r->hp = 0;
+            else
+               pursue(g, r, goal, r->kind == HEAVY ? 1 : r->kind == DRONE ? 2.4f : 1.6f);
+         }
+      }
+      for (int i = 0; i < n; i++)
+      {
+         Robot *r = m->enemy + i;
+         if (r->hp)
+            fprintf(
+                stderr,
+                "Stalled in wave %d: #%d type %d at %.3f %.3f %.3f nav %d goal %.2f %.2f\n",
+                w,
+                i,
+                r->kind,
+                r->pos.x,
+                r->pos.y,
+                r->pos.z,
+                fw_nav_status(g->agent[i]),
+                r->goal.x,
+                r->goal.z);
+      }
+      if (left(g))
+         return false;
+   }
+   return true;
+}
+
 void test_tick(App *g)
 {
    Match *m = &g->m;
@@ -199,6 +684,10 @@ void test_tick(App *g)
             g->local.actions = GO;
             break;
          case 3:
+            furniture_checks(g);
+            vehicle_checks(g);
+            trade_checks(g);
+            enemy_checks(g);
             inventory_checks(g);
             break;
          case 4:
@@ -234,6 +723,7 @@ void test_tick(App *g)
             for (int i = 1; i < MAXP; i++)
                shots += m->player[i].shots;
             CHECK(shots > 0);
+            CHECK(siege_check(g));
             printf("Nine computer teammates fired %d shots. PASS %d checks\n", shots, g->checks);
             fw_game_exit(g->game, 0);
             break;
@@ -486,11 +976,161 @@ static void face(App *g, V target)
    g->pitch = p.pitch;
 }
 
+// The Python fixture starts peers after the host has begun combat and
+// drops traffic until Fieldwork reports the two connection losses.
+void continuity_check(App *g)
+{
+   Match *m = &g->m;
+   Player *p = m->player + 1, *fresh = p + 1;
+   CHECK(g->now < 3600);
+   if (g->guest)
+   {
+      if (g->testStart)
+      {
+         unsigned t = g->now - g->testStart;
+         if (g->me == 2 && t == 35)
+         {
+            g->keys[FW_KEY_Q] = false;
+            g->local.actions = DROP;
+         }
+         if (t > 70)
+         {
+            CHECK(held(self(g))->type == PISTOL && m->bike.pos.x > 2.f);
+            fw_game_exit(g->game, 0);
+         }
+         return;
+      }
+      if (!g->connected)
+         return;
+      CHECK(m->count == 1 && g->lodge.doors == 2);
+      if (g->me == 1 && m->phase == WAVE && p->hp && !g->coopSteps)
+      {
+         g->local.actions |= DOWN;
+         g->coopSteps = 1;
+      }
+      if (m->phase == BREAK && fresh->in && p->in && p->hp == 6 && fresh->hp == 6)
+      {
+         Player *local = self(g);
+         CHECK(local->role == SUPPORT && held(local)->type == PISTOL);
+         CHECK(local->shots == (g->me == 1) && local->kills == (g->me == 1));
+         CHECK(held(local)->ammo == (g->me == 1 ? 6 : 7));
+         CHECK((local->gear[2].type == APPLE) == (g->me == 1));
+         if (g->me == 2)
+         {
+            face(g, m->bike.pos);
+            g->local.actions = PUSH;
+            g->keys[FW_KEY_Q] = true;
+         }
+         printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
+         g->testStart = g->now;
+      }
+      return;
+   }
+   if (m->phase == LOBBY)
+   {
+      g->local.actions = GO;
+      return;
+   }
+   if (m->phase == PREP)
+   {
+      m->invulnerable = 1;
+      begin_wave(g);
+      printf("Waiting for late player\n");
+      return;
+   }
+   switch (g->coopSteps)
+   {
+      case 0:
+         if (!p->in)
+            break;
+         CHECK(!p->hp && !p->kills && m->count == 1 && left(g) == 2);
+         face(g, add(p->pos, up(-.49f)));
+         g->local.actions = USE;
+         g->coopSteps++;
+         break;
+      case 1:
+         CHECK(p->hp == 3);
+         if (!p->shots)
+            break;
+         CHECK(give(p, equip(APPLE)));
+         damage_bot(g, 0, 12, 1);
+         printf("Interrupt wave connection\n");
+         g->coopSteps++;
+         break;
+      case 2:
+      case 5:
+         if (!p->in)
+         {
+            CHECK(!p->seat && !p->hold && g->peers[1]);
+            printf("Reservation %d active\n", g->coopSteps == 2 ? 1 : 2);
+            g->coopSteps++;
+         }
+         break;
+      case 3:
+         if (!p->in)
+            break;
+         CHECK(!p->hp && p->kills == 1 && p->shots == 1 && held(p)->ammo == 6 && p->gear[2].type == APPLE);
+         face(g, add(p->pos, up(-.49f)));
+         g->local.actions = USE;
+         g->coopSteps++;
+         break;
+      case 4:
+         CHECK(p->hp == 3);
+         if (m->phase == WAVE)
+            damage_bot(g, 1, 12, 0);
+         else if (m->clock < 3570)
+         {
+            printf("Interrupt break connection\n");
+            g->coopSteps++;
+         }
+         break;
+      case 6:
+         if (!p->in)
+            break;
+         CHECK(p->hp == 6 && held(p)->ammo == 6 && p->kills == 1 && p->gear[2].type == APPLE);
+         printf("Waiting for intermission player\n");
+         g->coopSteps++;
+         break;
+      case 7:
+         if (!fresh->in)
+            break;
+         m->bike = (Quad){.pos = {1.28f, .60f, 2.0f}, .grounded = true};
+         CHECK(fresh->hp == 6 && held(fresh)->ammo == 7 && !fresh->kills && !fresh->gear[2].type);
+         printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
+         g->testStart = g->now;
+         g->coopSteps++;
+         break;
+      default:
+         if (g->now - g->testStart > 100)
+         {
+            CHECK(m->bike.pos.x > 2 && held(fresh)->type == PISTOL);
+            printf("Guest ATV shove preserved inventory\n");
+            fw_game_exit(g->game, 0);
+         }
+   }
+}
+
 void coop_check(App *g)
 {
    Match *m = &g->m;
    Player *p = self(g);
    unsigned t = m->ticks;
+   if (!g->guest && m->phase == WAVE && t % 900 == 0 && left(g) <= 3)
+      for (int j = 0; j < ENEMIES; j++)
+      {
+         Robot *r = m->enemy + j;
+         if (r->hp)
+            printf(
+                "Wave %d tick %u, remaining unit %d kind %d at %.2f %.2f %.2f nav %d\n",
+                m->wave,
+                t,
+                j,
+                r->kind,
+                r->pos.x,
+                r->pos.y,
+                r->pos.z,
+                fw_nav_status(g->agent[j]));
+      }
    if (g->now > 24000)
    {
       fprintf(stderr, "Co-op timeout in run %u wave %d with %d enemies\n", m->run, m->wave, left(g));

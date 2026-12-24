@@ -46,10 +46,8 @@ bool open_audio(App *g)
    bool complete = true;
    if (!spatial_mode(g, g->headphones))
       spatial_mode(g, false);
-   const int clips[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 31, 32, 33, 34};
-   for (int n = 0; n < COUNT(clips); n++)
+   for (int i = 0; i < COUNT(g->sounds); i++)
    {
-      int i = clips[n];
       char path[80];
       snprintf(path, sizeof path, "assets/fx/%d.wav", i);
       g->sounds[i] = fw_audio_load(g->audio, path);
@@ -74,19 +72,17 @@ void sound(App *g)
    fw_audio_bus_gain(g->audio, 1, g->uiVol);
    fw_audio_bus_gain(g->audio, AMBIENCE_BUS, g->sfx);
    landscape_sound(g, c.eye);
-   if (playing(g) && self(g)->walk && g->now % 24 == 0 && g->sounds[8])
-      fw_audio_play(g->audio, 0, g->sounds[8], .2, false);
    fw_audio_listener(g->audio, c.eye, f, cross(right(c.yaw), f));
 }
 void effect(App *g, Effect e)
 {
-   e.time = e.kind == 4 ? .65 : e.kind == 2 ? .21 : e.kind == 6 ? .12 : .085;
+   e.time = e.kind == 7 ? .38 : e.kind == 4 ? .65 : e.kind == 2 ? .21 : e.kind == 6 ? .12 : .085;
    if (e.kind == 5)
       e.a = display_muzzle(g, e.a);
    burst_fx(g, e);
    if (e.kind)
       g->fx[g->nextFx++ % COUNT(g->fx)] = e;
-   if (g->audio && e.sound >= 0 && e.sound < 12 && g->sounds[e.sound])
+   if (g->audio && e.sound >= 0 && e.sound < COUNT(g->sounds) && g->sounds[e.sound])
       fw_audio_play_at(
           g->audio, 0, g->sounds[e.sound], (fw_audio_source_t){.position = e.a, .gain = .8, .min_distance = 3});
 }
@@ -96,12 +92,18 @@ void cue(App *g, V a, V b, int kind, int sound)
    effect(g, e);
    emit(g, e, -1);
 }
+float view_fov(App *g)
+{
+   int gun = held(self(g))->type;
+   float zoom = gun == SNIPER ? 42 : gun == HUNT ? 32 : gun >= BENELLI ? 15 : 20;
+   return (75 - zoom * g->ads) * PI / 180;
+}
 fw_camera_t camera(const fw_game_t *game, float alpha)
 {
    (void)alpha;
    App *g = game->state;
    Player *p = self(g);
-   if (g->menu == WARDROBE)
+   if (g->menu == WARDROBE && !g->lighting.open)
    {
       float aspect = fw_game_viewport(game).aspect;
       return (fw_camera_t){.eye = {0, 50, 8}, .ortho_height = fmaxf(5.4, 8.85f / fmaxf(.5, aspect))};
@@ -111,8 +113,7 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
    if (!g->m.phase)
       return (fw_camera_t){
           .eye = {3, 6.6, 32}, .yaw = -.47 + .04 * sinf(g->time * .13), .pitch = .042, .vertical_fov = 1.055};
-   float fov = 75 - (held(p)->type >= BENELLI ? 15 : 20) * g->ads;
-   return (fw_camera_t){.eye = eye(p), .yaw = g->yaw, .pitch = g->pitch, .vertical_fov = fov * PI / 180};
+   return (fw_camera_t){.eye = eye(p), .yaw = g->yaw, .pitch = g->pitch, .vertical_fov = view_fov(g)};
 }
 
 void mesh(Models *m, int id, Pose3 pose)
@@ -228,7 +229,7 @@ static void loose(Models *m, Stage *s, int id, V p, float yaw, float scale)
       firearm(m, id, basis(p, size3(scale * (id == AXE ? .76f : item[id].length)), yaw), 0, 0);
    else if (id == CORE)
    {
-      cube(s, p, mul(v(.17, .29, .17), scale), v(.08, 2, 2.9), yaw);
+      cube(s, p, mul(v(.17, .29, .17), scale), v(1.47, .34, 3.6), yaw);
       cube(s, add(p, up(.16 * scale)), size3(.09 * scale), v(1, 1, .9), yaw);
    }
    else if (id == FIRE)
@@ -247,29 +248,33 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
        .box = fw_alloc_push_struct_array(f, fw_instance_t, 3800),
        .lamp = fw_alloc_push_struct_array(f, fw_light_t, 100)};
    Stage *s = &stage;
+   bool lit = lighting_powered(g);
+   const LightSettings *lights = lighting_current(g);
    fw_environment_t *env = fw_alloc_push_struct(f, fw_environment_t);
+   // Lose the reflected light from the lodge during both repair steps.
+   // Direct moonlight, fire and carried lights still pick out nearby shapes.
    *env = (fw_environment_t){
-       .ambient = {.18, .232, .35},
+       .ambient = mul(lit ? v(.132, .172, .259) : v(.028, .058, .118), lights->ambient[lit]),
        .sun =
            {.type = FW_LIGHT_SUN,
-            .direction = {-.44, -.81, -.38},
+            .direction = {-.26, -.63, -.74},
             .color = {.54, .68, .95},
-            .intensity = .49 + .072 * sinf(g->time * .19f) + .046 * sinf(g->time * .342f),
+            .intensity = lights->moon * (.39 + .072 * sinf(g->time * .19f) - .17f * gust(g->time)),
             .cast_shadows = true},
        .night = true,
        .atmosphere_tint = {.56, .69, .89},
-       .fog_color = {.048, .092, .174},
+       .fog_color = lights->fog[lit],
        .clouds = true,
        .weather_seconds = g->time,
-       .fog_start = 13,
-       .fog_end = 55,
-       .fog_strength = .89};
+       .fog_start = 12,
+       .fog_end = 12 + (39 - 9 * gust(g->time)) / fmaxf(1, lights->density),
+       .fog_strength = fminf(1, .89f * lights->density)};
    scene->environment = env;
    scene->sun_resolution = 2048;
    scene->local_shadow_resolution = 256;
    scene->local_shadow_interval = 2;
    scene->shadow_distance = 35;
-   if (g->menu == WARDROBE)
+   if (g->menu == WARDROBE && !g->lighting.open)
    {
       env->ambient = v(.57, .61, .68);
       env->atmosphere_tint = v(.14, .28, .31);
@@ -325,37 +330,32 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
           ((int[]){18, 19, 20, 21, 23, 24, 25, 29})[o->kind],
           (Pose3){p.pos, axis(p, v(d.x, 0, 0)), axis(p, up(d.y)), axis(p, v(0, 0, d.z)), {0}});
    }
-   bool lit = m->power == 0 || m->power == 3;
-   V gold = v(1, .56, .21);
    if (lit)
    {
-      for (int j = -1; j <= 1; j++)
-      {
-         lamp(s, v(.046 * sinf(g->time * 1.7 + j), 3.32, j * 8.8), gold, 1.35 + .085 * sinf(g->time * 3.2 + j), 10);
-         s->lamp[s->l - 1].cast_shadows = j == 0;
-         s->lamp[s->l - 1].shadow_key = 4 + j;
-      }
-      for (int j = -1; j <= 1; j += 2)
-         for (int k = -1; k <= 1; k += 2)
-            lamp(s, v(j * 12, 3.6, k * 7), gold, 1.52, 10);
+      float flicker = 1;
+      if (!g->lighting.open && m->phase && m->ticks >= 252 && m->ticks < 300)
+         flicker = .22f + .78f * noise(m->ticks / 5);
+      for (int i = 0; i < LAMP_COUNT; i++)
+         if (lights->lamps[i].intensity > 0)
+            s->lamp[s->l++] = lighting_lamp(g, i, flicker);
    }
-   if (lit)
-      for (int i = 0; i < 4; i++)
-         for (int j = -1; j <= 1; j += 2)
-         {
-            float x = ((float[]){-14.12, -2.05, 2.05, 14.12})[i];
-            lamp(s, v(x, 2.65, j * 17.37), gold, 2.28 + .12 * sinf(4.2 * g->time + i * 3 + j), 6.7);
-            if (i == 1)
-            {
-               s->lamp[s->l - 1].cast_shadows = true;
-               s->lamp[s->l - 1].shadow_key = 10 + j;
-            }
-         }
-   lamp(s, v(4.42, 1.54, -1), v(.49, .14, 1), 1.18, 3.4);
-   lamp(s, v(4, 1.42, 1), v(1, .033, .016), .75, 2);
-   if (lit)
-      lamp(s, v(3, 2.36, -21.85), gold, 1.15, 6);
-   mesh(&models, 22, basis(m->phase ? m->bike.pos : v(0, .56, 21), v(1.25, 1.2, 2.25), m->bike.yaw + PI));
+   else
+   {
+      V control = m->power == 2 ? GENERATOR : BREAKER;
+      lamp(s, add(control, v(0, .28, .85)), v(1, .108, .03), .29f + .23f * sinf(g->time * 4), 2.85);
+   }
+   const Quad *q = &m->bike;
+   V nose = add(mul(forward(q->yaw), cosf(q->pitch)), up(sinf(q->pitch)));
+   V axle = right(q->yaw);
+   V across = add(mul(axle, cosf(q->roll)), mul(cross(axle, nose), sinf(q->roll)));
+   mesh(
+       &models,
+       22,
+       (Pose3){
+           .origin = m->phase ? q->pos : v(0, .56, 21),
+           .x = mul(across, -1.25f),
+           .y = mul(cross(across, nose), 1.2f),
+           .z = mul(nose, 2.25f)});
    if (!m->phase && g->menu == ROOM)
    {
       mesh(
@@ -398,55 +398,100 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          if (!r->hp)
             continue;
          float h = botHeight(r->kind);
-         V p = r->pos;
-         float w = r->kind == DRONE ? .88f : h;
+         float charge = windup(r);
+         V c = ((V[]){{4, .15, .04}, {.08, 2.5, 4}, {4, 1, .05}, {.07, .9, 3}, {.4, 2, 1}})[r->kind];
+         V face;
+         RobotPose mount = {0};
+         V ahead = forward(r->yaw), side = right(r->yaw);
          if (r->kind == DRONE)
          {
-            mesh(&models, 80, basis(p, v(.64, .39, .66), r->yaw));
-            mesh(&models, 83, basis(add(p, mul(forward(r->yaw), .31)), size3(.31), r->yaw));
-            for (int sign = -1; sign <= 1; sign += 2)
-            {
-               V hub = add(p, mul(right(r->yaw), .58 * sign));
-               mesh(&models, 81, basis(hub, v(.59, .21, .59), r->yaw));
-               mesh(&models, 82, basis(hub, v(.49, .13, .49), g->time * 31 * sign));
-            }
+            face = drone_pose(&models, r);
+            cube(s, face, size3(.073f + .044f * charge), mul(c, 1 + charge * 2), r->yaw);
          }
          else
-            automaton(&models, MAXP + i, r);
-         V c = ((V[]){{4, .15, .04}, {.08, 2.5, 4}, {4, 1, .05}, {.07, .9, 3}, {.4, 2, 1}})[r->kind];
-         V face = add(add(p, up(h * .365)), mul(forward(r->yaw), w * .18));
-         cube(s, face, v(.19 * w, .053 * h, .09 * w), c, r->yaw);
+         {
+            mount = automaton(&models, MAXP + i, r);
+            face = mount.visor;
+            cube(s, face, v(.129f * h, .042f * h, .023f * h), v(.035, .06, .085), -r->yaw);
+            cube(
+                s,
+                add(face, mul(ahead, .014f * h)),
+                v(.106f * h, .016f * h, .009f * h),
+                r->flash > 0 ? v(5, 4, 3) : c,
+                -r->yaw);
+         }
          if (r->kind == LASER)
-            cube(s, add(add(p, up(.42)), mul(right(r->yaw), .38)), v(.15, .17, .64), v(.1, .34, .42), r->yaw);
+         {
+            V gun = add(add(mount.chest, up(.15f)), mul(side, .294f));
+            cube(s, gun, v(.16, .15, .54), v(.12, .22, .32), -r->yaw);
+            for (int j = 0; j < 4; j++)
+               cube(s, add(gun, mul(ahead, .065f * j - .14f)), v(.185, .178, .027), v(.045, .08, .13), -r->yaw);
+            V lens = add(gun, mul(ahead, .28f));
+            cube(s, lens, size3(.092f + .043f * charge), mul(c, .4f + 2 * charge), -r->yaw);
+            if (r->timer > 0)
+               beam(s, lens, m->player[r->target].pos, .012f + .019f * charge, mul(c, .37f + charge));
+         }
          if (r->kind == BOMB)
-            cube(s, add(p, up(.78)), size3(.18), r->timer > 0 ? v(6, .33, .05) : c, r->yaw);
+         {
+            float pulse = .5f + .5f * cosf(2 * PI * charge * (2 + 3 * charge));
+            if (r->timer > 0)
+               c = mul(v(5, .24, .015), .5f + pulse);
+            V fuse = add(mount.chest, up(-.055f));
+            cube(s, fuse, v(.31, .22, .12), v(.095, .08, .046), -r->yaw);
+            for (int j = 0; j < 5; j++)
+               cube(
+                   s,
+                   add(add(fuse, mul(side, (j - 2) * .058f)), mul(ahead, .07f)),
+                   v(.039, .15, .038),
+                   charge * 5 >= j ? c : v(.54, .23, .01),
+                   -r->yaw);
+            if (r->timer > 0)
+               lamp(s, fuse, c, .62f + charge, 2.3f);
+         }
          if (r->kind == HEAVY)
-            for (int sign = -1; sign <= 1; sign += 2)
-               cube(s, add(add(p, up(.28)), mul(right(r->yaw), sign * .5)), v(.36, .48, .44), v(.1, .19, .29), r->yaw);
+         {
+            V shell = v(.096, .16, .23), trim = v(.24, .32, .41);
+            cube(s, mount.chest, v(.62, .36, .17), shell, -r->yaw);
+            for (int j = 0; j < 3; j++)
+               cube(
+                   s,
+                   add(add(mount.chest, up((j - 1) * .084f)), mul(ahead, .093f)),
+                   v(.36, .036, .023),
+                   r->timer > 0 && charge * 3 >= j ? v(4, 1.3, .13) : trim,
+                   -r->yaw);
+            for (int j = 0; j < 2; j++)
+            {
+               V fist = mount.wrist[j], arm = mount.elbow[j];
+               beam(s, arm, fist, .255f, shell);
+               beam(s, fw_lerp(arm, fist, .53), fw_lerp(arm, fist, .71), .28f, trim);
+               beam(s, fw_lerp(arm, fist, .74), fw_lerp(arm, fist, .85), .28f, r->timer > 0 ? v(4, 1.3, .13) : c);
+               cube(s, fist, v(.285, .29, .29), shell, -r->yaw);
+            }
+         }
          if (r->timer > 0 || r->flash > 0)
-            lamp(s, face, c, .72, 3);
-         if (r->kind == LASER && r->timer > 0)
-            beam(s, face, m->player[r->target].pos, .032, c);
+            lamp(s, face, c, .52f + .72f * charge, 3);
+      }
+      for (int i = 0; i < COUNT(g->fx); i++)
+      {
+         Effect e = g->fx[i];
+         if (e.kind == 7 && e.time > 0)
+         {
+            float f = clamp(e.time / .38f, 0, 1);
+            loose(&models, s, CORE, fw_lerp(e.b, e.a, f * f), g->time * 9, .78f * f);
+         }
       }
       for (int i = 0; i < DROPS; i++)
          if (m->loot[i].gear.type)
             loose(&models, s, m->loot[i].gear.type, add(m->loot[i].pos, up(.12)), g->time * .93 + i, .78);
    }
+   atmosphere(ctx, scene);
    particles(s, g);
    scene->particles = (fw_particle_draw_t){.system = g->dust, .atlas = g->winter, .tick = g->now, .alpha = ctx->alpha};
    fw_rigid_batch_t *b = fw_scene_rigid_batches(scene, f, 2);
    fw_instance_t *art = fw_alloc_push_struct_array(f, fw_instance_t, l->n);
    memcpy(art, l->art, sizeof(*art) * l->n);
-   if (!lit)
-   {
-      for (int j = 0; j < l->nl; j++)
-      {
-         fw_instance_t *glass = art + l->lights[j];
-         glass->tint = v(.19, .19, .17);
-         glass->tile = FW_CONCRETE;
-      }
-      env->ambient = v(.111, .164, .26);
-   }
+   for (int j = 0; j < l->nl; j++)
+      lighting_glass(g, art + l->lights[j].box, l->lights[j].source);
    b[0] = fw_rigid_boxes(art, l->n);
    b[1] = fw_rigid_boxes(s->box, s->n);
    scene->parts = grouped(&models);

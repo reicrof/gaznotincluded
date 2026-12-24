@@ -488,9 +488,13 @@ static void settings(App *g)
    title(g, x, y + 424, 18, PAPER, "Aim down sights");
    if (button(g, x + 260, y + 415, 260, 42, g->toggle ? "Toggle" : "Hold", false))
       g->toggle = !g->toggle;
-   bodytext(g, x, y + 485, 16, MUTE, "WASD   Move      Shift   Sprint      Space   Jump      R   Reload");
-   bodytext(g, x, y + 516, 16, MUTE, "E   Use / grab      Q   Hold to throw      1-5   Change slot");
-   bodytext(g, x, y + 547, 16, MUTE, "Left   Attack      Middle   Melee      Right   Aim");
+   title(g, x, y + 470, 18, PAPER, "Spatial sound");
+   if (button(g, x + 260, y + 461, 260, 42, g->headphones ? "Headphones" : "Speakers", false) &&
+       !spatial_mode(g, !g->headphones))
+      message(g, "Spatial audio unavailable");
+   bodytext(g, x, y + 510, 16, MUTE, "WASD   Move      Shift   Sprint      Space   Jump      R   Reload");
+   bodytext(g, x, y + 535, 16, MUTE, "E   Use / grab      Q   Hold to throw      1-5   Change slot");
+   bodytext(g, x, y + 560, 16, MUTE, "Left   Attack      Middle   Melee      Right   Aim");
    if (button(g, x, y + 591, 520, 48, "Done", true))
       go(g, g->back);
 }
@@ -506,6 +510,7 @@ static void market(App *g)
          g->tab = i;
    const int list[][12] = {
        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, {AXE, FRAG, SMOKE, FIRE, APPLE, AMMO}, {GAS, REFILL, HEAL}};
+   const char *reason = NULL;
    for (int i = 0; i < 12; i++)
    {
       int t = list[g->tab][i];
@@ -513,7 +518,7 @@ static void market(App *g)
          break;
       float px = x + 290 * (i % 2), py = y + 149 + 56 * (i / 2);
       int cost = m->debug ? 0 : item[t].price;
-      bool owned = t >= GAS && (m->upgrades & (1 << (t - GAS))), can = !owned && m->balance >= cost;
+      bool owned = t >= GAS && (m->upgrades & (1 << (t - GAS))), can = !offer_error(m, self(g), t);
       bool hover = over(g, px, py, 279, 49);
       rect(g, px, py, 279, 49, 5, hover ? 0x38545dff : TILE);
       if (t <= AMMO)
@@ -525,18 +530,72 @@ static void market(App *g)
          endtext(g, px + 264, py + 14, 14, SEA, "OWNED");
       else
          endtext(g, px + 264, py + 12, 18, can ? accent(g) : MUTE, "%d", cost);
+      if (hover && !can)
+         reason = offer_error(m, self(g), t);
       if (hover && g->click && can)
          g->local.buy = t;
    }
    if (g->tab == 2)
    {
-      bodytext(g, x, y + 305, 17, MUTE, "Premium Gas raises the ATV's top speed.");
-      bodytext(g, x, y + 339, 17, MUTE, "Field Refill adds spare ammo after each wave.");
+      bodytext(g, x, y + 305, 17, MUTE, "Premium Gas adds 30% speed, torque and jump height.");
+      bodytext(g, x, y + 339, 17, MUTE, "Field Refill adds one spare magazine per gun each wave.");
       bodytext(g, x, y + 373, 17, MUTE, "Wave Healing restores 20% HP after each wave.");
    }
-   bodytext(g, x, y + 515, 15, MUTE, "Shared balance   /   Throw cores into the intake");
+   bodytext(
+       g,
+       x,
+       y + 515,
+       15,
+       reason ? WARN : SEA,
+       "%s",
+       reason               ? reason
+       : g->receiptTime > 0 ? g->receipt
+                            : "Shared balance   /   Throw cores into the intake");
    if (button(g, x + 443, y + 504, 126, 47, "Close", true))
       go(g, GAME);
+}
+// Show just the most imminent threat. The chevron marks its bearing even
+// behind the camera, while the bar fills over the host's charge interval.
+static void threat(App *g, float x, float y)
+{
+   const Robot *urgent = NULL;
+   for (int i = 0; i < ENEMIES; i++)
+   {
+      const Robot *r = g->m.enemy + i;
+      if (!r->hp || r->timer <= 0 || (urgent && urgent->timer <= r->timer))
+         continue;
+      V d = sub(self(g)->pos, r->pos);
+      if (r->kind == BOMB)
+      {
+         if (len(d) > 3)
+            continue;
+      }
+      else if (r->kind == HEAVY)
+      {
+         if (len(d) > 2.2f || dot(unit(flat(d)), forward(r->yaw)) < .5f)
+            continue;
+      }
+      else if (r->target != g->me)
+         continue;
+      urgent = r;
+   }
+   if (!urgent)
+      return;
+   const char *name[] = {"", "LASER", "BLAST", "SLAM", "SHOTGUN"};
+   Color color = urgent->kind == LASER ? 0x61dfffff : urgent->kind == DRONE ? SEA : 0xffaf5aff;
+   V d = sub(urgent->pos, self(g)->pos);
+   float a = atan2f(d.x, -d.z) - g->yaw;
+   float dx = sinf(a), dy = -cosf(a);
+   for (int j = -1; j <= 1; j += 2)
+   {
+      float u = x + dx * 64, v0 = y + dy * 64;
+      line(g, u, v0, u - dx * 9 + j * dy * 8, v0 - dy * 9 - j * dx * 8, 5, INK);
+      line(g, u, v0, u - dx * 9 + j * dy * 8, v0 - dy * 9 - j * dx * 8, 2.5f, color);
+   }
+   rect(g, x - 52, y - 162, 104, 31, 4, CARD);
+   type(g, x, y - 158, 13, color, FW_UI_MONO, 1, .5f, "%s", name[urgent->kind]);
+   rect(g, x - 43, y - 138, 86, 3, 1, TILE);
+   rect(g, x - 43, y - 138, 86 * windup(urgent), 3, 1, color);
 }
 static void hud(App *g, const fw_view_t *view)
 {
@@ -638,6 +697,10 @@ static void hud(App *g, const fw_view_t *view)
       center(g, x, y + 5, 16, PAPER, "A teammate can revive you with E");
       return;
    }
+   if (g->receiptTime > 0 && g->menu == GAME)
+      center(g, x, 96, 16, SEA, "%s", g->receipt);
+   if (m->phase == WAVE)
+      threat(g, x, y);
    if (g->ads < .84)
    {
       for (int i = 0; i < 4; i++)
@@ -646,6 +709,13 @@ static void hud(App *g, const fw_view_t *view)
          line(g, x + u * dist, y + b * dist, x + u * (dist + 6), y + b * (dist + 6), 2, PAPER);
       }
    }
+   if (g->hitTime > 0 || g->killTime > 0)
+      for (int i = 0; i < 4; i++)
+      {
+         int dx = i & 1 ? 1 : -1, dy = i & 2 ? 1 : -1;
+         float r = g->killTime > 0 ? 11 : 8;
+         line(g, x + 4 * dx, y + 4 * dy, x + r * dx, y + r * dy, 2, g->killTime > 0 ? WARN : PAPER);
+      }
    if (p->action || p->hold)
    {
       const char *action[] = {
@@ -657,7 +727,7 @@ static void hud(App *g, const fw_view_t *view)
           "E    Pick up",
           "Hold E    Grab",
           "E    Revive",
-          "E    Ride ATV",
+          "E   Ride ATV     Q   Push",
           "E    Dismount",
           ""};
       rect(g, x - 129, y + 72, 258, 40, 6, CARD);
@@ -722,7 +792,27 @@ static void hud(App *g, const fw_view_t *view)
       title(g, w - 194, h - 84, 30, a->ammo ? PAPER : WARN, "%02d", a->ammo);
       title(g, w - 138, h - 72, 17, MUTE, "/ %d", reserve(p, a));
       mark(g, 8, w - 61, h - 71, 19, c);
-      bodytext(g, w - 193, h - 48, 14, a->ammo ? PAPER : WARN, "%s", a->ammo ? item[gun].name : "R   Reload");
+      int n = pockets(p, a);
+      int spare = reserve(p, a);
+      for (int j = 0; j < (n ? n : 1); j++)
+      {
+         float size = 154.f / (n ? n : 1) - 2;
+         float f = n ? (float)a->mag[j] / item[gun].cap : (float)spare / 20;
+         rect(g, w - 193 + j * (size + 2), h - 29, size, 3, 0, TILE);
+         if (f > 0)
+            rect(g, w - 193 + j * (size + 2), h - 29, f * size, 3, 0, c);
+      }
+      bodytext(
+          g,
+          w - 193,
+          h - 51,
+          14,
+          spare && a->ammo ? PAPER : WARN,
+          "%s",
+          !spare && !a->ammo ? "Restock   /   2 cores"
+          : !a->ammo         ? "R   Reload"
+          : !spare           ? "Last magazine"
+                             : item[gun].name);
    }
    else
    {
@@ -859,7 +949,9 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
          results(g);
          break;
    }
-   if (g->ttl > 0)
+   if (g->guest && !g->connected && g->me > 0)
+      center(g, g->ui.width / 2, 148, 19, WARN, "Waiting for host to reconnect...");
+   else if (g->ttl > 0)
    {
       float x = g->ui.width / 2, y = g->ui.height - 63;
       rect(g, x - 270, y, 540, 40, 5, INK);

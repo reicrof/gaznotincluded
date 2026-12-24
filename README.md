@@ -17,8 +17,47 @@ Face north at spawn. After five seconds, reset the breaker beside the far door a
 | E | Use, pick up, revive, board or leave ATV |
 | Hold E | Grab or drag furniture |
 | Hold Q for 0.4 s and release | Toss one item or throw a held prop |
+| Tap Q while aiming at the ATV | Shove it from the ground. The item stays in your hand. |
 | WASD and Space on ATV | Drive, steer and brake |
 | Escape | Local menu. The simulation keeps running. |
+| F12 | Open the lighting editor or return to play |
+
+## Tune the lodge lighting
+
+Start a solo game and press **F12**. Solo play pauses while you edit. In multiplayer the room stays live and other players keep their own lighting. Hold the right mouse button to look around, use WASD to fly, and use Space and Q to move up and down.
+
+1. Open **Lighting → Room** in the right dock. Drag **Powered** or **Blackout** to adjust the ambient brightness. The preview switches to the state you edit. **Game** follows the match, and **On** and **Off** let you compare the two states without changing electricity or spending cores.
+2. Tune **Moonlight** and **Fog density** for both states. The fog color sliders apply to the state shown in the preview. Scroll over a slider for fine adjustments.
+3. Under **Lamps**, select one of the 18 sources from the list, click its dot in the scene, or use the arrows. Click its name in the right dock to focus the camera. Edit intensity, radius, position and color. Position moves the light source. The brackets and fixtures stay in place.
+4. Choose **Save locally** or press **Ctrl+S** to keep a personal copy. The toolbar **Save** also saves lighting locally. Press **F12** to return to play. The grid preview ends on exit. **Revert** returns to the active save. **Map defaults** previews the map's lighting. **Load local** brings back a personal copy when one exists.
+
+### Ship the lighting with the map
+
+1. Run `./Play.sh --solo` in the source checkout and press **F12 → Lighting**. To publish an earlier personal save, click **Load local** first. Review both grid states.
+2. Click **Save map defaults**. This writes the whole preview to [maps/grenville.lighting](maps/grenville.lighting), including both ambient brightness levels and fog colors, moonlight, fog density and all 18 sources. The preview power switch stays temporary. The file is ready to commit with the map.
+3. Run `make package`. This validates the map file and includes it in `dist/Grenville-linux-x86_64.tar.gz`. Lighting edits alone require no recompilation. The packaged game has personal saves only.
+
+Each map save creates a new revision. Everyone starts that revision with the published lighting, including returning players. A personal save made for this exact map file applies on later launches until the map changes. Older personal saves remain available through **Load local**.
+
+The source build and Linux package share `$XDG_DATA_HOME/Grenville/GazNotIncluded/lighting.txt`, normally `~/.local/share/Grenville/GazNotIncluded/lighting.txt`. An unsaved draft stays available in F12 until you quit. The **Inspector** tab provides Fieldwork's separate marker tools. A light created through **+ Entity** stays in the local marker layer and only appears in the editor.
+
+## Weapons, supplies and transport
+
+Each firearm has its own recoil, sight transition and zoom. The hunting rifle and M107 use higher magnification with slower mouse movement. The support hand follows the magazine, chamber or charging handle. Pistol and rifle reloads swap in a richer magazine. Shotguns load one shell at a time and can fire between insertions. The small bars below the ammo counter show each pocket or the shotgun shell supply. A white cross confirms a hit and a red one confirms a kill on the host.
+
+An M1911 starts with 35 rounds. Support has an additional empty reserve pocket. A two-core refill fills spare magazines and shell supplies for all carried weapons. You still need to reload. Throw a core toward the front of the dispenser. A visible throw within 1.55 metres is drawn into the intake. The host credits it once, and everyone sees the team total. Hover over unavailable items to see why a purchase would fail. If a teammate spends the balance first, check the new price and retry.
+
+| Shared upgrade | Cores | Benefit for the rest of the run |
+| --- | ---: | --- |
+| Premium Gas | 8 | 30% more powered speed and acceleration, plus 30% more ballistic rise at the same takeoff speed |
+| Field Refill | 10 | Adds one magazine or tube of reserve ammunition to each carried gun after each wave |
+| Wave Healing | 12 | Heals 20% of maximum health after each wave |
+
+Wave rewards apply once to living, connected players. The last wave counts. The prices follow the design defaults. A new run resets all three upgrades and the shared balance.
+
+Hold E on the same piece of furniture for 0.18 seconds. Aim to swing it, release E to let it go, or keep E held and release a charged Q to throw. Chairs and logs have an 8 m/s throw limit. Other liftable furniture has a 6 m/s limit. Heavy pieces drag horizontally.
+
+Aim at the front or rear seat to board. The driver steers, and the rear passenger can fire. Slow down below 3 m/s on level ground to dismount. The host samples the ground at four wheels and checks the leading edge of the chassis against obstacles. At 2.5, 5 and 8 m/s of closing speed, ramming deals 1, 2 and 3 damage respectively. Another hit requires separation and a 0.75-second cooldown. Only a living driver earns credit. A downed rider lands beside the ATV when space permits. If every nearby landing spot is blocked, look for them in the main hall.
 
 ## Co-op
 
@@ -27,6 +66,12 @@ Use **Host a room**, then share the code shown in the ready room. Guests choose 
 For an existing direct server certificate setup, run `./Play.sh --host --cert /path/cert.pem --key /path/key.pem --port 42000`. On each guest run `./Play.sh --connect HOST --ca /path/ca.pem --port 42000` with a hostname or address covered by that certificate. Keep the host key private.
 
 To test relay routing, run `./Play.sh --join CODE --relay --net-stats` with the host’s actual code. The console reports the path Fieldwork established for each peer. Leave out `--relay` for normal room-code routing. Everyone needs the updated game because the network protocol changed.
+
+### Late arrivals and reconnection
+
+A room accepts up to ten survivors including the host, reserved seats and any debug crew. Join during preparation or intermission to start alive. Join during a wave to appear downed in the hall, where a teammate can revive you with E. New arrivals use Support and receive the starting loadout. The original roster fixes the entrances and wave size until the next run.
+
+Leave the client open through a network interruption. Fieldwork retries automatically and the host reserves the seat for 60 seconds by default. A successful resume keeps the player's class, gear, loaded ammunition, spare magazines and score. The same arrival rules apply. Closing the session or letting the reservation expire ends that identity. Fresh joins stop at results.
 
 ### Guest controls and network diagnostics
 
@@ -38,27 +83,54 @@ Every three ticks the host publishes a complete player and robot update for each
 
 Use `--net-stats` to log round-trip time, jitter, bytes transferred and sampled queue depth. On a guest, `ack` is the mean delay from sending movement to receiving a host acknowledgment. `age` and `maxGap` measure ticks since the last update and the longest gap between updates. `maxCorrection` measures blended position corrections in metres. `snaps` counts larger position adjustments, including test teleports.
 
+### Robot attacks and cover
+
+The host uses Fieldwork navigation for walkers and heavies. Each step checks the full body against the lodge and current furniture. Closing a passage can redirect a robot to another door. Blocking all entrances gives robots a reason to push furniture aside. Moving furniture and ramps use conservative bounding boxes, so some tight gaps may look passable.
+
+- Contact robots sprint when they see a survivor. A window gives them sight but blocks their feet.
+- A laser tracks one survivor for 0.3 seconds. Get behind cover or break its sight with smoke before it fires.
+- Stop a kamikaze before its 0.65-second fuse expires or move outside three metres. Solid cover shields the blast. Smoke alone cannot stop an armed fuse.
+- The heavy commits to a direction for its 0.8-second windup. Sidestep the 120-degree swing or get more than 2.2 metres away.
+- Drones can use open windows. They track for 0.55 seconds, fire nine pellets, recoil up to 12.5 metres over a quarter second, then regain control during recovery.
+
+The laser uses a centre ray and eight parallel rays around its edge. A door frame can catch the outside of the beam even when the centre looks clear. The robot seeks a better firing angle in that case.
+
+The chevron points toward the most imminent attack. Its bar fills as the robot charges. For a heavy or a kamikaze it warns about the danger area, even when intervening cover will absorb the hit. All damage, cover tests and robot movement run on the host.
+
+### Five-wave playtest
+
+Run `./Play.sh --playtest` for the automated solo trial. Use `python3 -B tests/coop.py 1 --playtest --threaded` from a built checkout for a real-time local host and guest. The solo simulation processes every 60 Hz tick without waiting for wall time. Both paths preserve the full preparation minute and all four one-minute intermissions. Neither enables debug gear, tops up inventory, grants money, moves actors by script or clears enemies directly.
+
+The Support host walks to the breaker and generator, attempts a core pickup and deposit between waves, and buys ammunition at the dispenser when reserves get low. Each defender aims at visible heads with the starting pistol. The report includes health, ammo, balance, deposits, purchases, time and team results. The driver has precise aim and knows the map. Use human runs to judge difficulty and discoverability.
+
+In a solo five-wave trial the Support player needed 37 shots for 30 kills. The starting 35 rounds would have run out. The player deposited three cores and bought one refill. In a two-player direct trial the team used 65 shots for 40 kills and deposited four cores. This supports keeping the two-core refill for now. Both runs collected too few cores to judge the late upgrades. A team that prioritizes salvage should test the upgrade prices next.
+
 ## Source checkout
 
 Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. Override it with `FIELDWORK=/absolute/path`. The Makefile takes an isolated archive of the pinned Fieldwork revision and applies the matching changes in `engine/fieldwork.patch`. It uses the existing Linux SDK dependencies. The patch mirrors changes already applied to the shared engine. Do not apply it a second time there.
 
 - `make test` runs deterministic headless game checks. `./Play.sh --test --threaded` repeats them with threaded physics.
+- `make test-editor` opens the Vulkan editor with temporary preferences, exercises the lighting controls with a temporary map, and checks local saves, publishing, upgrades, fresh installs and invalid files. Run it after changing the Fieldwork pin.
 - `./Play.sh --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
 - `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1 using Fieldwork's development certificates in build/release/local-net. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
 - `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
 - `python3 -B tests/coop.py 9 --impaired --threaded` runs nine guests through the pinned Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering. Direct tests use the same development certificates as the short loopback check.
 - `python3 -B tests/coop.py 9 --relay` launches the existing Rust binary on loopback with a temporary certificate and configuration. It checks the actual relay path at both ends. The default binary is `../RoomDirectory/target/release/room-directory`. Set `ROOM_DIRECTORY` to override the path. This test requires OpenSSL and does not contact the public service.
+- `python3 -B tests/coop.py 2 --continuity --threaded` admits a guest during combat, interrupts the connection twice and admits a second guest during intermission. It checks revives, retained stats and ammunition, a fresh loadout and a remote ATV shove.
+- `SDL_AUDIODRIVER=dummy ./Play.sh --test --threaded` also loads the 35 clips, tests the stereo and headphone modes, runs the ATV mix and binds a guest acoustic world.
 - `make package` prepares dist/Grenville and its compressed archive.
 - `./Play.sh --preview 1` opens a brief hands-off preview of the snowy lodge. Modes 2–8 show the ready room, first person, survivor selection, combat, store, settings and class selection.
-- `./Play.sh --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire.
+- `./Play.sh --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire. Preview 26 stages the four special attacks with player damage disabled.
 
 ## Motion and effects
-
-Near the generator, listen for the motor to fade out during a power cut and return after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
 
 Fieldwork provides two-bone inverse kinematics and the animated night sky and fog. The game owns the grip points, hand poses, stride, sway and reload timing in `src/motion.c` and `src/effects.c`. Each gun has a trigger grip, a support point, a magazine or chamber location and a muzzle. Changing a cosmetic grip does not change the host's hit tests.
 
 The two porches use the same layout for the visible timbers, stone bases and physical obstacles. The checks cover both entrances, the shooting surfaces on all twenty posts and bases, and a player walking into a post. The fine decorative hardware has no separate colliders.
+
+Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaural audio. Speakers use stereo panning. Listen for metallic footsteps outside a door, the heavier tread of a brute, and a louder wind bed when stepping outside. The lodge walls muffle spatial sounds. The ATV blends its engine loops with speed and throttle. The skid loop follows grounded lateral slip.
+
+Near the generator, listen for the motor to fade out during a power cut and return after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
 
 The scene uses Fieldwork particles for windblown snow, low mist, smoke, flames, sparks, dust and pickups. Moonlight changes over time. Lanterns, the hearth and the Engineer's flashlight provide local lighting. Some lights cast dynamic shadows to keep the rendering cost down.
 
@@ -66,6 +138,6 @@ The scene uses Fieldwork particles for windblown snow, low mist, smoke, flames, 
 
 This is a new game implementation built from the design documents. The GLB libraries combine offline conversions of the project's art with new gloves, sleeves and moving parts. The WAV effects are offline conversions of the project's recordings. No Unity runtime, project metadata, source scenes or music are included. Keep these project assets internal.
 
-Characters use articulated mesh sections and procedural IK. Extreme poses may reveal seams or clipping. The feet follow the stride cycle and do not yet plant against individual steps or slopes. The cloud layer and depth and height fog are shader effects.
+Characters use articulated mesh sections and procedural IK. Extreme poses may reveal seams or clipping. The feet follow the stride cycle and do not yet plant against individual steps or slopes. The cloud layer and distance fog are shader effects. Local mist, fire smoke, grenade plumes, generator steam and shafts of moonlight use the Fieldwork volume shaders. Preview 27 shows the porch and preview 28 shows the blackout. See [engine follow-up](ENGINE_NOTES.md).
 
-Vehicle handling is simplified. Weapons and melee use sampled collision. The host owns game state. Local tests cover simulated poor network conditions and a local relay. Public internet routing and play between physical machines still need a playtest. Vehicle suspension, the remaining debug tools, other platforms and final balancing are still open.
+The ATV uses a game-side suspension model with bounded pitch and roll. It can jump but cannot flip over. Chassis, weapon and melee queries use samples, so very narrow contacts may be missed. Local tests cover simulated poor network conditions and a local relay. Public internet routing, play between physical machines, subjective audio levels and final balance need human playtesting.

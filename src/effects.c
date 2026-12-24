@@ -186,6 +186,39 @@ void visuals_tick(App *g)
    for (int i = 0; i < ENEMIES; i++)
       update_gait(g->gait + MAXP + i, g->m.enemy[i].pos, g->m.enemy[i].hp);
    Player *p = self(g);
+   bool same = g->seenRun == g->m.run && playing(g);
+   g->hitTime = same && p->hits > g->seenHits ? .14f : fmaxf(0, g->hitTime - DT);
+   g->killTime = same && p->kills > g->seenKills ? .26f : fmaxf(0, g->killTime - DT);
+   g->seenHits = p->hits;
+   g->seenKills = p->kills;
+   Match *m = &g->m;
+   g->receiptTime = same ? fmaxf(0, g->receiptTime - DT) : 0;
+   if (same && m->purchases != g->seenPurchases)
+   {
+      snprintf(
+          g->receipt,
+          sizeof g->receipt,
+          "P%d   %s   -%d cores",
+          1 + m->lastBuyer,
+          item[m->lastItem].name,
+          m->debug ? 0 : item[m->lastItem].price);
+      g->receiptTime = 2.2f;
+   }
+   else if (same && m->deposits > g->seenDeposits)
+   {
+      snprintf(
+          g->receipt, sizeof g->receipt, "+%u deposited    /    %d shared", m->deposits - g->seenDeposits, m->balance);
+      g->receiptTime = 1.5f;
+   }
+   if (same && p->refused != g->seenRefused)
+   {
+      snprintf(g->receipt, sizeof g->receipt, "Order declined. Check stock and balance.");
+      g->receiptTime = 2.2f;
+   }
+   g->seenRefused = p->refused;
+   g->seenPurchases = m->purchases;
+   g->seenDeposits = m->deposits;
+   g->seenRun = g->m.run;
    float dyaw = remainderf(g->yaw - g->lastYaw, 2 * PI);
    g->swayX = clamp(g->swayX * .81f - dyaw * .07, -.018, .018);
    g->swayY = clamp(g->swayY * .81f - (g->pitch - g->lastPitch) * .056, -.013, .013);
@@ -223,6 +256,7 @@ void visuals_tick(App *g)
               .color = {.21, .265, .36},
               .flags = FW_PARTICLE_ALPHA});
    }
+   float wind = gust(g->time);
    // Wind-blown snow outside the roof perimeter. Thin rolling mist sits close to the treeline.
    for (unsigned i = 0; i < 4; i++)
    {
@@ -241,10 +275,10 @@ void visuals_tick(App *g)
                  .sprite = 8,
                  .spin_variation = 2,
                  .lifetime_ms = 6830,
-                 .velocity = {.4, -1.93, .06},
+                 .velocity = {.4 + wind * 1.35, -1.93 - wind * .38, .06 + wind * .29},
                  .lifetime_variation = .16,
                  .spread = .68,
-                 .turbulence = .64,
+                 .turbulence = .46 + wind * .54,
                  .radius = .048,
                  .end_radius = .034,
                  .color = {.62, .72, .91},
@@ -253,6 +287,29 @@ void visuals_tick(App *g)
                  .fade_out = .2,
                  .flags = FW_PARTICLE_ALPHA});
       }
+   }
+   if (g->now % 3 == 0)
+   {
+      float x = -18 + 36 * noise(g->now + 203);
+      V flurry = v(x, 2.6f + noise(g->now + 249) * 2.7f, (g->now % 2 ? -1 : 1) * 19.5f);
+      emit_at(
+          g,
+          flurry,
+          (fw_particle_burst_t){
+              .count = 4,
+              .sprite = 8,
+              .lifetime_ms = 2970,
+              .velocity = {.6f + wind * 1.55f, -1.25f, .02f},
+              .spread = .51f,
+              .turbulence = .4f,
+              .spin_variation = 1,
+              .radius = .032f,
+              .end_radius = .016f,
+              .color = {.64f, .78f, .97f},
+              .opacity = .63f,
+              .fade_in = .18f,
+              .fade_out = .23f,
+              .flags = FW_PARTICLE_ALPHA});
    }
    if (g->now % 4 == 0)
    {

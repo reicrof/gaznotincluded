@@ -67,12 +67,18 @@ static void command(Wire *b, Cmd *c)
    I(c->role);
    I(c->avatar);
    I(c->buy);
+   if (c->buy)
+   {
+      S(c->wallet);
+      S(c->revision);
+      S(c->purchases);
+   }
    S(c->actions);
    VALID(
        abs(c->move) <= 1 && abs(c->strafe) <= 1 && fabsf(c->pitch) <= 1.55 && (unsigned)c->role < 3 &&
        (unsigned)c->avatar < 10 && (unsigned)c->slot <= 5 && (unsigned)c->buy < ITEMS && (unsigned)c->run <= 1 &&
        (unsigned)c->fire <= 1 && (unsigned)c->ads <= 1 && (unsigned)c->use <= 1 && (unsigned)c->toss <= 1);
-   c->actions &= USE | BASH | JUMP | RELOAD | DOWN | UP | DROP | READY | CANCEL;
+   c->actions &= USE | BASH | JUMP | RELOAD | DOWN | UP | DROP | READY | CANCEL | PUSH;
 }
 
 // Each recipient gets a self-contained snapshot, including only their private
@@ -122,6 +128,11 @@ static void state(Wire *b, Match *m, int me)
    S(m->clock);
    I(m->power);
    S(m->balance);
+   S(m->deposits);
+   S(m->purchases);
+   I(m->lastBuyer);
+   I(m->lastItem);
+   VALID(m->lastBuyer < MAXP && m->lastItem < ITEMS);
    I(m->upgrades);
    I(m->debug);
    I(m->bots);
@@ -161,6 +172,8 @@ static void state(Wire *b, Match *m, int me)
       VALID((unsigned)p->sel < 5 && (unsigned)p->seat <= 2 && (unsigned)p->hold <= PROPS);
       if (i == me)
       {
+         S(p->revision);
+         I(p->refused);
          F(p->stamina);
          F(p->rest);
          F(p->jump);
@@ -188,6 +201,11 @@ static void state(Wire *b, Match *m, int me)
    P(m->bike.pos);
    F(m->bike.yaw);
    F(m->bike.speed);
+   unsigned motor = number(b, (m->bike.powering ? 128 : 0) + (unsigned)roundf(m->bike.slip * 127), 1);
+   m->bike.powering = motor & 128;
+   m->bike.slip = (motor & 127) / 127.f;
+   m->bike.pitch = fixed(b, m->bike.pitch, 10000);
+   m->bike.roll = fixed(b, m->bike.roll, 10000);
    for (int j = 0; j < 2; j++)
    {
       I(m->bike.seats[j]);
@@ -200,11 +218,15 @@ static void state(Wire *b, Match *m, int me)
       if (!r->hp)
          continue;
       location(b, &r->pos);
-      I(r->kind);
+      // One nibble each saves 40 bytes at the largest supported wave.
+      _Static_assert(DRONE < 16 && MAXP <= 16, "robot kind and target fit a byte");
+      unsigned pair = number(b, ((unsigned)r->kind << 4) | (uint8_t)r->target, 1);
+      r->kind = pair >> 4;
+      r->target = pair & 15;
       r->yaw = (int8_t)number(b, (uint8_t)(int8_t)roundf(remainderf(r->yaw, 2 * PI) * 40), 1) / 40.f;
       r->timer = timer(b, r->timer);
+      r->rest = timer(b, r->rest);
       r->flash = timer(b, r->flash);
-      I(r->target);
       VALID((unsigned)r->kind <= DRONE && (unsigned)r->target < MAXP);
    }
 }
@@ -259,10 +281,11 @@ static void visual(Wire *b, Effect *e)
    P(e->b);
    I(e->kind);
    e->sound = (int8_t)number(b, e->sound, 1);
-   VALID(e->sound < 12 && e->kind <= 6);
+   VALID(e->sound >= -1 && e->sound < SOUNDS && e->kind <= 7);
 }
 void close_net(App *g)
 {
+   guest_acoustics(g, false);
    if (g->net)
       fw_net_disconnect(g->net);
    g->net = NULL;
@@ -280,7 +303,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e4906,
+       .protocol = 0x474e4909,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -295,9 +318,9 @@ bool network(App *g)
       cfg.directory = (fw_net_endpoint_t){0};
       cfg.route = FW_NET_ROUTE_DIRECT;
       cfg.endpoint = (fw_net_endpoint_t){
-          o->connect    ? o->connect
-          : o->autoPlay ? "127.0.0.1"
-                        : "0.0.0.0",
+          o->connect                     ? o->connect
+          : (o->autoPlay || o->playtest) ? "127.0.0.1"
+                                         : "0.0.0.0",
           o->port,
           NULL};
       cfg.cert = o->cert;
@@ -463,8 +486,15 @@ static void snapshot(App *g, fw_net_message_t *e)
        !g->connected || seat != g->me || next.run != g->m.run || (next.phase == LOBBY) != (g->m.phase == LOBBY);
    if (change)
    {
+      if (!g->connected && g->me > 0)
+      {
+         message(g, next.phase == WAVE ? "Reconnected. A teammate can revive you." : "Reconnected");
+         if (next.phase >= PREP && next.phase < WIN)
+            go(g, GAME);
+      }
       g->m.debug = next.debug;
       build_lodge(g, next.count);
+      guest_acoustics(g, next.phase != LOBBY);
       memset(g->fx, 0, sizeof g->fx);
       memset(&mp->prediction, 0, sizeof mp->prediction);
       memset(mp->pages, 0, sizeof mp->pages);
@@ -513,6 +543,8 @@ static void snapshot(App *g, fw_net_message_t *e)
       memcpy(next.loot, g->m.loot, sizeof next.loot);
       next.bike.pos = g->m.bike.pos;
       next.bike.yaw = g->m.bike.yaw;
+      next.bike.pitch = g->m.bike.pitch;
+      next.bike.roll = g->m.bike.roll;
    }
    bool resetPose = change || !playing(g) || next.phase >= WIN || !next.player[seat].hp || !g->m.player[seat].hp ||
                     g->m.player[seat].seat != next.player[seat].seat;
@@ -601,6 +633,9 @@ static void apply_command(App *g, int i)
          c->actions = r.cmd.actions & ~READY;
          c->slot = r.cmd.slot;
          c->buy = r.cmd.buy;
+         c->wallet = r.cmd.wallet;
+         c->revision = r.cmd.revision;
+         c->purchases = r.cmd.purchases;
          c->yaw = r.cmd.yaw;
          c->pitch = r.cmd.pitch;
          c->ads = r.cmd.ads;
@@ -609,6 +644,39 @@ static void apply_command(App *g, int i)
    }
 }
 
+static int free_slot(App *g)
+{
+   int recycled = MAXP;
+   for (int i = 1; i < MAXP; i++)
+   {
+      Player *p = g->m.player + i;
+      if (g->peers[i] || p->in)
+         continue;
+      if (!p->joined)
+         return i;
+      recycled = i;
+   }
+   return recycled;
+}
+void update_lock(App *g)
+{
+   if (g->net && !g->guest)
+      fw_net_lock(g->net, g->m.phase >= WIN || free_slot(g) == MAXP);
+}
+// A seat can be assigned again after the transport releases its reservation.
+// Never award the new occupant credit for an earlier player's projectiles.
+static void detach_attacks(App *g, int i)
+{
+   for (int j = 0; j < BULLETS; j++)
+      if (g->round[j].owner == i)
+         g->round[j].left = 0;
+   for (int j = 0; j < DROPS; j++)
+      if (g->m.loot[j].owner == i)
+         g->m.loot[j].owner = 255;
+   for (int j = 0; j < FIELDS; j++)
+      if (g->m.area[j].owner == i)
+         g->m.area[j].owner = -1;
+}
 static void drop_peer(App *g, int i, bool left)
 {
    Player *p = g->m.player + i;
@@ -628,13 +696,15 @@ static void drop_peer(App *g, int i, bool left)
       g->m.bike.seats[p->seat - 1] = 0;
       p->seat = 0;
    }
-   if (playing(g))
+   if (playing(g) && g->pawn[i].value)
    {
       p->hp = 0;
       fw_entity_teleport(g->reg, g->pawn[i], v(-48, -6, i), &ZERO);
    }
    if (left && g->m.phase == LOBBY)
       *p = (Player){0};
+   if (left)
+      update_lock(g);
 }
 
 static void observe(App *g, int i)
@@ -704,12 +774,22 @@ void receive(App *g)
             case FW_NET_DATAGRAM:
                receive_objects(g, &e);
                break;
+            case FW_NET_EVENT:
+               if (e.size == 1 && e.data[0] == 1)
+               {
+                  message(g, "Room is full or the game has ended");
+                  g->leave = true;
+               }
+               break;
             case FW_NET_LOST:
             case FW_NET_LEFT:
                g->connected = false;
                mp->prediction = (Prediction){0};
                mp->requests[0] = (Requests){0};
-               message(g, "Connection interrupted");
+               g->local.actions = g->local.buy = g->local.slot = 0;
+               memset(g->mouse, 0, sizeof g->mouse);
+               memset(g->keys, 0, sizeof g->keys);
+               message(g, "Connection interrupted. Reconnecting...");
                break;
             default:
                break;
@@ -719,23 +799,26 @@ void receive(App *g)
       int i = 1;
       while (i < MAXP && g->peers[i] != e.peer)
          i++;
-      if (i == MAXP && e.kind == FW_NET_JOIN && g->m.phase == LOBBY)
+      if (i == MAXP && e.kind == FW_NET_JOIN)
       {
-         for (i = 1; i < MAXP && g->peers[i]; i++)
+         i = free_slot(g);
+         if (i == MAXP || g->m.phase >= WIN)
          {
+            // A join may already be in flight when the host locks the room.
+            fw_net_send_event(g->net, e.peer, (uint8_t[]){1}, 1);
+            continue;
          }
-         if (i < MAXP)
-         {
-            g->peers[i] = e.peer;
-            g->cmd[i] = (Cmd){0};
-            g->m.player[i] = (Player){.in = 1, .joined = 1};
-         }
+         g->peers[i] = e.peer;
+         if (g->m.player[i].joined)
+            detach_attacks(g, i);
+         arrive(g, i, false);
+         update_lock(g);
       }
       if (i >= MAXP)
          continue;
       Player *p = g->m.player + i;
-      if (e.kind == FW_NET_RESUMED && p->joined)
-         p->in = 1;
+      if (e.kind == FW_NET_RESUMED && !p->in)
+         arrive(g, i, true);
       if (e.kind == FW_NET_LEFT || e.kind == FW_NET_LOST)
          drop_peer(g, i, e.kind == FW_NET_LEFT);
       else if (p->in)
@@ -764,6 +847,12 @@ void receive(App *g)
 
 void send_cmd(App *g, Cmd c)
 {
+   if (c.buy)
+   {
+      c.wallet = g->m.balance;
+      c.revision = self(g)->revision;
+      c.purchases = g->m.purchases;
+   }
    if (!g->guest)
    {
       g->cmd[0] = c;
@@ -849,13 +938,19 @@ static bool check_wire(App *g)
          p->gear[k] = equip(k + 1);
    }
    for (int i = 0; i < ENEMIES; i++)
-      m.enemy[i] = (Robot){.hp = 3, .kind = LASER, .target = MAXP - 1, .pos = {36, .9, -36}};
+      m.enemy[i] = (Robot){.hp = 3, .kind = DRONE, .rest = 1.32f, .target = MAXP - 1, .pos = {36, .9, -36}};
    for (int i = 0; i < PROPS; i++)
       m.prop[i] = (Pose){{i, .5, -i}, {0, 0, 0, 1}};
    for (int i = 0; i < DROPS; i++)
       m.loot[i] = (Drop){.pos = {i * .25f, .4, 0}, .gear = equip(SAW)};
    for (int i = 0; i < FIELDS; i++)
       m.area[i] = (Field){.type = FIRE, .time = 3};
+   m.bike = (Quad){.pitch = .234f, .roll = -.147f, .slip = .75f, .powering = true};
+   m.deposits = 371;
+   m.purchases = 12;
+   m.lastBuyer = 8;
+   m.lastItem = HEAL;
+   m.player[1].revision = 700;
    fw_net_message_t msg = {.tick = 100};
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    VERIFY(msg.size > 0 && msg.size <= FW_NET_PAYLOAD);
@@ -866,7 +961,14 @@ static bool check_wire(App *g)
    msg.size++;
    snapshot(g, &msg);
    VERIFY(g->connected && g->me == 1 && g->m.player[9].avatar == 9);
-   VERIFY(g->m.enemy[39].pos.z == -36 && self(g)->gear[4].type == AK);
+   VERIFY(g->m.enemy[39].kind == DRONE && g->m.enemy[39].target == MAXP - 1);
+   VERIFY(
+       g->m.bike.powering && fabsf(g->m.bike.slip - .75f) < .01f && g->m.bike.pitch == .234f &&
+       g->m.bike.roll == -.147f);
+   VERIFY(
+       g->m.lastBuyer == 8 && g->m.lastItem == HEAL && g->m.purchases == 12 && g->m.deposits == 371 &&
+       self(g)->revision == 700);
+   VERIFY(g->m.enemy[39].rest == 1.32f && g->m.enemy[39].pos.z == -36 && self(g)->gear[4].type == AK);
    VERIFY(!g->m.player[2].gear[4].type && held(g->m.player + 2)->type == PISTOL);
    for (int i = 0; i < SCENE_PAGES; i++)
    {
@@ -927,6 +1029,13 @@ static bool check_wire(App *g)
    host_command(g, 1, &input);
    apply_command(g, 1);
    VERIFY(!g->cmd[1].move && !g->cmd[1].fire);
+   Request push = {.run = m.run, .id = 123, .cmd = {.actions = PUSH | FREE, .toss = 1}};
+   data = (Wire){{input.data, sizeof input.data, 0, false}, false};
+   request(&data, &push);
+   Wire reader = {{input.data, data.stream.pos, 0, false}, true};
+   Request decoded = {0};
+   request(&reader, &decoded);
+   VERIFY(fw_net_done(reader.stream) && decoded.cmd.actions == PUSH && decoded.cmd.toss);
    Requests *q = &g->mp.requests[1];
    Request r = {.id = 1, .run = 7, .cmd = {.buy = FRAG}};
    VERIFY(enqueue(q, r) && !enqueue(q, r));

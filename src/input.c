@@ -4,20 +4,24 @@ void message(App *g, const char *msg)
    snprintf(g->notice, sizeof g->notice, "%s", msg);
    g->ttl = 220;
 }
-void go(App *g, int menu)
+void clear_controls(App *g, bool cancel)
 {
-   g->menu = menu;
    g->click = g->enter = false;
    g->aiming = false;
    g->focus = 0;
    g->hover = -1;
    memset(g->keys, 0, sizeof g->keys);
    memset(g->mouse, 0, sizeof g->mouse);
-   if (menu != GAME)
+   if (cancel)
    {
       g->local.actions = CANCEL;
       g->local.buy = g->local.slot = 0;
    }
+}
+void go(App *g, int menu)
+{
+   g->menu = menu;
+   clear_controls(g, menu != GAME);
    if (g->audio && g->sounds[7])
       fw_audio_play(g->audio, 1, g->sounds[7], .23, false);
    if (g->game->window && !g->opts.style)
@@ -128,7 +132,7 @@ void event(fw_game_t *game, const fw_game_event_t *e)
    Cmd *c = &g->local;
    if (e->type == FW_GAME_POINTER_MOVE)
    {
-      float s = g->sens * (1 - .25f * g->ads);
+      float s = g->sens * (tanf(view_fov(g) * .5f) / tanf(37.5f * PI / 180));
       g->yaw = remainderf(g->yaw + s * e->dx, 2 * PI);
       g->pitch = clamp(g->pitch - s * e->dy, -1.51, 1.51);
    }
@@ -154,6 +158,8 @@ void event(fw_game_t *game, const fw_game_event_t *e)
    {
       if (k >= FW_KEY_1 && k <= FW_KEY_5)
          c->slot = k - FW_KEY_1 + 1;
+      if (k == FW_KEY_Q)
+         c->actions |= PUSH;
       if (k == FW_KEY_R)
       {
          c->actions |= RELOAD;
