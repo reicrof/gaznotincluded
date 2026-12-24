@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 FIELDWORK ?= $(HOME)/code/Fieldwork
-PIN := 6a0d8463d3ef0033d3e8fceb0477cf4c79a964c9
+PIN := 4da5cf9a18daa06efb0891b7ad9f07a0c13e1e75
 FW := build/fw
 SDK := $(FW)/build/release
 M := $(FIELDWORK)/.sdk/mbedtls-Linux

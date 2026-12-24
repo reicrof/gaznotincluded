@@ -1,8 +1,8 @@
 # Fieldwork requests from the Grenville playtest
 
-Grenville uses the built-in fog, plume and shaft shaders from Fieldwork 6a0d846. Wind gusts affect outdoor snow, fog and the ambient mix. The mood shifts with the power failure and the repair. Collision and enemy sight remain independent of decorative fog.
+Grenville uses the built-in fog, plume and shaft shaders from Fieldwork 4da5cf9. Wind gusts affect outdoor snow, fog and the ambient mix. The mood shifts with the power failure and the repair. Collision and enemy sight remain independent of decorative fog.
 
-The pinned Fieldwork revision includes independent playback fades. The wind, ambient bed, generator, hearth, ATV and individual fires share one ambience bus. Grenville keeps the playback IDs in presentation state and updates the mix from the local listener and match state.
+The pinned Fieldwork revision includes independent gain and pitch ramps. The ATV and generator change pitch without restarting their loops. The wind, ambient bed, generator, hearth, ATV and individual fires share one ambience bus. Grenville keeps the playback IDs in presentation state and updates the mix from the local listener and match state.
 
 | Missing capability in this SDK | What it would improve |
 | --- | --- |

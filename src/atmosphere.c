@@ -137,10 +137,10 @@ static void footfall(App *g, int id, V pos, float gain, float reach)
           (fw_audio_source_t){.position = pos, .gain = gain, .min_distance = reach, .max_distance = 23});
 }
 
-// Keep a layer's playback phase across volume changes. An inactive
+// Keep playback phase through volume and pitch changes. An inactive
 // layer can resume during its release, or acquire a new slot afterwards.
 static void layer(App *g, fw_audio_playback_t *id, int clip, V position, float reach,
-                  bool active, float gain, unsigned fade)
+                  bool active, float gain, unsigned fade, float pitch)
 {
    if (!active)
    {
@@ -149,11 +149,15 @@ static void layer(App *g, fw_audio_playback_t *id, int clip, V position, float r
       return;
    }
    if (*id && fw_audio_position(g->audio, *id, position) && fw_audio_voice_gain(g->audio, *id, gain, fade))
+   {
+      if (pitch)
+         fw_audio_voice_pitch(g->audio, *id, pitch, fade);
       return;
+   }
    if (g->sounds[clip])
    {
       *id = fw_audio_play_at(g->audio, AMBIENCE_BUS, g->sounds[clip],
-                             (fw_audio_source_t){.position = position, .min_distance = reach, .loop = true});
+                             (fw_audio_source_t){.position = position, .min_distance = reach, .loop = true, .pitch = pitch});
       if (*id)
          fw_audio_voice_gain(g->audio, *id, gain, fade);
    }
@@ -185,8 +189,12 @@ static void motor_sound(App *g)
        gain * (1 - load) * rpm,
        .38f * q->slip};
    _Static_assert(COUNT(clips) == MOTOR_LAYERS && COUNT(targets) == MOTOR_LAYERS, "One loop per motor layer");
+   // Let the two motor recordings crossfade as they rev. Tire slip is
+   // independent of engine speed and keeps its recorded pitch.
+   float pitch = .85f + rpm * .45f;
    for (int i = 0; i < MOTOR_LAYERS; i++)
-      layer(g, &g->motor[i], clips[i], q->pos, 3, active, targets[i], active ? 110 : 280);
+      layer(g, &g->motor[i], clips[i], q->pos, 3, active, targets[i], active ? 110 : 280,
+            i == MOTOR_LAYERS - 1 ? 0 : pitch);
 }
 
 void landscape_sound(App *g, V listener)
@@ -195,13 +203,13 @@ void landscape_sound(App *g, V listener)
    int room = sound_room(listener);
    float wind = (room ? .18f : .49f) * (.59f + gust(g->time) * .41f);
    fw_audio_voice_gain(g->audio, g->wind, .78f * wind, 420);
-   layer(g, &g->hearth, 12, v(-6, .98f, 0), 1, true, room == 1 ? .47f : .27f, 260);
+   layer(g, &g->hearth, 12, v(-6, .98f, 0), 1, true, room == 1 ? .47f : .27f, 260, 0);
 
    // The front of the generator is a fixed collider. Emit just in front
    // of it so the casing doesn't occlude the motor from the entrance.
    bool powered = g->m.power == 0 || g->m.power == 3;
    layer(g, &g->generator, 31, add(GENERATOR, v(0, .25f, .75f)), 4, playing(g),
-         powered ? (room ? .28f : .52f) : 0, powered ? 900 : 450);
+         powered ? (room ? .28f : .52f) : 0, powered ? 900 : 850, powered ? 1.f : .5f);
 
    for (int i = 0; i < FIELDS; i++)
    {
@@ -211,7 +219,7 @@ void landscape_sound(App *g, V listener)
       // Burn down over the final two seconds. A despawn or state change
       // still gets a short release even when no final timer arrived.
       layer(g, &g->flames[i], 12, add(fire->pos, up(.3f)), 2, burning,
-            level * clamp(fire->time * .5f, 0, 1), burning ? 100 : 180);
+            level * clamp(fire->time * .5f, 0, 1), burning ? 100 : 180, 0);
    }
    if (!playing(g))
       return;

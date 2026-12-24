@@ -128,9 +128,9 @@ Fieldwork provides two-bone inverse kinematics and the animated night sky and fo
 
 The two porches use the same layout for the visible timbers, stone bases and physical obstacles. The checks cover both entrances, the shooting surfaces on all twenty posts and bases, and a player walking into a post. The fine decorative hardware has no separate colliders.
 
-Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaural audio. Speakers use stereo panning. Listen for metallic footsteps outside a door, the heavier tread of a brute, and a louder wind bed when stepping outside. The lodge walls muffle spatial sounds. The ATV blends its engine loops with speed and throttle. The skid loop follows grounded lateral slip.
+Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaural audio. Speakers use stereo panning. Listen for metallic footsteps outside a door, the heavier tread of a brute, and a louder wind bed when stepping outside. The lodge walls muffle spatial sounds. The ATV blends its engine loops with speed and throttle. The motor rises from 0.85× at idle to 1.30× at speed. Tire noise stays at its recorded pitch and follows grounded lateral slip.
 
-Near the generator, listen for the motor to fade out during a power cut and return after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
+Near the generator, listen for the motor to drop an octave as it fades out during a power cut. It spins back up after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
 
 The scene uses Fieldwork particles for windblown snow, low mist, smoke, flames, sparks, dust and pickups. Moonlight changes over time. Lanterns, the hearth and the Engineer's flashlight provide local lighting. Some lights cast dynamic shadows to keep the rendering cost down.
 

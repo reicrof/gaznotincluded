@@ -29,14 +29,18 @@ static void audio_checks(App *g)
       CHECK(fw_audio_playing(g->audio, g->motor[i]));
    CHECK(fw_audio_playing(g->audio, g->wind) && fw_audio_playing(g->audio, g->hearth));
    CHECK(fw_audio_playing(g->audio, g->generator));
-   fw_audio_playback_t generator = g->generator, skid = g->motor[4];
+   fw_audio_playback_t generator = g->generator, motor[MOTOR_LAYERS];
+   memcpy(motor, g->motor, sizeof(motor));
    int power = g->m.power;
    Field saved[FIELDS];
    memcpy(saved, g->m.area, sizeof(saved));
    for (int i = 0; i < FIELDS; i++)
       g->m.area[i] = (Field){.type = FIRE, .time = 8, .pos = v(i - 12, 0, 2)};
    g->m.power = 1;
+   g->m.bike.speed = 0;
    sound(g);
+   CHECK(g->generator == generator && fw_audio_playing(g->audio, generator));
+   CHECK(!memcmp(motor, g->motor, sizeof(motor)));
    for (int i = 0; i < FIELDS; i++)
    {
       CHECK(fw_audio_playing(g->audio, g->flames[i]));
@@ -48,10 +52,12 @@ static void audio_checks(App *g)
    g->m.area[1].time = .5f;
    g->m.power = 3;
    g->m.bike.powering = false;
+   g->m.bike.speed = 12;
    sound(g);
    CHECK(g->flames[1] == fire && fw_audio_playing(g->audio, fire));
    CHECK(g->generator == generator && fw_audio_playing(g->audio, generator));
-   CHECK(g->motor[4] == skid && fw_audio_playing(g->audio, skid));
+   for (int i = 0; i < MOTOR_LAYERS; ++i)
+      CHECK(g->motor[i] == motor[i] && fw_audio_playing(g->audio, motor[i]));
    CHECK(fw_audio_playing(g->audio, g->wind) && fw_audio_playing(g->audio, g->hearth));
    g->m.power = power;
    memcpy(g->m.area, saved, sizeof(saved));
