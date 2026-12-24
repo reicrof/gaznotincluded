@@ -54,6 +54,8 @@ Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. O
 
 ## Motion and effects
 
+Near the generator, listen for the motor to fade out during a power cut and return after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
+
 Fieldwork provides two-bone inverse kinematics and the animated night sky and fog. The game owns the grip points, hand poses, stride, sway and reload timing in `src/motion.c` and `src/effects.c`. Each gun has a trigger grip, a support point, a magazine or chamber location and a muzzle. Changing a cosmetic grip does not change the host's hit tests.
 
 The two porches use the same layout for the visible timbers, stone bases and physical obstacles. The checks cover both entrances, the shooting surfaces on all twenty posts and bases, and a player walking into a post. The fine decorative hardware has no separate colliders.

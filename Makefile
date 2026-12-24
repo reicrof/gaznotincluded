@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 FIELDWORK ?= $(HOME)/code/Fieldwork
-PIN := 144d9127899d9235388b9ec99e89d188cb2da01e
+PIN := 6a0d8463d3ef0033d3e8fceb0477cf4c79a964c9
 FW := build/fw
 SDK := $(FW)/build/release
 M := $(FIELDWORK)/.sdk/mbedtls-Linux
@@ -11,7 +11,7 @@ OBJS = $(patsubst src/%.c,build/%.o,$(wildcard src/*.c))
 all: build/grenville
 build/sdk.ready: Makefile engine/fieldwork.patch
 	mkdir -p $(FW)
-	set -o pipefail; git -C "$(FIELDWORK)" archive $(PIN) | tar -xf - -C $(FW)
+	set -o pipefail; git -C "$(FIELDWORK)" archive $(PIN) | tar -xmf - -C $(FW)
 	ln -sfn "$(abspath $(FIELDWORK))/.sdk" $(FW)/.sdk
 	patch -s -d $(FW) -p1 <engine/fieldwork.patch
 	+$(MAKE) -s -C $(FW) -j6 MODE=release DHOP=0 MBEDTLS_ROOT=$(M) fieldwork network

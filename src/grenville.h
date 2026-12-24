@@ -76,6 +76,9 @@ enum
    BULLETS = 256,
    FIELDS = 24,
    SHAPES = 16,
+   SOUNDS = 35,
+   MOTOR_LAYERS = 5,
+   AMBIENCE_BUS = 2,
    GRID = 144
 };
 enum
@@ -409,8 +412,10 @@ typedef struct
    const fw_particle_atlas_t *winter;
    const fw_part_t *model[240];
    fw_audio_t *audio;
-   const fw_audio_clip_t *sounds[13];
-   fw_audio_playback_t motor, flames[FIELDS];
+   const fw_audio_clip_t *sounds[SOUNDS];
+   bool headphones;
+   fw_audio_playback_t wind, hearth, generator;
+   fw_audio_playback_t motor[MOTOR_LAYERS], flames[FIELDS];
    fw_net_t *net;
    fw_peer_t peers[MAXP];
    bool guest, connected;
@@ -500,6 +505,9 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
 fw_camera_t camera(const fw_game_t *game, float alpha);
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
 bool media(App *g);
+bool open_audio(App *g);
+bool spatial_mode(App *g, bool headphones);
+void landscape_sound(App *g, V listener);
 void sound(App *g);
 void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out);
 void test_tick(App *g);

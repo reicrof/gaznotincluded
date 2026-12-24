@@ -17,6 +17,52 @@ static void aim(Player *p, V target)
    p->yaw = atan2f(d.x, -d.z);
    p->pitch = asinf(d.y);
 }
+static void audio_checks(App *g)
+{
+   CHECK(open_audio(g));
+   CHECK(spatial_mode(g, true));
+   CHECK(fw_audio_configure_occlusion(g->audio, g->world, NULL));
+   g->m.bike = (Quad){.pos = {0, .5, 21}, .speed = 9, .grounded = true, .seats = {1, 0}};
+   Cmd saved_driver = g->cmd[0];
+   g->cmd[0] = (Cmd){.move = 1, .strafe = 1};
+   sound(g);
+   for (int i = 0; i < COUNT(g->motor); i++)
+      CHECK(fw_audio_playing(g->audio, g->motor[i]));
+   CHECK(fw_audio_playing(g->audio, g->wind) && fw_audio_playing(g->audio, g->hearth));
+   CHECK(fw_audio_playing(g->audio, g->generator));
+   fw_audio_playback_t generator = g->generator, skid = g->motor[4];
+   int power = g->m.power;
+   Field saved[FIELDS];
+   memcpy(saved, g->m.area, sizeof(saved));
+   for (int i = 0; i < FIELDS; i++)
+      g->m.area[i] = (Field){.type = FIRE, .time = 8, .pos = v(i - 12, 0, 2)};
+   g->m.power = 1;
+   sound(g);
+   for (int i = 0; i < FIELDS; i++)
+   {
+      CHECK(fw_audio_playing(g->audio, g->flames[i]));
+      for (int j = 0; j < i; j++)
+         CHECK(g->flames[i] != g->flames[j]);
+   }
+   fw_audio_playback_t fire = g->flames[1];
+   g->m.area[0] = (Field){0};
+   g->m.area[1].time = .5f;
+   g->m.power = 3;
+   g->cmd[0].move = 0;
+   sound(g);
+   CHECK(g->flames[1] == fire && fw_audio_playing(g->audio, fire));
+   CHECK(g->generator == generator && fw_audio_playing(g->audio, generator));
+   CHECK(g->motor[4] == skid && fw_audio_playing(g->audio, skid));
+   CHECK(fw_audio_playing(g->audio, g->wind) && fw_audio_playing(g->audio, g->hearth));
+   g->cmd[0] = saved_driver;
+   g->m.power = power;
+   memcpy(g->m.area, saved, sizeof(saved));
+   CHECK(spatial_mode(g, false));
+   g->m.bike = (Quad){.pos = {0, .56f, 21}};
+   sound(g);
+   puts("HRTF, ambience layers and occlusion passed");
+}
+
 static void inventory_checks(App *g)
 {
    Match *m = &g->m;
@@ -238,6 +284,9 @@ void test_tick(App *g)
       }
       case 2:
          CHECK(g->world && m->phase == PREP && p->hp == 6 && held(p)->type == PISTOL);
+         const char *driver = getenv("SDL_AUDIODRIVER");
+         if (driver && !strcmp(driver, "dummy"))
+            audio_checks(g);
          printf("Lodge %d walls, %d boxes, %d meshes\n", g->lodge.ns, g->lodge.n, g->lodge.nm);
          for (int sign = -1; sign <= 1; sign += 2)
          {

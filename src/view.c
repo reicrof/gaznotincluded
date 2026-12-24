@@ -1,5 +1,15 @@
 #include "poses.h"
 
+bool spatial_mode(App *g, bool headphones)
+{
+   if (!g->audio ||
+       !fw_audio_configure_spatial(
+           g->audio,
+           &(fw_audio_spatial_config_t){.mode = headphones ? FW_AUDIO_HRTF : FW_AUDIO_STEREO, .max_hrtf_voices = 24}))
+      return false;
+   g->headphones = headphones;
+   return true;
+}
 bool media(App *g)
 {
    const fw_part_library_t *lib = fw_renderer_load_parts(g->game->renderer, "assets/grenville.glb");
@@ -21,24 +31,39 @@ bool media(App *g)
          return false;
       }
    }
-   if (g->opts.style)
-      return true;
-   g->audio = fw_audio_open((unsigned[]){48, 4}, 2);
+   if (!g->opts.style && !open_audio(g))
+      fprintf(stderr, "Audio unavailable or incomplete: %s\n", fw_audio_error());
+   return true;
+}
+bool open_audio(App *g)
+{
+   // Reserve the wind, ambient bed, hearth, generator and every active
+   // loop without competing with reports, footsteps or menu clicks.
+   unsigned limits[] = {64, 4, [AMBIENCE_BUS] = 4 + MOTOR_LAYERS + FIELDS};
+   g->audio = fw_audio_open(limits, COUNT(limits));
    if (!g->audio)
-      return true;
-   fw_audio_configure_spatial(g->audio, &(fw_audio_spatial_config_t){.mode = FW_AUDIO_STEREO});
-   for (int i = 0; i < 13; i++)
+      return false;
+   bool complete = true;
+   if (!spatial_mode(g, g->headphones))
+      spatial_mode(g, false);
+   const int clips[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 31, 32, 33, 34};
+   for (int n = 0; n < COUNT(clips); n++)
    {
+      int i = clips[n];
       char path[80];
       snprintf(path, sizeof path, "assets/fx/%d.wav", i);
       g->sounds[i] = fw_audio_load(g->audio, path);
+      if (!g->sounds[i])
+      {
+         fprintf(stderr, "Could not load %s\n", path);
+         complete = false;
+      }
    }
-   if (g->sounds[12])
-      fw_audio_play_at(
-          g->audio, 0, g->sounds[12], (fw_audio_source_t){.position = {-6, .98, 0}, .gain = .47, .loop = true});
+   if (g->sounds[13])
+      g->wind = fw_audio_play(g->audio, AMBIENCE_BUS, g->sounds[13], 0, true);
    if (g->sounds[9])
-      fw_audio_play(g->audio, 0, g->sounds[9], .16, true);
-   return true;
+      fw_audio_play(g->audio, AMBIENCE_BUS, g->sounds[9], .16f, true);
+   return complete;
 }
 void sound(App *g)
 {
@@ -47,32 +72,11 @@ void sound(App *g)
    fw_audio_master_gain(g->audio, g->vol);
    fw_audio_bus_gain(g->audio, 0, g->sfx);
    fw_audio_bus_gain(g->audio, 1, g->uiVol);
-   for (int i = 0; i < FIELDS; i++)
-   {
-      Field *field = g->m.area + i;
-      if (playing(g) && field->type == FIRE && g->sounds[12])
-      {
-         if (!fw_audio_playing(g->audio, g->flames[i]))
-            g->flames[i] = fw_audio_play_at(
-                g->audio, 0, g->sounds[12], (fw_audio_source_t){.position = field->pos, .gain = .5, .loop = true});
-         else
-            fw_audio_position(g->audio, g->flames[i], field->pos);
-      }
-      else if (fw_audio_playing(g->audio, g->flames[i]))
-         fw_audio_stop(g->audio, g->flames[i]);
-   }
-   fw_audio_listener(g->audio, c.eye, f, cross(right(c.yaw), f));
+   fw_audio_bus_gain(g->audio, AMBIENCE_BUS, g->sfx);
+   landscape_sound(g, c.eye);
    if (playing(g) && self(g)->walk && g->now % 24 == 0 && g->sounds[8])
       fw_audio_play(g->audio, 0, g->sounds[8], .2, false);
-   if (playing(g) && fabsf(g->m.bike.speed) > .5f && g->sounds[10])
-   {
-      if (!fw_audio_playing(g->audio, g->motor))
-         g->motor = fw_audio_play_at(
-             g->audio, 0, g->sounds[10], (fw_audio_source_t){.position = g->m.bike.pos, .gain = .64, .loop = true});
-      fw_audio_position(g->audio, g->motor, g->m.bike.pos);
-   }
-   else if (fw_audio_playing(g->audio, g->motor))
-      fw_audio_stop(g->audio, g->motor);
+   fw_audio_listener(g->audio, c.eye, f, cross(right(c.yaw), f));
 }
 void effect(App *g, Effect e)
 {
