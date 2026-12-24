@@ -1,0 +1,150 @@
+#include "grenville.h"
+const char *const classes[] = {"Assault", "Support", "Engineer"};
+const char *const faces[] =
+    {"Scout", "Ranger", "Guide", "Outlaw", "Mechanic", "Attendant", "Clerk", "Musician", "Santa", "Shopper"};
+const Spec item[ITEMS] = {
+    [EMPTY] = {"Fists", 0},
+    [PISTOL] = {"M1911", 2, 7, 4, 1, 3, 1, .24, 1.5, 105, 240, 0, 0, .28, false},
+    [NINE] = {"9mm Pistol", 3, 17, 2, 1, 3, 1, .24, 1.8, 90, 240, 1.4, .15, .28, false},
+    [SNUB] = {"Snub Revolver", 3, 6, 4, 2, 3, 1, .45, 2.6, 70, 240, 2.2, .5, .25, false},
+    [UZI] = {"Uzi", 5, 25, 3, 1, 3, 1, .1, 1.65, 120, 300, 3, .7, .54, true},
+    [AK] = {"AK74", 7, 30, 2, 2, 3, 1, .26, 2.4, 137.5, 550, 2.3, .4, .95, true},
+    [M4] = {"M4", 6, 30, 2, 1, 3, 1, .14, 2, 150, 600, 1.8, .25, .89, true},
+    [SAW] = {"M249", 12, 60, 1, 1, 3, 1, .13, 4, 137.5, 550, 3.6, .8, 1.06, true},
+    [SNIPER] = {"M107", 10, 5, 2, 3, 6, 1, 1.1, 3, 200, 800, 5, 0, 1.39, false},
+    [HUNT] = {"Hunting Rifle", 7, 4, 4, 3, 3, 1, 1.35, 2.2, 175, 600, 3, .08, 1.16, false},
+    [BENELLI] = {"Benelli M4", 6, 5, 0, 1, 3, 9, .6, .65, 20, 0, 5, 5, 1.03, false},
+    [DOUBLE] = {"Over / Under", 4, 2, 0, 1, 2, 9, .35, 1.1, 22, 0, 4, 4, 1.19, false},
+    [FIELD] = {"Field Shotgun", 4, 5, 0, 1, 2, 8, .95, .75, 26, 0, 3.5, 3.5, 1.12, false},
+    [AXE] = {"Wood Axe", 2},
+    [FRAG] = {"Frag", 2},
+    [SMOKE] = {"Smoke", 1},
+    [FIRE] = {"Molotov", 2},
+    [APPLE] = {"Apple", 1},
+    [CORE] = {"Core", 0},
+    [AMMO] = {"Ammunition", 2},
+    [GAS] = {"Premium Gas", 8},
+    [REFILL] = {"Field Refill", 10},
+    [HEAL] = {"Wave Healing", 12}};
+Gear equip(int t)
+{
+   Gear w = {.type = t, .n = t != EMPTY, .ammo = item[t].cap};
+   for (int i = 0; i < item[t].mags; i++)
+      w.mag[i] = w.ammo;
+   if (t >= BENELLI && t <= FIELD)
+      w.shells = 20;
+   return w;
+}
+static int pockets(Player *p, Gear *w)
+{
+   return item[w->type].mags + (p->role == SUPPORT && item[w->type].mags);
+}
+int reserve(Player *p, Gear *w)
+{
+   int n = w->shells;
+   for (int i = 0; i < pockets(p, w); i++)
+      n += w->mag[i];
+   return n;
+}
+int reload_pocket(Player *p, Gear *w)
+{
+   if (!w->type || w->type > FIELD || w->ammo >= item[w->type].cap)
+      return -1;
+   if (w->type >= BENELLI)
+      return w->shells ? 5 : -1;
+   int best = -1, amt = w->ammo;
+   for (int i = 0; i < pockets(p, w); i++)
+      if (w->mag[i] > amt)
+      {
+         best = i;
+         amt = w->mag[i];
+      }
+   return best;
+}
+void reload_done(Player *p, Gear *w)
+{
+   int j = reload_pocket(p, w);
+   if (j < 0)
+      return;
+   if (j == 5)
+   {
+      w->shells--;
+      w->ammo++;
+      if (reload_pocket(p, w) >= 0)
+         p->load = item[w->type].reload;
+   }
+   else
+   {
+      int n = w->ammo;
+      w->ammo = w->mag[j];
+      w->mag[j] = n;
+   }
+}
+bool refill(Player *p, bool one)
+{
+   bool ok = false;
+   for (int j = 0; j < slots(p); j++)
+   {
+      Gear *w = &p->gear[j];
+      if (!w->type || w->type > FIELD)
+         continue;
+      int cap = item[w->type].cap, old = reserve(p, w), budget = one ? cap : 999;
+      if (w->type >= BENELLI)
+         w->shells = clamp(w->shells + budget, 0, 20);
+      for (int i = 0; i < pockets(p, w); i++)
+      {
+         int a = fminf(budget, cap - w->mag[i]);
+         w->mag[i] += a;
+         budget -= a;
+      }
+      ok |= old < reserve(p, w);
+   }
+   return ok;
+}
+bool give(Player *p, Gear w)
+{
+   int free = -1;
+   for (int i = 0; i < slots(p); i++)
+   {
+      Gear *a = &p->gear[i];
+      if (!a->type && free < 0)
+         free = i;
+      if (w.type == a->type && w.type != CORE)
+      {
+         if (w.type < FRAG || w.type > FIRE || a->n + w.n > 3)
+            return false;
+         a->n += w.n;
+         return true;
+      }
+   }
+   if (free < 0)
+      return false;
+   p->gear[free] = w;
+   return true;
+}
+bool buy(App *g, Player *p, int t)
+{
+   Match *m = &g->m;
+   if (!playing(g) || !p->hp || t <= EMPTY || t >= ITEMS || t == CORE || (!m->debug && p->action != ACT_SHOP))
+      return false;
+   int price = m->debug ? 0 : item[t].price;
+   if (m->balance < price)
+      return false;
+   if (t >= GAS)
+   {
+      int mask = 1 << (t - GAS);
+      if (m->upgrades & mask)
+         return false;
+      m->upgrades |= mask;
+   }
+   else if (t == AMMO)
+   {
+      if (!refill(p, false))
+         return false;
+   }
+   else if (!give(p, equip(t)))
+      return false;
+   m->balance -= price;
+   cue(g, p->pos, p->pos, 0, 11);
+   return true;
+}

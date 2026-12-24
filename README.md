@@ -1,0 +1,54 @@
+# Gaz Not Included • Grenville
+
+Internal Fieldwork playtest for Linux x86-64. Run `./Play.sh` in this folder to open the menu, or `./Play.sh --solo` to spawn as Support. The packaged game needs Vulkan and zlib. Keep the executable, shaders and assets together. The game uses the Fieldwork preference directory for local settings.
+
+## First run
+
+Pick **Play solo** and choose a survivor and class. Start with one wave for a short run. Support carries the M1911, Assault starts with an axe, and Engineer has a shotgun and lights. Debug gear in the lobby places an equipment selection inside the hall and allows free purchases with B. Choose **AI crew** to add up to nine computer teammates. The debug host can use Escape to hold the timer, start a wave, grant cores, heal the team or enable invincibility.
+
+Face north at spawn. After five seconds, reset the breaker beside the far door and restart the generator in the shed beyond that door for two shared cores. Look at each control from close range and press E. The red button by the purple dispenser starts a wave early. Survive the wave, collect cores from defeated robots and throw them into the purple intake. Press E at the counter to purchase gear and team upgrades. Winning or losing brings up results. The host can return everyone to the lobby for a new run.
+
+| Input | Action |
+| --- | --- |
+| WASD, Shift, Space | Move, sprint, jump |
+| Left mouse | Fire, throw, eat an apple, punch, or release a charged axe strike |
+| Right mouse, middle mouse | Aim, quick melee |
+| R, wheel or number keys | Reload, switch inventory slot |
+| E | Use, pick up, revive, board or leave ATV |
+| Hold E | Grab or drag furniture |
+| Hold Q for 0.4 s and release | Toss one item or throw a held prop |
+| WASD and Space on ATV | Drive, steer and brake |
+| Escape | Local menu. The simulation keeps running. |
+
+## Co-op
+
+Use **Host a room**, then share the code shown in the ready room. Guests choose **Join with code**, enter the code and select **Ready**. The host starts when everyone is ready. All players must run the same build. The existing Fieldwork RoomDirectory and transport handle discovery, NAT traversal and relay. Internet rooms depend on the configured directory being reachable. The game does not start a directory or change the service. The host plays and owns the simulation. There is no host migration.
+
+For an existing direct server certificate setup, run `./Play.sh --host --cert /path/cert.pem --key /path/key.pem --port 42000`. On each guest run `./Play.sh --connect HOST --ca /path/ca.pem --port 42000` with a hostname or address covered by that certificate. Keep the host key private.
+
+## Source checkout
+
+Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. Override it with `FIELDWORK=/absolute/path`. The Makefile takes an isolated archive of the pinned Fieldwork revision and applies the matching changes in `engine/fieldwork.patch`. It uses the existing Linux SDK dependencies. The patch mirrors changes already applied to the shared engine. Do not apply it a second time there.
+
+- `make test` runs deterministic headless game checks. `./Play.sh --test --threaded` repeats them with threaded physics.
+- `./Play.sh --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
+- `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1 using Fieldwork's development certificates in build/release/local-net. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
+- `make package` prepares dist/Grenville and its compressed archive.
+- `./Play.sh --preview 1` opens a brief hands-off preview of the snowy lodge. Modes 2–8 show the ready room, first person, survivor selection, combat, store, settings and class selection.
+- `./Play.sh --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire.
+
+## Motion and effects
+
+Fieldwork provides two-bone inverse kinematics and the animated night sky and fog. The game owns the grip points, hand poses, stride, sway and reload timing in `src/motion.c` and `src/effects.c`. Each gun has a trigger grip, a support point, a magazine or chamber location and a muzzle. Changing a cosmetic grip does not change the host's hit tests.
+
+The two porches use the same layout for the visible timbers, stone bases and physical obstacles. The checks cover both entrances, the shooting surfaces on all twenty posts and bases, and a player walking into a post. The fine decorative hardware has no separate colliders.
+
+The scene uses Fieldwork particles for windblown snow, low mist, smoke, flames, sparks, dust and pickups. Moonlight changes over time. Lanterns, the hearth and the Engineer's flashlight provide local lighting. Some lights cast dynamic shadows to keep the rendering cost down.
+
+## Playtest scope
+
+This is a new game implementation built from the design documents. The GLB libraries combine offline conversions of the project's art with new gloves, sleeves and moving parts. The WAV effects are offline conversions of the project's recordings. No Unity runtime, project metadata, source scenes or music are included. Keep these project assets internal.
+
+Characters use articulated mesh sections and procedural IK. Extreme poses may reveal seams or clipping. The feet follow the stride cycle and do not yet plant against individual steps or slopes. The cloud layer and depth and height fog are shader effects.
+
+Vehicle handling is simplified. Weapons and melee use sampled collision. The host owns game state. Loopback tests do not exercise the public directory or poor network conditions. Vehicle suspension, the remaining debug tools, other platforms and final balancing are still open.

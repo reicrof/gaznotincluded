@@ -1,0 +1,468 @@
+diff --git a/shaders/lighting.glsl b/shaders/lighting.glsl
+index d771e99..2396f41 100644
+--- a/shaders/lighting.glsl
++++ b/shaders/lighting.glsl
+@@ -44,13 +44,25 @@ layout(set=3,binding=0,std140) uniform Lighting {
+     uvec4 grid; // columns, rows, depth slices, tile side in physical pixels
+     vec3 forward; float nearClip;
+     float depthScale; uint orthographic; uvec2 padding;
++    vec4 fogColorStrength, fogRange;
+ #ifdef FW_PROBES
+     vec4 probeCenter[2]; // xyz capture origin, w last filtered mip
+     vec4 probeExtent[2]; // xyz half size, w blend distance inside the box
+ #endif
+ } env;
+ 
+-vec3 haze(vec3 surface, float depth) {
++vec3 haze(vec3 surface, float depth, vec3 world) {
++    if (env.fogRange.y > max(0., env.fogRange.x))
++    {
++        float amount=smoothstep(env.fogRange.x, env.fogRange.y, depth);
++        if (env.fogRange.z>.5 && env.fogRange.w>0.) {
++            float drift=env.fogRange.w*.14;
++            float layer=1.7+.63*sin(world.x*.23+drift)+.46*sin(world.z*.4-drift);
++            float mist=(1.-smoothstep(.0,layer+2.,world.y))*smoothstep(env.fogRange.x*.76,env.fogRange.y*.65,depth);
++            amount+=(1.-amount)*mist*.52;
++        }
++        return mix(surface,env.fogColorStrength.rgb,amount*clamp(env.fogColorStrength.w,0.,1.));
++    }
+     vec3 horizon = vec3(.79, .75, .64) * env.atmosphereTint.rgb;
+     return mix(surface, horizon, smoothstep(22., 130., depth) * .48);
+ }
+diff --git a/shaders/material.glsl b/shaders/material.glsl
+index 935da4b..49318f4 100644
+--- a/shaders/material.glsl
++++ b/shaders/material.glsl
+@@ -103,6 +103,6 @@ void main() {
+ #ifdef SKINNED
+     pixel = opaqueColor(mix(lit, vec3(.2,1.,.8), highlight*.65));
+ #else
+-    pixel = opaqueColor(haze(lit, depth));
++    pixel = opaqueColor(haze(lit, depth, world));
+ #endif
+ }
+diff --git a/shaders/rigid.glsl b/shaders/rigid.glsl
+index eeae3b9..28add3e 100644
+--- a/shaders/rigid.glsl
++++ b/shaders/rigid.glsl
+@@ -28,5 +28,5 @@ void main(){
+     Surface s = Surface(base);
+     vec3 emission = paint.w == 3. ? .18 * paint.rgb : vec3(0.);
+ #endif
+-    color = opaqueColor(haze(illuminate(world, normal, s) + emission, depth));
++    color = opaqueColor(haze(illuminate(world, normal, s) + emission, depth, world));
+ }
+diff --git a/shaders/sky.frag b/shaders/sky.frag
+index bae6fe6..0cd4e15 100644
+--- a/shaders/sky.frag
++++ b/shaders/sky.frag
+@@ -23,9 +23,52 @@ vec3 skyColor(vec3 dir) {
+     return sky;
+ }
+ 
++float cloudNoise(vec2 p) {
++    vec2 cell = floor(p);
++    vec2 u = fract(p);
++    u *= u*(3.-2.*u);
++    vec4 n = dot(cell,vec2(1.,157.)) + vec4(0.,1.,157.,158.);
++    vec4 h = fract(sin(n)*43758.5453);
++    return mix(mix(h.x,h.y,u.x),mix(h.z,h.w,u.x),u.y);
++}
++
++float billows(vec2 uv) {
++    mat2 octave=mat2(1.66,1.19,-1.19,1.66);
++    float value=0., weight=.53;
++    for(int i=0;i<5;++i) {
++        value+=cloudNoise(uv)*weight;
++        uv=octave*uv+vec2(13.4,27.);
++        weight*=.51;
++    }
++    return value;
++}
++
++vec3 nightColor(vec3 dir) {
++    vec3 sky=mix(vec3(.092,.149,.248),vec3(.003,.012,.045),smoothstep(.0,.65,dir.y));
++    vec2 p=dir.xz/(max(dir.y,0.)+1.)*244.;
++    float hash=fract(sin(dot(floor(p),vec2(12.9898,78.233)))*4358.5453);
++    sky+=vec3(.85,.9,1.)*smoothstep(.974,1.,hash)*(1.-smoothstep(.01,.18,length(fract(p)-.5)))*smoothstep(.03,.28,dir.y);
++    float moon=dot(dir,normalize(vec3(-.08,.444,-1.)));
++    sky+=vec3(.34,.54,.92)*pow(max(0.,moon),70.)*.55;
++    sky=mix(sky,vec3(1.15,1.3,1.48),smoothstep(.9987,.9989,moon));
++    if(screen.viewport.z>0. && dir.y>0.) {
++        vec2 drift=vec2(.022,-.009)*screen.viewport.z;
++        vec2 uv=dir.xz*(1.65/(dir.y+.14))+drift;
++        float density=billows(uv);
++        float rim=billows(uv+vec2(.02,.13)+drift*.08);
++        float cover=smoothstep(.41,.72,density)*smoothstep(.01,.18,dir.y);
++        vec3 silver=vec3(.16,.235,.38)*(max(density-rim,0.)*2.2+.16+pow(max(0.,moon),11.)*.51);
++        sky=mix(sky,vec3(.019,.03,.067)+silver,cover*.89);
++    }
++    float a=atan(dir.x,dir.z);
++    if(dir.y<.142+ridge(a*2.)) sky=vec3(.058,.102,.18);
++    if(dir.y<.067+ridge(a+1.)) sky=vec3(.027,.052,.10);
++    return sky;
++}
++
+ void main(){
+     vec2 p=gl_FragCoord.xy/screen.viewport.xy*2.-1.;
+     vec3 dir=normalize(screen.forward.xyz+p.x*screen.right.xyz*screen.right.w-p.y*screen.up.xyz*screen.up.w);
+ 
+-    color=vec4(skyColor(dir) * screen.tint.rgb,1);
++    color=vec4((screen.tint.w > .5 ? nightColor(dir) : skyColor(dir)) * screen.tint.rgb,1);
+ }
+diff --git a/src/fieldwork/animation.c b/src/fieldwork/animation.c
+index ea89f4f..bafa295 100644
+--- a/src/fieldwork/animation.c
++++ b/src/fieldwork/animation.c
+@@ -36,3 +36,25 @@ fw_model_instance_t fw_animation_pose(const fw_animation_player_t *p, float offs
+    instance.blend = frame - i;
+    return instance;
+ }
++
++bool fw_ik_two_bone(fw_vec3_t root, fw_vec3_t target, fw_vec3_t pole, float upper, float lower, fw_ik_chain_t *out)
++{
++   fw_vec3_t delta = fw_sub(target, root), hint = fw_sub(pole, root);
++   float distance = sqrtf(fw_dot(delta, delta));
++   if (!out || !(upper > 0 && lower > 0) || !isfinite(distance) || !isfinite(fw_dot(hint, hint)) ||
++       !isfinite((upper + lower) * (upper + lower)))
++      return false;
++   fw_vec3_t axis = distance > 1e-7f ? fw_scale(delta, 1 / distance) : fw_vec3(0, 0, 1);
++   fw_vec3_t bend = fw_sub(hint, fw_scale(axis, fw_dot(axis, hint)));
++   if (fw_dot(bend, bend) < 1e-10f * fmaxf(1, fw_dot(hint, hint)))
++   {
++      fw_vec3_t fallback = fabsf(axis.y) < .9f ? fw_vec3(0, 1, 0) : fw_vec3(1, 0, 0);
++      bend = fw_sub(fallback, fw_scale(axis, fw_dot(axis, fallback)));
++   }
++   float d = fminf(upper + lower, fmaxf(distance, fabsf(upper - lower)));
++   float along = d > 0 ? .5f * (d + (upper - lower) * (upper + lower) / d) : 0;
++   float height = sqrtf(fmaxf(0, upper * upper - along * along));
++   out->joint = fw_add(fw_add(root, fw_scale(axis, along)), fw_scale(bend, height / sqrtf(fw_dot(bend, bend))));
++   out->end = fw_add(root, fw_scale(axis, d));
++   return true;
++}
+diff --git a/src/fieldwork/animation.h b/src/fieldwork/animation.h
+index 4bafba7..e4520f5 100644
+--- a/src/fieldwork/animation.h
++++ b/src/fieldwork/animation.h
+@@ -53,3 +53,13 @@ void fw_animation_step(fw_animation_player_t *player, float dt);
+ // Offset samples between simulation ticks without changing playback state.
+ fw_model_instance_t
+ fw_animation_pose(const fw_animation_player_t *player, float offset, fw_vec3_t position, float yaw, float scale);
++
++// Analytic two-bone IK. All points are in the same space. The middle joint bends
++// toward pole. An unreachable target is clamped to preserve both bone lengths.
++// False indicates invalid input. In that case the output remains untouched.
++typedef struct fw_ik_chain_t
++{
++   fw_vec3_t joint, end;
++} fw_ik_chain_t;
++
++bool fw_ik_two_bone(fw_vec3_t root, fw_vec3_t target, fw_vec3_t pole, float upper, float lower, fw_ik_chain_t *out);
+diff --git a/src/fieldwork/draw.h b/src/fieldwork/draw.h
+index 9c92242..52a8cda 100644
+--- a/src/fieldwork/draw.h
++++ b/src/fieldwork/draw.h
+@@ -82,6 +82,13 @@ typedef struct fw_environment_t
+    fw_light_t sun;
+    fw_vec3_t atmosphere_tint;  // RGB multiplier for the sky and distant haze.
+    const fw_surface_finish_t *finishes; // Optional array indexed by FW_CONCRETE through FW_SIGNAL.
++   // Optional night sky and distance fog. A zero fog_end keeps the default haze.
++   bool night;
++   fw_vec3_t fog_color;
++   float fog_start, fog_end, fog_strength;
++   // Optional night cloud and ground mist animation. Supply elapsed seconds.
++   float weather_seconds;
++   bool clouds;
+ } fw_environment_t;
+ 
+ fw_environment_t fw_scene_daylight(void);
+diff --git a/src/fieldwork/entity.c b/src/fieldwork/entity.c
+index 6aae157..be27885 100644
+--- a/src/fieldwork/entity.c
++++ b/src/fieldwork/entity.c
+@@ -381,12 +381,15 @@ bool fw_entity_attach_nav_obstacle(fw_entity_registry_t *r, fw_entity_id_t id, f
+ {
+    REQUIRE_MAIN_THREAD(false);
+    EntitySlot *s = live_slot(r, id);
+-   if (!s || !s->body || s->obstacle || !mesh || !mesh->data ||
++   if (!s || !s->body || !mesh || !mesh->data ||
+        !world_require_shared(r->arena, mesh->runtime.arena, "navigation obstacle attachment"))
+       return false;
+ 
+    if (mesh->world && mesh->world != physics_body_world(s->body))
+       return false;
++   for (NavObstacle *o = s->obstacle; o; o = o->sibling)
++      if (o->mesh == mesh)
++         return false;
+    nav_attach_obstacle(mesh, &s->obstacle, &s->body);
+    return true;
+ }
+@@ -491,7 +494,8 @@ static void release_slot(fw_entity_registry_t *r, unsigned i)
+       fw_pool_alloc_free_blk(r->agents, s->navigation);
+       s->navigation = NULL;
+    }
+-   nav_release_obstacle(s->obstacle);
++   while (s->obstacle)
++      nav_release_obstacle(s->obstacle);
+    physics_release_owned_body(&s->body);
+    PROFILE_COUNT(++profile_activity.destroyed);
+    PROFILE_COUNT(s->state == DISPATCHING ? --r->pending : --r->live);
+diff --git a/src/fieldwork/entity.h b/src/fieldwork/entity.h
+index ee9801d..192bec7 100644
+--- a/src/fieldwork/entity.h
++++ b/src/fieldwork/entity.h
+@@ -71,7 +71,7 @@ fw_body_t *fw_entity_attach_collider(
+     fw_physics_t *world,
+     fw_physics_collider_t collider);
+ 
+-// Track the owned collider on this mesh. Its settled footprint follows the entity lifetime.
++// Track a collider on each distinct mesh once. Duplicate attachments fail. Its settled footprint follows the entity lifetime.
+ bool fw_entity_attach_nav_obstacle(fw_entity_registry_t *registry, fw_entity_id_t id, fw_nav_mesh_t *mesh);
+ // Follows paths on a mesh bound to the entity's world, driving its owned dynamic solid collider.
+ fw_nav_agent_t *
+diff --git a/src/fieldwork/navigation.c b/src/fieldwork/navigation.c
+index 514c69a..a75d5dd 100644
+--- a/src/fieldwork/navigation.c
++++ b/src/fieldwork/navigation.c
+@@ -64,6 +64,7 @@ void nav_attach_obstacle(fw_nav_mesh_t *mesh, NavObstacle **owner, fw_body_t **b
+    *o = (NavObstacle){0};
+    o->mesh = mesh;
+    o->owner = owner;
++   o->sibling = *owner;
+    o->body = body;
+    o->next = mesh->obstacles;
+    mesh->obstacles = *owner = o;
+@@ -81,7 +82,10 @@ void nav_release_obstacle(NavObstacle *o)
+    while (*link != o)
+       link = &(*link)->next;
+    *link = o->next;
+-   *o->owner = NULL;
++   NavObstacle **slot = o->owner;
++   while (*slot != o)
++      slot = &(*slot)->sibling;
++   *slot = o->sibling;
+    o->next = mesh->free_obstacles;
+    mesh->free_obstacles = o;
+ }
+diff --git a/src/fieldwork/navigation_internal.h b/src/fieldwork/navigation_internal.h
+index c4142fd..fe78579 100644
+--- a/src/fieldwork/navigation_internal.h
++++ b/src/fieldwork/navigation_internal.h
+@@ -27,7 +27,7 @@ struct fw_nav_agent_t
+ 
+ typedef struct NavObstacle
+ {
+-   struct NavObstacle *next, **owner;
++   struct NavObstacle *next, *sibling, **owner;
+    struct fw_body_t **body;
+    fw_nav_mesh_t *mesh;
+    fw_vec3_t lo, hi;  // Clearance bounds at the last movement.
+diff --git a/src/fieldwork/navigation_mesh.cpp b/src/fieldwork/navigation_mesh.cpp
+index b68aebe..a719687 100644
+--- a/src/fieldwork/navigation_mesh.cpp
++++ b/src/fieldwork/navigation_mesh.cpp
+@@ -797,8 +797,8 @@ void fw_nav_mesh_destroy(fw_nav_mesh_t *mesh)
+       return;
+ 
+    nav_unbind_mesh(mesh);
+-   for (NavObstacle *o = mesh->obstacles; o; o = o->next)
+-      *o->owner = nullptr;
++   while (mesh->obstacles)
++      nav_release_obstacle(mesh->obstacles);
+ 
+    release_geometry(mesh);
+    if (mesh->scratch)
+@@ -934,7 +934,7 @@ void world_navigation_links(WorldLinks *links, void *object)
+    nav_storage_links(links, &m.tiles);
+    world_fields(links, m.scratch, m.free_obstacles, m.obstacles, m.data, m.world, m.next_world_mesh, m.cursor);
+    for (auto *o = m.obstacles; o; o = o->next)
+-      world_fields(links, o->next, o->owner, o->body, o->mesh);
++      world_fields(links, o->next, o->sibling, o->owner, o->body, o->mesh);
+    for (auto *o = m.free_obstacles; o; o = o->next)
+       WORLD_LINK(links, o->next);
+    if (auto *d = m.data)
+diff --git a/src/fieldwork/physics.cpp b/src/fieldwork/physics.cpp
+index 99c027e..70457e9 100644
+--- a/src/fieldwork/physics.cpp
++++ b/src/fieldwork/physics.cpp
+@@ -81,6 +81,8 @@ struct fw_body_t
+    // Only attached bodies participate in the world's ownership list.
+    fw_body_pose_t previous, current;  // Main-thread snapshots of the last two published steps.
+    fw_vec3_t published_velocity;
++   struct { fw_vec3_t impulse, at; } pushes[16];
++   unsigned push_count;
+    bool dynamic, velocity_pending, can_spin, spin_pending, sensor;
+    uint8_t shape_count;
+    uint64_t rigid_key;
+@@ -1073,6 +1075,24 @@ static void step_character(fw_body_t *body)
+    body->native->SetLinearVelocity(velocity);
+ }
+ 
++// Gameplay calls these at the fixed update boundary, before the next solve.
++float fw_body_mass(const fw_body_t *b) {
++   REQUIRE_MAIN_THREAD(0);
++   return b && b->dynamic ? b->native->GetMass() : 0;
++}
++fw_vec3_t fw_body_velocity_at(fw_body_t *b, fw_vec3_t p) {
++   REQUIRE_MAIN_THREAD(fw_vec3_t{});
++   if (!b) return {};
++   physics_world_wait(b->world);
++   return from_q(b->native->GetVelocityAtWorldPoint(to_q(p)));
++}
++bool fw_body_push(fw_body_t *b, fw_vec3_t j, fw_vec3_t p) {
++   REQUIRE_MAIN_THREAD(false);
++   if (!b || !b->owner_slot || !b->dynamic || b->push_count >= 16 ||
++       !isfinite(fw_dot(j,j)) || !isfinite(fw_dot(p,p))) return false;
++   b->pushes[b->push_count++] = {j, p};
++   return true;
++}
+ void physics_apply_commands(fw_physics_t *world)
+ {
+    for (fw_body_t *body = world->owned; body; body = body->next_owned)
+@@ -1082,10 +1102,15 @@ void physics_apply_commands(fw_physics_t *world)
+          body->native->SetAngularVelocity(to_q(body->motion.requested_spin));
+          body->spin_pending = false;
+       }
+-      if (!body->velocity_pending)
+-         continue;
+-      fw_body_set_velocity(body, body->motion.requested_velocity);
+-      body->velocity_pending = false;
++      if (body->velocity_pending) {
++         fw_body_set_velocity(body, body->motion.requested_velocity);
++         body->velocity_pending = false;
++      }
++      for (unsigned i = 0; i < body->push_count; ++i) {
++         auto &cmd = body->pushes[i];
++         body->native->ApplyLinearImpulseAtWorldPoint(to_q(cmd.impulse), to_q(cmd.at));
++      }
++      body->push_count = 0;
+    }
+ }
+ 
+diff --git a/src/fieldwork/physics.h b/src/fieldwork/physics.h
+index 3d23c51..afc3d18 100644
+--- a/src/fieldwork/physics.h
++++ b/src/fieldwork/physics.h
+@@ -168,6 +168,10 @@ extern "C"
+    // returned body as an identity only. Equal distances favor the older
+    // body, then the last authored shape on a compound.
+    fw_ray_hit_t fw_physics_ray_fixed(const fw_physics_t *world, fw_vec3_t origin, fw_vec3_t unit_dir, float range);
++   // Fixed update only. Queue up to 16 point impulses per owned dynamic body.
++   bool fw_body_push(fw_body_t *body, fw_vec3_t impulse, fw_vec3_t world_point);
++   float fw_body_mass(const fw_body_t *body);
++   fw_vec3_t fw_body_velocity_at(fw_body_t *body, fw_vec3_t world_point);
+    fw_physics_memory_t fw_physics_memory(void);
+ 
+ #ifdef __cplusplus
+diff --git a/src/fieldwork/renderer.c b/src/fieldwork/renderer.c
+index 88dc12e..630e06d 100644
+--- a/src/fieldwork/renderer.c
++++ b/src/fieldwork/renderer.c
+@@ -1033,12 +1033,13 @@ void gpu_draw_sky(fw_renderer_t *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass
+       fw_vec3_t forward; float unused;
+       fw_vec3_t tint; float reserved;
+    } screen = {
+-       .viewport = {w, h, 0},
++       .viewport = {w, h, lighting ? lighting->weather_seconds : 0.f},
+        .right = v.right,
+        .up = v.up,
+        .forward = v.forward,
+        .half_width = v.orthographic ? 0 : v.half_width,
+        .half_height = v.orthographic ? 0 : v.half_height,
++       .reserved = lighting ? lighting->night : 0,
+        .tint = lighting ? lighting->atmosphere_tint : fw_vec3(.035f, .055f, .075f)};
+    SDL_PushGPUFragmentUniformData(cmd, 0, &screen, sizeof(screen));
+ 
+diff --git a/src/fieldwork/renderer_internal.h b/src/fieldwork/renderer_internal.h
+index 536523d..ab342eb 100644
+--- a/src/fieldwork/renderer_internal.h
++++ b/src/fieldwork/renderer_internal.h
+@@ -77,6 +77,8 @@ typedef struct GpuLighting
+    float finishes[FW_SIGNAL + 1][4];
+    fw_vec3_t ortho_view; int extended;
+    GridParams grid;
++   fw_vec3_t fog_color; float fog_strength;
++   float fog_start, fog_end, night, weather_seconds;
+    float probe_center[FW_MAX_REFLECTION_PROBES][4];
+    float probe_extent[FW_MAX_REFLECTION_PROBES][4];
+    GpuLight *lights; // View scratch. Only the prefix above is a uniform.
+diff --git a/src/fieldwork/renderer_lighting.c b/src/fieldwork/renderer_lighting.c
+index f62af79..0d32739 100644
+--- a/src/fieldwork/renderer_lighting.c
++++ b/src/fieldwork/renderer_lighting.c
+@@ -461,6 +461,9 @@ bool gpu_lighting(fw_alloc_t *arena, const fw_render_frame_t *frame, LightingOpt
+        .lights = capacity ? fw_alloc_push_uninit(arena, capacity * sizeof(GpuLight)) : NULL,
+        .eye = frame->view.camera.eye,
+        .ambient = env.ambient,
++       .fog_color = env.fog_color, .fog_strength = env.fog_strength,
++       .fog_start = env.fog_start, .fog_end = env.fog_end, .night = env.night,
++       .weather_seconds = env.clouds ? fmaxf(env.weather_seconds, 0.f) + 1.f : 0.f,
+        .atmosphere_tint = env.atmosphere_tint};
+ 
+    static const fw_surface_finish_t defaults[] = {
+diff --git a/src/fieldwork/renderer_probes.c b/src/fieldwork/renderer_probes.c
+index 5cbaf63..f8795da 100644
+--- a/src/fieldwork/renderer_probes.c
++++ b/src/fieldwork/renderer_probes.c
+@@ -4,7 +4,7 @@
+ #include "replay.h"
+ 
+ _Static_assert(
+-    FW_MAX_REFLECTION_PROBES == 2 && offsetof(GpuLighting, probe_center) == 1248 && offsetof(GpuLighting, lights) == 1312,
++    FW_MAX_REFLECTION_PROBES == 2 && offsetof(GpuLighting, probe_center) == 1280 && offsetof(GpuLighting, lights) == 1344,
+     "probe layout in lighting.glsl");
+ 
+ typedef struct CubeFace
+@@ -170,6 +170,11 @@ static uint64_t scene_key(const fw_scene_draw_t *scene)
+    {
+       key = fw_replay_hash_value(key, env->ambient);
+       key = fw_replay_hash_value(key, env->atmosphere_tint);
++      key = fw_replay_hash_value(key, env->night);
++      key = fw_replay_hash_value(key, env->fog_color);
++      key = fw_replay_hash_value(key, env->fog_start);
++      key = fw_replay_hash_value(key, env->fog_end);
++      key = fw_replay_hash_value(key, env->fog_strength);
+       key = fw_replay_hash_value(key, env->sun.direction);
+       key = fw_replay_hash_value(key, env->sun.color);
+       key = fw_replay_hash_value(key, env->sun.intensity);
+diff --git a/tests/core.c b/tests/core.c
+index bfa9e1c..45b88df 100644
+--- a/tests/core.c
++++ b/tests/core.c
+@@ -2065,6 +2065,13 @@ static void test_animation(fw_alloc_t *scratch, bool bench)
+    const fw_animation_clip_t *walk = &model.clips[1];
+    CHECK(!strcmp(walk->name, "Walk") && walk->joints == 24);
+ 
++   fw_ik_chain_t chain;
++   fw_vec3_t origin = {0}, pole = {0, 1, 0};
++   CHECK(fw_ik_two_bone(origin, fw_vec3(1, 0, 0), pole, 1, 1, &chain));
++   CHECK(fabsf(chain.joint.x - .5f) < .0001f && fabsf(chain.joint.y - sqrtf(.75f)) < .0001f);
++   CHECK(fw_ik_two_bone(origin, fw_vec3(4, 0, 0), origin, 1, 2, &chain) && chain.end.x == 3);
++   CHECK(fw_ik_two_bone(origin, origin, pole, 1, 1, &chain) && chain.joint.y == 1);
++   CHECK(!fw_ik_two_bone(origin, pole, pole, -1, 1, &chain));
+    fw_animation_player_t a, b;
+    fw_animation_play(&a, walk, 1, true);
+    fw_animation_play(&b, walk, -1, false);
+diff --git a/tests/reroute.c b/tests/reroute.c
+index 6adc8c8..2541681 100644
+--- a/tests/reroute.c
++++ b/tests/reroute.c
+@@ -308,6 +308,18 @@ static void bench(void)
+ 
+ int main(int argc, char **argv)
+ {
++   {
++      Fixture f;
++      open_fixture(&f);
++      fw_entity_id_t box = add_box(&f, start, crate_size, true);
++      fw_nav_mesh_t *second = fw_nav_mesh_build(f.level, layout, 4, (fw_nav_profile_t){1.8f, .35f, .3f, 40});
++      CHECK(second && fw_entity_attach_nav_obstacle(f.entities, box, second));
++      CHECK(!fw_entity_attach_nav_obstacle(f.entities, box, f.mesh));
++      fw_nav_mesh_destroy(second);
++      CHECK(!fw_entity_attach_nav_obstacle(f.entities, box, f.mesh));
++      remove_box(&f, box);
++      close_fixture(&f);
++   }
+    Walk a = walk(false), b = walk(true);
+    CHECK(a.closed == b.closed && a.arrived == b.arrived && a.crossing == b.crossing);
+    clearance_and_cleanup();

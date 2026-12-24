@@ -1,0 +1,328 @@
+#include "grenville.h"
+
+// Emit on simulation ticks only. Additional views and shadow passes sample the same burst history.
+static void emit_at(App *g, V at, fw_particle_burst_t b)
+{
+   b.seed ^= g->now * 1987u + (unsigned)(at.x * 131 + at.z * 139 + 50000);
+   fw_particles_emit(g->dust, g->now, at, b);
+}
+void burst_fx(App *g, Effect e)
+{
+   if (!g->dust || g->opts.headless)
+      return;
+   if (e.kind == 5)
+   {
+      emit_at(
+          g,
+          e.a,
+          (fw_particle_burst_t){
+              .count = 5, .lifetime_ms = 57, .radius = .047, .spread = 1.42, .color = {4, 1.65, .21}});
+      emit_at(
+          g,
+          e.a,
+          (fw_particle_burst_t){
+              .count = 4,
+              .sprite = 5,
+              .sprite_count = 2,
+              .spin_variation = 1,
+              .lifetime_ms = 431,
+              .radius = .03,
+              .end_radius = .19,
+              .spread = .38,
+              .velocity = {0, .28, 0},
+              .color = {.33, .35, .38},
+              .opacity = .25,
+              .flags = FW_PARTICLE_ALPHA});
+   }
+   else if (e.kind == 2 || e.kind == 4)
+   {
+      bool big = e.kind == 4;
+      emit_at(
+          g,
+          e.a,
+          (fw_particle_burst_t){
+              .count = big ? 58 : 11,
+              .lifetime_ms = big ? 820 : 320,
+              .radius = big ? .136 : .081,
+              .spread = big ? 8 : 3.4,
+              .spread_drag = 2,
+              .gravity = 8.5,
+              .velocity = {0, 1.3, 0},
+              .color = {4, 1.38, .24},
+              .lifetime_variation = .48,
+              .sprite = 7,
+              .flags = FW_PARTICLE_ALONG_VELOCITY});
+      if (big)
+      {
+         emit_at(
+             g,
+             e.a,
+             (fw_particle_burst_t){
+                 .count = 30,
+                 .lifetime_ms = 470,
+                 .radius = .56,
+                 .spread = 5,
+                 .spread_drag = 1,
+                 .velocity = {0, 1, 0},
+                 .color = {3, .54, .06},
+                 .stagger_ms = 120});
+         emit_at(
+             g,
+             e.a,
+             (fw_particle_burst_t){
+                 .count = 21,
+                 .sprite = 5,
+                 .sprite_count = 2,
+                 .spin_variation = 1,
+                 .lifetime_ms = 1770,
+                 .radius = .33,
+                 .end_radius = 1.13,
+                 .spread = 2.3,
+                 .spread_drag = 1,
+                 .velocity = {0, 1, 0},
+                 .color = {.11, .13, .14},
+                 .opacity = .61,
+                 .fade_in = .15,
+                 .flags = FW_PARTICLE_ALPHA});
+      }
+   }
+   else if (e.sound == 11)
+   {
+      emit_at(
+          g,
+          e.a,
+          (fw_particle_burst_t){
+              .count = 14,
+              .lifetime_ms = 440,
+              .velocity = {0, .7, 0},
+              .spread = 1,
+              .radius = .033,
+              .color = {.12, 2, 1.87}});
+   }
+}
+static void flame(App *g, V p, float width, int id)
+{
+   if ((g->now + id) % 3)
+      return;
+   float w = width * .5;
+   V base = add(p, v(w * (noise(g->now + id) - .5), 0, w * 1.8 * (noise(g->now + 31 * id + 9) - .5)));
+   emit_at(
+       g,
+       base,
+       (fw_particle_burst_t){
+           .count = 7,
+           .sprite = 1,
+           .sprite_count = 4,
+           .lifetime_ms = 770,
+           .radius = .312,
+           .end_radius = .094,
+           .velocity = {0, 1.47, 0},
+           .stagger_ms = 48,
+           .spread = .28,
+           .turbulence = .082,
+           .color = {1.74, .42, .023},
+           .opacity = .62,
+           .lifetime_variation = .39,
+           .fade_in = .11,
+           .fade_out = .54});
+   emit_at(
+       g,
+       base,
+       (fw_particle_burst_t){
+           .count = 5,
+           .sprite = 1,
+           .sprite_count = 4,
+           .lifetime_ms = 438,
+           .radius = .254,
+           .velocity = {0, .97, 0},
+           .spread = .28,
+           .turbulence = .057,
+           .color = {3.33, 1.21, .126},
+           .opacity = .62,
+           .fade_out = .65});
+   if ((g->now + id) % 12 == 0)
+      emit_at(
+          g,
+          base,
+          (fw_particle_burst_t){
+              .count = 4,
+              .lifetime_ms = 1553,
+              .radius = .022,
+              .velocity = {.24, 1.26, 0},
+              .spread = .57,
+              .turbulence = .22,
+              .color = {4, 1.44, .21},
+              .stagger_ms = 182,
+              .lifetime_variation = .34});
+}
+static void update_gait(Gait *g, V pos, bool active)
+{
+   float vertical = fabsf(pos.y - g->last.y);
+   V delta = flat(sub(pos, g->last));
+   float step = len(delta);
+   g->last = pos;
+   if (!active || step > .81 || vertical > .6)
+   {
+      g->weight = g->air = 0;
+      g->travel = ZERO;
+      return;
+   }
+   float tuck = clamp((vertical - .032f) * 24, 0, 1);
+   g->air += (tuck - g->air) * (tuck > g->air ? .31 : .082);
+   if (step > .001)
+   {
+      g->travel = unit(fw_lerp(g->travel, unit(delta), .37f));
+      g->stride = fmodf(g->stride + step * 3.89f, PI * 2);
+   }
+   g->weight += (clamp(step * 28, 0, 1) - g->weight) * .17;
+}
+void visuals_tick(App *g)
+{
+   for (int i = 0; i < MAXP; i++)
+   {
+      Player *p = &g->m.player[i];
+      update_gait(g->gait + i, p->pos, p->hp && p->in && !p->seat);
+   }
+   for (int i = 0; i < ENEMIES; i++)
+      update_gait(g->gait + MAXP + i, g->m.enemy[i].pos, g->m.enemy[i].hp);
+   Player *p = self(g);
+   float dyaw = remainderf(g->yaw - g->lastYaw, 2 * PI);
+   g->swayX = clamp(g->swayX * .81f - dyaw * .07, -.018, .018);
+   g->swayY = clamp(g->swayY * .81f - (g->pitch - g->lastPitch) * .056, -.013, .013);
+   g->lastYaw = g->yaw;
+   g->lastPitch = g->pitch;
+   if (g->shown != held(p)->type)
+   {
+      g->shown = held(p)->type;
+      g->drawTime = .26;
+   }
+   g->drawTime = fmaxf(0, g->drawTime - DT);
+   if (g->opts.headless)
+      return;
+   flame(g, v(-5.94, .62, -.35), .94, 0);
+   flame(g, v(-6.06, .62, .34), .95, 1);
+   flame(g, v(13, .2, 25), 1.04, 1);
+   if (g->now % 6 == 0)
+   {
+      emit_at(
+          g,
+          v(-6.98, 9.47, 0),
+          (fw_particle_burst_t){
+              .count = 3,
+              .sprite = 5,
+              .sprite_count = 2,
+              .spin_variation = .3,
+              .lifetime_ms = 5760,
+              .velocity = {.94, 1.15, .05},
+              .turbulence = .48,
+              .spread = .35,
+              .radius = .47,
+              .end_radius = 2.39,
+              .fade_in = .09,
+              .opacity = .19,
+              .color = {.21, .265, .36},
+              .flags = FW_PARTICLE_ALPHA});
+   }
+   // Wind-blown snow outside the roof perimeter. Thin rolling mist sits close to the treeline.
+   for (unsigned i = 0; i < 4; i++)
+   {
+      float a = (noise(g->now * 4 + i) - .5) * 76;
+      V spot = i < 2 ? v(a, 10 + (i + 1) * .72, i ? 24 : -26) : v(i == 2 ? 26 : -28, 12, a);
+      if (i < 2 || fabsf(a) < 24)
+      {
+         // Start with some flakes below the eaves during the initial seconds.
+         if (g->now < 300 && i % 2 == g->now % 2)
+            spot.y = 1.8f + noise(g->now * 17 + i) * 8.2f;
+         emit_at(
+             g,
+             spot,
+             (fw_particle_burst_t){
+                 .count = 3,
+                 .sprite = 8,
+                 .spin_variation = 2,
+                 .lifetime_ms = 6830,
+                 .velocity = {.4, -1.93, .06},
+                 .lifetime_variation = .16,
+                 .spread = .68,
+                 .turbulence = .64,
+                 .radius = .048,
+                 .end_radius = .034,
+                 .color = {.62, .72, .91},
+                 .opacity = .61,
+                 .fade_in = .13,
+                 .fade_out = .2,
+                 .flags = FW_PARTICLE_ALPHA});
+      }
+   }
+   if (g->now % 4 == 0)
+   {
+      V p0 = mul(forward(noise(g->now) * PI * 2), 29 + noise(g->now + 51) * 8);
+      emit_at(
+          g,
+          add(p0, up(.57)),
+          (fw_particle_burst_t){
+              .count = 3,
+              .sprite = 5,
+              .sprite_count = 2,
+              .spin_variation = .11,
+              .lifetime_ms = 8100,
+              .velocity = {.61, .051, .14},
+              .radius = 2.1,
+              .end_radius = 5.6,
+              .turbulence = .37,
+              .spread = .29,
+              .opacity = .118,
+              .fade_in = .38,
+              .fade_out = .55,
+              .color = {.125, .192, .28},
+              .flags = FW_PARTICLE_ALPHA});
+   }
+   if (g->now % 12 == 0)
+      for (int j = -1; j <= 1; j++)
+      {
+         if (g->m.power == 1 || g->m.power == 2)
+            continue;
+         emit_at(
+             g,
+             v(0, 2.88, j * 8.8),
+             (fw_particle_burst_t){
+                 .count = 5,
+                 .lifetime_ms = 3700,
+                 .radius = .013,
+                 .end_radius = .009,
+                 .velocity = {.07, -.17, .1},
+                 .spread = .51,
+                 .turbulence = .15,
+                 .fade_in = .35,
+                 .fade_out = .5,
+                 .color = {1, .63, .34},
+                 .opacity = .61});
+      }
+   for (int i = 0; i < FIELDS; i++)
+   {
+      Field *f = g->m.area + i;
+      if (f->type == FIRE)
+         flame(g, f->pos, 3, i + 2);
+      if (f->type == SMOKE && g->now % 8 == 0)
+         emit_at(
+             g,
+             add(f->pos, up(.64)),
+             (fw_particle_burst_t){
+                 .count = 14,
+                 .sprite = 5,
+                 .sprite_count = 2,
+                 .spin_variation = .43,
+                 .lifetime_ms = 2600,
+                 .radius = .41,
+                 .end_radius = 2.57,
+                 .velocity = {0, .53, 0},
+                 .spread = 2.25,
+                 .spread_drag = .61,
+                 .turbulence = .43,
+                 .color = {.16, .21, .25},
+                 .opacity = .77,
+                 .fade_in = .15,
+                 .fade_out = .31,
+                 .flags = FW_PARTICLE_ALPHA});
+   }
+}

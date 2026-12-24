@@ -1,0 +1,869 @@
+#include "grenville.h"
+#include <stdarg.h>
+typedef uint32_t Color;
+#define INK 0x09151aff
+#define CARD 0x0e1b21f7
+#define TILE 0x25353bf2
+#define PAPER 0xfff7e6ff
+#define MUTE 0xafc3c6ff
+#define SEA 0x99dfcaff
+#define WARN 0xff7862ff
+static const Color colors[] = {0xffb254ff, 0x8adea3ff, 0x67d9f7ff, 0xb5abffff, 0xff93a7ff};
+static const char *schemes[] = {"Orange", "Forest", "Ocean", "Midnight", "Rose"};
+static Color accent(App *g)
+{
+   return colors[g->palette];
+}
+static void rect(App *g, float x, float y, float w, float h, float r, Color c)
+{
+   if (w <= 0 || h <= 0)
+      return;
+   fw_ui_rounded_rect(&g->ui, (fw_ui_rect_t){x, y, w, h}, r, c);
+}
+static void line(App *g, float x, float y, float a, float b, float t, Color c)
+{
+   fw_ui_line(&g->ui, x, y, a, b, t, c);
+}
+static void type(App *g, float x, float y, float size, Color c, int font, float gap, float align, const char *fmt, ...)
+{
+   char text[220];
+   va_list args;
+   va_start(args, fmt);
+   vsnprintf(text, sizeof text, fmt, args);
+   va_end(args);
+   fw_ui_text(&g->ui, x - fw_ui_text_width(font, size, gap, text) * align, y, font, size, gap, c, text);
+}
+#define label(g, x, y, c, ...) type(g, x, y, 12, c, FW_UI_MONO, 1.45f, 0, __VA_ARGS__)
+#define title(g, x, y, s, c, ...) type(g, x, y, s, c, FW_UI_HEADING, 0, 0, __VA_ARGS__)
+#define bodytext(g, x, y, s, c, ...) type(g, x, y, s, c, FW_UI_BODY, 0, 0, __VA_ARGS__)
+#define center(g, x, y, s, c, ...) type(g, x, y, s, c, FW_UI_HEADING, 0, .5, __VA_ARGS__)
+#define endtext(g, x, y, s, c, ...) type(g, x, y, s, c, FW_UI_HEADING, 0, 1, __VA_ARGS__)
+static bool over(App *g, float x, float y, float w, float h)
+{
+   float px = g->x / g->ui.scale, py = g->y / g->ui.scale;
+   return px >= x && px < x + w && py >= y && py < y + h;
+}
+static bool button(App *g, float x, float y, float w, float h, const char *msg, bool primary)
+{
+   bool hover = over(g, x, y, w, h);
+   Color bg = primary ? (hover ? PAPER : accent(g)) : (hover ? 0x36505aff : TILE);
+   rect(g, x, y, w, h, 3, bg);
+   if (!primary)
+      rect(g, x + 1, y, w - 2, 1, 0, 0xffffff1e);
+   center(g, x + w * .5, y + h * .5 - 12, 18, primary ? INK : PAPER, "%s", msg);
+   return hover && g->click;
+}
+static void pine(App *g, float x, float y, float s, Color c)
+{
+   line(g, x, y, x, y - s, 1.7, c);
+   for (int j = 0; j < 3; j++)
+   {
+      float t = y - s + j * s * .2f;
+      for (int a = -1; a <= 1; a += 2)
+         line(g, x, t, x + a * (s * .17 + j * s * .058), t + s * .32, 1.9, c);
+   }
+}
+static void mark(App *g, int id, float x, float y, float size, Color c)
+{
+   float s = size / 24.f;
+#define L(a, b, d, e) line(g, x + (a) * s, y + (b) * s, x + (d) * s, y + (e) * s, 1.85 * s, c)
+#define O(a, b, r) rect(g, x + ((a) - (r)) * s, y + ((b) - (r)) * s, (r) * 2 * s, (r) * 2 * s, (r) * s, c)
+   switch (id)
+   {
+      case 0:
+         pine(g, x + 12 * s, y + 22 * s, 20 * s, c);
+         break;
+      case 1:
+         L(2, 12, 12, 3);
+         L(12, 3, 22, 12);
+         L(5, 10, 5, 21);
+         L(19, 10, 19, 21);
+         L(5, 21, 19, 21);
+         L(9, 21, 9, 14);
+         L(9, 14, 14, 14);
+         L(14, 14, 14, 21);
+         break;
+      case 2:
+         L(12, 3, 21, 3);
+         L(21, 3, 21, 21);
+         L(21, 21, 12, 21);
+         L(2, 12, 15, 12);
+         L(10, 7, 15, 12);
+         L(10, 17, 15, 12);
+         break;
+      case 3:
+         for (int j = 0; j < 3; j++)
+         {
+            L(2, 5 + 7 * j, 22, 5 + 7 * j);
+            O(j == 1 ? 16 : 7, 5 + 7 * j, 2.6);
+         }
+         break;
+      case 4:
+         L(4, 3, 4, 21);
+         L(4, 3, 12, 3);
+         L(4, 21, 12, 21);
+         L(10, 12, 22, 12);
+         L(17, 7, 22, 12);
+         L(17, 17, 22, 12);
+         break;
+      case 5:
+         L(9, 2, 5, 13);
+         L(5, 13, 13, 13);
+         L(13, 13, 10, 22);
+         L(10, 22, 20, 10);
+         L(20, 10, 12, 10);
+         L(12, 10, 16, 2);
+         L(16, 2, 9, 2);
+         break;
+      case 6:
+         L(3, 8, 12, 3);
+         L(12, 3, 21, 8);
+         L(21, 8, 21, 17);
+         L(21, 17, 12, 22);
+         L(12, 22, 3, 17);
+         L(3, 17, 3, 8);
+         L(3, 8, 12, 13);
+         L(12, 13, 21, 8);
+         L(12, 13, 12, 22);
+         break;
+      case 7:
+         rect(g, x + 2 * s, y + 9 * s, 20 * s, 6 * s, 1, c);
+         rect(g, x + 9 * s, y + 2 * s, 6 * s, 20 * s, 1, c);
+         break;
+      case 8:
+         for (int j = 0; j < 3; j++)
+         {
+            float dx = x + s * (3 + j * 7);
+            rect(g, dx, y + 8 * s, 4 * s, 11 * s, 1, c);
+            L(5 + j * 7, 4, 5 + j * 7, 8);
+         }
+         break;
+      case 9:
+         for (int j = 0; j < 3; j++)
+         {
+            L(4 + 6 * j, 18, 9 + 6 * j, 6);
+         }
+         break;
+   }
+#undef O
+#undef L
+}
+static void glyph(App *g, int id, float x, float y, float w, float h, Color c)
+{
+   if (id > 0 && id <= APPLE)
+   {
+      fw_ui_stamp(&g->ui, (fw_ui_rect_t){x, y, w, h}, (fw_ui_rect_t){192 * (id % 5), 454 + 96 * (id / 5), 192, 96}, c);
+   }
+   else if (id)
+      mark(g, id == CORE ? 6 : 8, x + w * .5 - 10, y + h * .5 - 10, 20, c);
+   else
+      line(g, x + w * .5 - 5, y + h * .5, x + w * .5 + 5, y + h * .5, 1.4, c);
+}
+static void menu_button(App *g, int i, const char *msg, int target)
+{
+   float y = 320 + i * 54;
+   bool h = g->hover >= 0 ? g->hover == i : over(g, 77, y, 313, 49);
+   bool selected = h || (i == g->focus && g->hover < 0 && !over(g, 77, 320, 313, 265));
+   Color c = selected ? INK : PAPER;
+   if (selected)
+   {
+      rect(g, 76, y, 312, 48, 2, accent(g));
+      for (int z = 0; z < 3; z++)
+         line(g, 367 + 5 * z, y + 18, 362 + 5 * z, y + 30, 1.7, 0x21342dff);
+   }
+   else
+      rect(g, 77, y + 49, 311, 1, 0, 0xefdfbf27);
+   mark(g, i, 94, y + 13, 22, selected ? INK : accent(g));
+   title(g, 134, y + 10, 20, c, "%s", msg);
+   if ((h && g->click) || (i == g->focus && g->enter))
+   {
+      if (target == ROOM)
+      {
+         close_net(g);
+         g->opts.code = g->opts.connect = g->opts.cert = g->opts.key = NULL;
+         if (i == 1 && !network(g))
+            return;
+         lobby(g);
+      }
+      if (target == OPTIONS)
+         g->back = HOME;
+      if (target < 0)
+         fw_game_exit(g->game, 0);
+      else
+         go(g, target);
+   }
+}
+static void home(App *g)
+{
+   float w = g->ui.width, h = g->ui.height;
+   for (int j = 0; j < 145; j++)
+   {
+      float u = j / 144.f;
+      rect(g, j * 5, 0, 5, h, 0, 0x06131b00 | (int)(248 * (1 - u * u * (3 - 2 * u))));
+   }
+   for (int j = 0; j < 56; j++)
+      rect(g, 0, h - 3 * (j + 1), w, 3, 0, 0x06131b00 | (int)(214 * powf(1 - j / 56.f, 1.4)));
+   float y = 66;
+   fw_ui_stamp(&g->ui, (fw_ui_rect_t){75, y, 316, 128}, (fw_ui_rect_t){9, 8, 716, 290}, PAPER);
+   fw_ui_stamp(&g->ui, (fw_ui_rect_t){75, y + 134, 316, 51}, (fw_ui_rect_t){9, 315, 716, 117}, accent(g));
+   type(g, 76, 266, 13, MUTE, FW_UI_MONO, 2.5, 0, "COOPERATIVE SURVIVAL");
+   menu_button(g, 0, "Play solo", ROOM);
+   menu_button(g, 1, "Host a room", ROOM);
+   menu_button(g, 2, "Join with code", JOIN);
+   menu_button(g, 3, "Settings", OPTIONS);
+   menu_button(g, 4, "Quit", -1);
+   label(g, 77, h - 56, MUTE, "UP / DOWN   Navigate     ENTER   Select");
+   if (w > 810)
+   {
+      pine(g, w - 259, h - 42, 26, accent(g));
+      pine(g, w - 270, h - 42, 17, accent(g));
+      label(g, w - 231, h - 68, accent(g), "GRENVILLE");
+      bodytext(g, w - 231, h - 48, 16, PAPER, "Hold out until dawn");
+   }
+}
+static void backdrop(App *g, float w, float h, const char *name)
+{
+   float x = (g->ui.width - w) * .5, y = (g->ui.height - h) * .5;
+   rect(g, 0, 0, g->ui.width, g->ui.height, 0, 0x031016b9);
+   rect(g, x, y, w, h, 5, CARD);
+   rect(g, x + 30, y + 73, w - 60, 1, 0, 0xe7ebde32);
+   rect(g, x + 30, y + 30, 4, 31, 2, accent(g));
+   title(g, x + 50, y + 23, 30, PAPER, "%s", name);
+}
+static void join(App *g)
+{
+   float x = g->ui.width / 2 - 215, y = g->ui.height / 2 - 140;
+   backdrop(g, 490, 280, "Join a room");
+   label(g, x, y + 83, MUTE, "ROOM CODE");
+   rect(g, x, y + 114, 430, 56, 7, TILE);
+   type(g, x + 18, y + 122, 27, PAPER, FW_UI_MONO, 2, 0, "%s%s", g->code, (int)(2 * g->time) % 2 ? "_" : "");
+   if (button(g, x, y + 202, 135, 48, "Back", false))
+      go(g, HOME);
+   if (button(g, x + 145, y + 202, 285, 48, "Connect", true) || g->enter)
+   {
+      if (strlen(g->code) < 3)
+      {
+         message(g, "Enter the code from your host");
+         return;
+      }
+      g->opts.connect = g->opts.cert = g->opts.key = NULL;
+      g->opts.code = g->code;
+      if (network(g))
+      {
+         lobby(g);
+         go(g, ROOM);
+      }
+   }
+}
+static void room(App *g)
+{
+   Match *m = &g->m;
+   float w = g->ui.width, h = g->ui.height;
+   float x = w > 965 ? w - 445 : w - 409;
+   rect(g, x - 23, 23, 412, 658, 6, CARD);
+   rect(g, x - 23, 23, 412, 3, 0, accent(g));
+   label(g, x + 3, 46, accent(g), "GRENVILLE");
+   title(g, x, 69, 33, PAPER, "Ready room");
+   int n = 0;
+   bool ready = true;
+   for (int i = 0; i < MAXP; i++)
+      if (m->player[i].in)
+      {
+         n++;
+         if (i && !m->player[i].ready)
+            ready = false;
+      }
+   const char *code = g->net ? fw_net_room_name(g->net) : NULL;
+   const char *mode = !g->net         ? "Solo session"
+                      : g->guest      ? (g->connected ? "Connected" : "Connecting...")
+                      : g->opts.cert  ? "Direct host"
+                      : code && *code ? code
+                                      : "Requesting code...";
+   bodytext(g, x, 127, 17, SEA, "%s", mode);
+   endtext(g, x + 363, 127, 17, PAPER, "%d / 10", n);
+   for (int j = 0; j < MAXP; j++)
+   {
+      Player *p = m->player + j;
+      float px = x + (j % 5) * 73, py = 166 + j / 5 * 37;
+      rect(g, px, py, 67, 31, 5, p->in ? TILE : 0x1c343d80);
+      center(
+          g,
+          px + 33,
+          py + 6,
+          14,
+          p->in ? (j && !p->ready ? MUTE : SEA) : 0x53717aff,
+          "%s",
+          p->in ? (j == g->me ? "YOU"
+                   : !j       ? "HOST"
+                   : p->ready ? "RDY"
+                              : "...")
+                : "-");
+   }
+   label(g, x, 257, MUTE, "YOUR SURVIVOR");
+   label(g, x + 186, 257, MUTE, "CLASS");
+   if (button(g, x, 282, 175, 45, faces[g->local.avatar], false))
+      go(g, WARDROBE);
+   if (button(g, x + 185, 282, 175, 45, classes[g->local.role], false))
+      go(g, ROLES);
+   bodytext(
+       g,
+       x,
+       338,
+       15,
+       MUTE,
+       "%s",
+       ((const char *[]){
+           "Axe, frag and double grab strength",
+           "M1911, Molotov, 6 HP and an extra slot",
+           "Shotgun, two grenades and a headlamp"})[g->local.role]);
+   label(g, x, 389, MUTE, "WAVES");
+   title(g, x + 5, 417, 27, PAPER, "%02d", m->waves);
+   if (!g->guest)
+   {
+      if (button(g, x + 70, 416, 48, 42, "-", false) && g->local.waves > 1)
+         g->local.waves--;
+      if (button(g, x + 125, 416, 48, 42, "+", false) && g->local.waves < 20)
+         g->local.waves++;
+   }
+   label(g, x + 190, 389, MUTE, "DEBUG GEAR");
+   if (button(g, x + 190, 416, 170, 42, m->debug ? "Enabled" : "Off", false) && !g->guest)
+      g->local.actions |= FREE;
+   n += m->bots;
+   bodytext(g, x, 488, 16, MUTE, "%d doors   /   %d windows", n > 6 ? 4 : n > 3 ? 3 : 2, n > 6 ? 6 : n > 3 ? 4 : 2);
+   if (m->debug)
+   {
+      char bots[32];
+      snprintf(bots, sizeof bots, "AI crew   %d", m->bots);
+      if (button(g, x + 190, 478, 170, 41, bots, false) && !g->guest)
+         g->local.actions |= TOOL;
+   }
+   if (button(
+           g,
+           x,
+           536,
+           360,
+           57,
+           g->guest ? (self(g)->ready ? "Cancel ready" : "Ready")
+           : ready  ? "Start run"
+                    : "Waiting for crew",
+           true) ||
+       g->enter)
+   {
+      if (g->guest)
+      {
+         if (g->connected)
+            g->local.actions |= READY;
+      }
+      else if (ready && (!g->net || fw_net_stats(g->net, 0).state == FW_NET_ONLINE))
+         g->local.actions |= GO;
+   }
+   if (button(g, x, 603, 360, 49, "Leave", false))
+   {
+      g->leave = true;
+   }
+   if (w > 965)
+   {
+      rect(g, 37, h - 119, 268, 78, 8, CARD);
+      label(g, 58, h - 104, accent(g), "SURVIVOR   /   %02d", g->local.avatar + 1);
+      title(g, 57, h - 83, 25, PAPER, "%s", faces[g->local.avatar]);
+   }
+}
+static void wardrobe(App *g)
+{
+   float w = g->ui.width, h = g->ui.height, dy = h / fmaxf(5.4, 8.85 * h / w), dx = dy * 1.76;
+   rect(g, 0, 0, w, 59, 0, 0x051218dd);
+   rect(g, 0, 58, w, 1, 0, 0xccf9ff38);
+   center(g, w / 2, 12, 23, PAPER, "Choose your survivor");
+   if (w > 866)
+   {
+      mark(g, 0, 38, 16, 24, accent(g));
+      label(g, 73, 20, accent(g), "GRENVILLE");
+      type(g, w - 39, 20, 12, MUTE, FW_UI_MONO, 1.3, 1, "SURVIVOR   /   %02d", g->local.avatar + 1);
+   }
+   for (int i = 0; i < 10; i++)
+   {
+      float x = w * .5 + (i % 5 - 2) * dx, y = h * .5 + (i < 5 ? -.23 : 2.07) * dy;
+      bool selected = i == g->local.avatar, hover = over(g, x - dx * .45, y - 1.69 * dy, dx * .9, 1.98 * dy);
+      if (i % 5 != 4)
+         rect(g, x + dx * .5, y - 1.58 * dy, 1, 1.56 * dy, 0, 0xd3e5f31a);
+      if (selected || hover)
+      {
+         Color c = selected ? accent(g) : SEA;
+         float l = x - dx * .39, r = x + dx * .39, top = y - 1.8 * dy;
+         for (int side = 0; side < 2; side++)
+         {
+            float a = side ? r : l;
+            line(g, a, top, a, top + 14, 2, c);
+            line(g, a, top, a + (side ? -14 : 14), top, 2, c);
+         }
+      }
+      rect(g, x - dx * .39, y, dx * .78, 39, 3, selected ? accent(g) : hover ? TILE : CARD);
+      center(g, x, y + 8, 17, selected ? INK : PAPER, "%s", faces[i]);
+      if (hover && g->click)
+      {
+         g->local.avatar = i;
+         go(g, ROOM);
+      }
+   }
+   if (button(g, w * .5 - 88, h - 40, 176, 35, "Back", false))
+      go(g, ROOM);
+}
+static void roles(App *g)
+{
+   float x = g->ui.width * .5 - 282, y = g->ui.height * .5 - 246;
+   backdrop(g, 626, 492, "Choose your class");
+   for (int i = 0; i < 3; i++)
+   {
+      float top = y + 89 + 106 * i;
+      bool selected = i == g->local.role;
+      bool hover = over(g, x, top, 566, 96);
+      rect(g, x, top, 566, 96, 4, hover ? 0x304955ff : TILE);
+      if (selected)
+         rect(g, x, top + 1, 3, 94, 1, accent(g));
+      glyph(g, ((int[]){AXE, PISTOL, FIELD})[i], x + 460, top + 45, 83, 41, selected ? accent(g) : MUTE);
+      title(g, x + 20, top + 12, 22, selected ? accent(g) : PAPER, "%s", classes[i]);
+      endtext(g, x + 545, top + 17, 16, SEA, "%s", i == SUPPORT ? "6 HP   /   5 slots" : "5 HP   /   4 slots");
+      bodytext(
+          g,
+          x + 20,
+          top + 48,
+          15,
+          PAPER,
+          "%s",
+          ((const char *[]){
+              "Wood axe and frag grenade", "M1911 and Molotov", "Field shotgun, frag grenade and Molotov"})[i]);
+      bodytext(
+          g,
+          x + 20,
+          top + 69,
+          15,
+          MUTE,
+          "%s",
+          ((const char *[]){
+              "Twice the force when moving furniture.",
+              "An extra magazine pocket for each firearm.",
+              "Carry a flashlight and light up nearby teammates."})[i]);
+      if (hover && g->click)
+      {
+         g->local.role = i;
+         go(g, ROOM);
+      }
+   }
+   if (button(g, x, y + 420, 566, 44, "Back", false))
+      go(g, ROOM);
+}
+static void settings(App *g)
+{
+   float x = g->ui.width * .5 - 262, y = g->ui.height * .5 - 335;
+   backdrop(g, 588, 670, "Settings");
+   label(g, x, y + 92, MUTE, "INTERFACE   /   %s", schemes[g->palette]);
+   for (int i = 0; i < 5; i++)
+   {
+      float px = x + 106 * i;
+      rect(g, px, y + 122, 98, 35, 6, colors[i]);
+      if (g->palette == i)
+         center(g, px + 49, y + 126, 17, INK, "ON");
+      if (g->click && over(g, px, y + 122, 98, 35))
+         g->palette = i;
+   }
+   for (int i = 0; i < 5; i++)
+   {
+      float py = y + 179 + i * 46;
+      float *val = ((float *[]){&g->sens, &g->vol, &g->sfx, &g->uiVol, &g->nameSize})[i];
+      float unit = i ? .1f : .0003f;
+      title(
+          g,
+          x,
+          py + 6,
+          18,
+          PAPER,
+          "%s",
+          ((const char *[]){"Look sensitivity", "Master volume", "Effects", "Interface", "Teammate labels"})[i]);
+      if (button(g, x + 260, py, 50, 42, "-", false))
+         *val = clamp(*val - unit, i == 4 ? .5 : i ? 0 : unit, unit * (i && i != 4 ? 10 : 20));
+      if (button(g, x + 470, py, 50, 42, "+", false))
+         *val = fminf(*val + unit, unit * (i && i != 4 ? 10 : 20));
+      center(g, x + 390, py + 6, 20, accent(g), "%d", (int)roundf(*val / unit) * (i ? 10 : 1));
+   }
+   title(g, x, y + 424, 18, PAPER, "Aim down sights");
+   if (button(g, x + 260, y + 415, 260, 42, g->toggle ? "Toggle" : "Hold", false))
+      g->toggle = !g->toggle;
+   bodytext(g, x, y + 485, 16, MUTE, "WASD   Move      Shift   Sprint      Space   Jump      R   Reload");
+   bodytext(g, x, y + 516, 16, MUTE, "E   Use / grab      Q   Hold to throw      1-5   Change slot");
+   bodytext(g, x, y + 547, 16, MUTE, "Left   Attack      Middle   Melee      Right   Aim");
+   if (button(g, x, y + 591, 520, 48, "Done", true))
+      go(g, g->back);
+}
+static void market(App *g)
+{
+   Match *m = &g->m;
+   float x = g->ui.width / 2 - 286, y = g->ui.height / 2 - 295;
+   backdrop(g, 632, 590, "Supply counter");
+   endtext(g, x + 565, y + 32, 19, SEA, "%d cores", m->balance);
+   const char *tabs[] = {"Weapons", "Gear", "Upgrades"};
+   for (int i = 0; i < 3; i++)
+      if (button(g, x + 193 * i, y + 85, 185, 43, tabs[i], g->tab == i))
+         g->tab = i;
+   const int list[][12] = {
+       {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, {AXE, FRAG, SMOKE, FIRE, APPLE, AMMO}, {GAS, REFILL, HEAL}};
+   for (int i = 0; i < 12; i++)
+   {
+      int t = list[g->tab][i];
+      if (!t)
+         break;
+      float px = x + 290 * (i % 2), py = y + 149 + 56 * (i / 2);
+      int cost = m->debug ? 0 : item[t].price;
+      bool owned = t >= GAS && (m->upgrades & (1 << (t - GAS))), can = !owned && m->balance >= cost;
+      bool hover = over(g, px, py, 279, 49);
+      rect(g, px, py, 279, 49, 5, hover ? 0x38545dff : TILE);
+      if (t <= AMMO)
+         glyph(g, t, px + 9, py + 11, 54, 27, can ? PAPER : MUTE);
+      else
+         mark(g, t == GAS ? 5 : t == HEAL ? 7 : 8, px + 20, py + 13, 22, accent(g));
+      title(g, px + 75, py + 13, 15, can ? PAPER : MUTE, "%s", item[t].name);
+      if (owned)
+         endtext(g, px + 264, py + 14, 14, SEA, "OWNED");
+      else
+         endtext(g, px + 264, py + 12, 18, can ? accent(g) : MUTE, "%d", cost);
+      if (hover && g->click && can)
+         g->local.buy = t;
+   }
+   if (g->tab == 2)
+   {
+      bodytext(g, x, y + 305, 17, MUTE, "Premium Gas raises the ATV's top speed.");
+      bodytext(g, x, y + 339, 17, MUTE, "Field Refill adds spare ammo after each wave.");
+      bodytext(g, x, y + 373, 17, MUTE, "Wave Healing restores 20% HP after each wave.");
+   }
+   bodytext(g, x, y + 515, 15, MUTE, "Shared balance   /   Throw cores into the intake");
+   if (button(g, x + 443, y + 504, 126, 47, "Close", true))
+      go(g, GAME);
+}
+static void hud(App *g, const fw_view_t *view)
+{
+   Match *m = &g->m;
+   Player *p = self(g);
+   Gear *a = held(p);
+   int gun = a->type;
+   float w = g->ui.width, h = g->ui.height, x = w * .5, y = h * .5;
+   float ratio = p->hp / maxhp(p);
+   Color c = accent(g);
+   for (int i = 0; i < MAXP; i++)
+   {
+      Player *mate = m->player + i;
+      if (!mate->in || i == g->me)
+         continue;
+      V screen;
+      if (fw_view_project(view, add(mate->pos, up(mate->hp ? 1.1 : .4)), &screen))
+         center(
+             g,
+             screen.x / g->ui.scale,
+             screen.y / g->ui.scale,
+             15 * g->nameSize,
+             mate->hp ? SEA : WARN,
+             "%02d   %s",
+             i + 1,
+             mate->hp ? faces[mate->avatar] : "REVIVE");
+   }
+   if (m->power == 1 && m->ticks < 420)
+   {
+      rect(g, x - 175, y - 135, 350, 74, 8, CARD);
+      center(g, x, y - 127, 21, c, "Restore power");
+      center(g, x, y - 96, 15, PAPER, "Reset the breaker at the north door");
+   }
+   if (ratio < .75)
+   {
+      for (int j = 0; j < 15; j++)
+      {
+         Color red = 0x8c101000 | (int)((.75 - ratio) * (15 - j) * 7);
+         rect(g, j * 6, 0, 6, h, 0, red);
+         rect(g, w - j * 6 - 6, 0, 6, h, 0, red);
+         rect(g, 0, j * 6, w, 6, 0, red);
+         rect(g, 0, h - j * 6 - 6, w, 6, 0, red);
+      }
+   }
+   if (p->flash > 0)
+   {
+      float angle = p->hitDir - g->yaw;
+      for (int j = -10; j <= 10; j++)
+      {
+         float t = angle + j * .041;
+         line(
+             g,
+             x + 109 * sinf(t),
+             y - 109 * cosf(t),
+             x + 109 * sinf(t + .041),
+             y - 109 * cosf(t + .041),
+             4,
+             0xff443300 | (int)(p->flash * 370));
+      }
+   }
+   // A light edge and a dim backing keep the HUD readable against snow.
+   rect(g, 24, 22, 242, 61, 3, 0x08151cd9);
+   rect(g, 24, 22, 3, 61, 1, c);
+   label(g, 42, 30, c, "%s", m->phase == WAVE ? "DEFEND" : m->phase == PREP ? "PREPARE" : "INTERMISSION");
+   title(g, 41, 48, 20, PAPER, "Wave %02d", m->wave + (m->phase != WAVE));
+   bodytext(g, 136, 52, 15, MUTE, "/ %02d", m->waves);
+   rect(g, 171, 36, 1, 32, 0, 0xffffff35);
+   if (m->phase == WAVE)
+      endtext(g, 249, 40, 17, SEA, "%d left", left(g));
+   else
+   {
+      int time = (m->clock + 59) / 60;
+      type(g, 250, 36, 23, time <= 10 ? WARN : PAPER, FW_UI_MONO, 0, 1, "%d:%02d", time / 60, time % 60);
+   }
+   bool trouble = m->power == 1 || m->power == 2;
+   rect(g, w - 272, 22, 248, 61, 3, 0x08151cd9);
+   mark(g, 6, w - 258, 32, 15, SEA);
+   label(g, w - 234, 31, SEA, "%d %s", m->balance, m->balance == 1 ? "CORE" : "CORES");
+   mark(g, 5, w - 258, 54, 15, trouble ? c : MUTE);
+   title(
+       g,
+       w - 234,
+       50,
+       16,
+       trouble ? c : PAPER,
+       "%s",
+       ((const char *[]){"Power online", "Reset north breaker", "Start generator", "Generator running"})[m->power]);
+   if (m->power == 1 || m->power == 2)
+   {
+      V delta = sub(m->power == 1 ? BREAKER : GENERATOR, p->pos);
+      float bearing = remainderf(atan2f(delta.x, -delta.z) - g->yaw, 2 * PI);
+      center(
+          g, x, 44, 16, PAPER, "%s   %dm   %s", bearing < -.16 ? "<" : "", (int)len(delta), bearing > .16 ? ">" : "");
+   }
+   if (!p->hp)
+   {
+      rect(g, x - 202, y - 54, 404, 108, 11, CARD);
+      center(g, x, y - 42, 28, WARN, "Downed");
+      center(g, x, y + 5, 16, PAPER, "A teammate can revive you with E");
+      return;
+   }
+   if (g->ads < .84)
+   {
+      for (int i = 0; i < 4; i++)
+      {
+         float u = cosf(i * PI / 2), b = sinf(i * PI / 2), dist = 4 + p->kick * 42;
+         line(g, x + u * dist, y + b * dist, x + u * (dist + 6), y + b * (dist + 6), 2, PAPER);
+      }
+   }
+   if (p->action || p->hold)
+   {
+      const char *action[] = {
+          "",
+          "E    Start wave",
+          "E    Reset breaker",
+          "E    Start generator",
+          "E    Open supplies",
+          "E    Pick up",
+          "Hold E    Grab",
+          "E    Revive",
+          "E    Ride ATV",
+          "E    Dismount",
+          ""};
+      rect(g, x - 129, y + 72, 258, 40, 6, CARD);
+      center(g, x, y + 80, 17, PAPER, "%s", p->hold ? "Release E to let go" : action[p->action]);
+   }
+   if (p->load > 0 || p->charge > 0 || p->throwTime > 0)
+   {
+      float f = p->load > 0     ? 1 - p->load / (gun == APPLE ? 2 : item[gun].reload)
+                : p->charge > 0 ? p->charge / .7
+                                : p->throwTime / .4;
+      center(
+          g,
+          x,
+          y + 130,
+          16,
+          PAPER,
+          "%s",
+          p->load > 0 ? (gun == APPLE ? "Eating" : "Reloading")
+          : f >= 1    ? "Release"
+                      : "Charging");
+      rect(g, x - 69, y + 161, 138, 4, 2, INK);
+      rect(g, x - 69, y + 161, 138 * clamp(f, 0, 1), 4, 2, c);
+   }
+   float by = h - 86;
+   rect(g, 24, by, 189, 63, 3, 0x08151cdb);
+   mark(g, 7, 37, by + 11, 14, ratio < .4 ? WARN : SEA);
+   title(g, 59, by + 5, 16, PAPER, "%s", classes[p->role]);
+   endtext(g, 199, by + 6, 14, MUTE, "%g / %d", roundf(p->hp * 10) / 10, maxhp(p));
+   for (int i = 0; i < maxhp(p); i++)
+   {
+      float step = 165.f / maxhp(p);
+      rect(g, 37 + step * i, by + 32, step - 3, 8, 1, TILE);
+      rect(g, 37 + step * i, by + 32, (step - 3) * clamp(p->hp - i, 0, 1), 8, 1, ratio < .4 ? WARN : SEA);
+   }
+   rect(g, 37, by + 48, 162, 3, 1, TILE);
+   rect(g, 37, by + 48, 162 * p->stamina, 3, 1, PAPER);
+   int n = slots(p);
+   float size = fminf(76, (w - 447) / n);
+   if (size < 55)
+   {
+      size = 69;
+      by -= 73;
+   }
+   for (int i = 0; i < n; i++)
+   {
+      float px = x + (i - n * .5f) * size;
+      bool sel = i == p->sel;
+      Gear b = p->gear[i];
+      float top = by + (sel ? 0 : 6);
+      rect(g, px, top, size - 4, by + 63 - top, 2, sel ? 0x15222dfa : b.type ? 0x08151cdd : 0x08151c91);
+      if (sel)
+         rect(g, px, top, size - 4, 3, 0, c);
+      rect(g, px + 5, top + 6, 14, 15, 2, sel ? c : 0x31434abb);
+      center(g, px + 12, top + 5, 12, sel ? INK : PAPER, "%d", i + 1);
+      if (b.n > 1)
+         endtext(g, px + size - 11, top + 4, 13, PAPER, "x%d", b.n);
+      glyph(g, b.type, px + 4, by + 26, size - 12, 32, sel ? c : b.type ? PAPER : 0xbac7c897);
+   }
+   rect(g, w - 207, h - 86, 183, 63, 3, 0x08151cdb);
+   if (gun && gun <= FIELD)
+   {
+      title(g, w - 194, h - 84, 30, a->ammo ? PAPER : WARN, "%02d", a->ammo);
+      title(g, w - 138, h - 72, 17, MUTE, "/ %d", reserve(p, a));
+      mark(g, 8, w - 61, h - 71, 19, c);
+      bodytext(g, w - 193, h - 48, 14, a->ammo ? PAPER : WARN, "%s", a->ammo ? item[gun].name : "R   Reload");
+   }
+   else
+   {
+      title(g, w - 193, h - 76, 17, PAPER, "%s", item[gun].name);
+      label(
+          g,
+          w - 193,
+          h - 49,
+          c,
+          "%s",
+          gun == AXE     ? "HOLD TO CHARGE"
+          : gun == CORE  ? "Q    THROW"
+          : gun == APPLE ? "EAT"
+          : gun          ? "THROW"
+                         : "MELEE");
+   }
+}
+static void escape_menu(App *g)
+{
+   bool tools = g->m.debug && !g->guest;
+   float x = g->ui.width * .5 - 175, y = g->ui.height * .5 - (tools ? 280 : 170);
+   backdrop(g, 410, tools ? 560 : 340, "Field menu");
+   bodytext(g, x, y + 82, 16, MUTE, "The match continues while this is open.");
+   if (button(g, x, y + 132, 350, 52, "Resume", true))
+      go(g, GAME);
+   if (button(g, x, y + 195, 350, 52, "Settings", false))
+   {
+      g->back = PAUSE;
+      go(g, OPTIONS);
+   }
+   if (button(g, x, y + 258, 350, 52, g->guest ? "Leave run" : "End run", false))
+   {
+      g->leave = true;
+   }
+   if (tools)
+   {
+      label(g, x, y + 337, accent(g), "DEBUG HOST   /   B   FREE GEAR");
+      if (button(g, x, y + 369, 169, 42, "Invincible", g->m.invulnerable))
+         g->debugCmd = 1;
+      if (button(g, x + 179, y + 369, 171, 42, "Hold timer", g->m.freeze))
+         g->debugCmd = 2;
+      if (button(g, x, y + 422, 169, 42, "+20 cores", false))
+         g->debugCmd = 4;
+      if (button(g, x + 179, y + 422, 171, 42, "Heal team", false))
+         g->debugCmd = 5;
+      if (button(g, x, y + 476, 350, 46, "Start next wave", true))
+      {
+         g->debugCmd = 3;
+         go(g, GAME);
+      }
+   }
+}
+static void results(App *g)
+{
+   Match *m = &g->m;
+   float x = g->ui.width * .5 - 286, y = g->ui.height * .5 - 285;
+   backdrop(g, 632, 570, m->phase == WIN ? "Victory" : "Defeat");
+   endtext(g, x + 568, y + 30, 20, accent(g), "Wave %d / %d", m->wave, m->waves);
+   label(g, x, y + 93, MUTE, "SURVIVOR");
+   label(g, x + 230, y + 93, MUTE, "SHOTS");
+   label(g, x + 322, y + 93, MUTE, "ACCURACY");
+   label(g, x + 490, y + 93, MUTE, "KILLS");
+   int row = 0;
+   for (int i = 0; i < MAXP; i++)
+   {
+      Player *p = m->player + i;
+      if (!p->joined)
+         continue;
+      float py = y + 125 + row++ * 34;
+      title(
+          g,
+          x,
+          py,
+          17,
+          i == g->me ? accent(g) : PAPER,
+          "%02d   %s%s",
+          i + 1,
+          faces[p->avatar],
+          p->bot  ? " (AI)"
+          : p->in ? ""
+                  : " (left)");
+      title(g, x + 230, py, 17, PAPER, "%d", p->shots);
+      title(g, x + 322, py, 17, PAPER, "%.1f%%", p->shots ? 100.f * p->hits / p->shots : 0);
+      title(g, x + 490, py, 17, SEA, "%d", p->kills);
+   }
+   if (!g->guest && button(g, x, y + 491, 351, 48, "Return to lobby", true))
+      g->local.actions |= STOP;
+   if (button(g, x + 365, y + 491, 202, 48, "Leave", false))
+   {
+      g->leave = true;
+   }
+}
+void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)
+{
+   (void)scene;
+   App *g = game->state;
+   fw_game_ui_begin(game, &g->ui);
+   fw_ui_begin_workspace(&g->ui, game->frame);
+   g->ui.artwork_width = 1024;
+   g->ui.artwork_height = 896;
+   out->ui = &g->ui;
+   if (playing(g))
+      viewmodel(g, view, out);
+   switch (g->menu)
+   {
+      case HOME:
+         home(g);
+         break;
+      case ROOM:
+         room(g);
+         break;
+      case JOIN:
+         join(g);
+         break;
+      case WARDROBE:
+         wardrobe(g);
+         break;
+      case OPTIONS:
+         settings(g);
+         break;
+      case ROLES:
+         roles(g);
+         break;
+      case GAME:
+         hud(g, view);
+         break;
+      case PAUSE:
+         escape_menu(g);
+         break;
+      case SHOP:
+         market(g);
+         break;
+      case RESULTS:
+         results(g);
+         break;
+   }
+   if (g->ttl > 0)
+   {
+      float x = g->ui.width / 2, y = g->ui.height - 63;
+      rect(g, x - 270, y, 540, 40, 5, INK);
+      center(g, x, y + 9, 16, WARN, "%s", g->notice);
+   }
+   g->click = g->enter = false;
+}
