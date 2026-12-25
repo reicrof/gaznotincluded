@@ -30,6 +30,45 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    REQUIRE(!SDL_GetKeyboardFocus() && !SDL_GetMouseFocus() && !SDL_GetGrabbedWindow());
    REQUIRE(!fw_window_captured(g->game->window));
    draw(ctx, scene);
+   if (!strcmp(mode, "layout") && g->sim->now >= 8 && g->sim->now <= 11)
+   {
+      const fw_environment_t *env = scene->environment;
+      printf(
+          "lodge %d %d time %a alpha %a eye %a %a %a sky %a %a %a %a %a %a %a %a %a %a %a\n",
+          g->sim->m.count,
+          g->sim->m.power,
+          g->sim->time,
+          ctx->alpha,
+          ctx->view->camera.eye.x,
+          ctx->view->camera.eye.y,
+          ctx->view->camera.eye.z,
+          env->ambient.x,
+          env->ambient.y,
+          env->ambient.z,
+          env->sun.intensity,
+          env->sun.direction.x,
+          env->sun.direction.y,
+          env->sun.direction.z,
+          env->fog_color.x,
+          env->fog_color.y,
+          env->fog_color.z,
+          env->fog_end);
+      for (unsigned i = 0; i < scene->light_count; i++)
+      {
+         const fw_light_t *p = &scene->lights[i];
+         printf(
+             "lamp %u %a %a %a %a %a %a %a %a\n",
+             p->shadow_key,
+             p->position.x,
+             p->position.y,
+             p->position.z,
+             p->color.x,
+             p->color.y,
+             p->color.z,
+             p->intensity,
+             p->radius);
+      }
+   }
    actors = 0;
    for (unsigned i = 0; i < scene->model_batch_count; i++)
    {

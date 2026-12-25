@@ -7,21 +7,20 @@ float gust(float t)
    float wave = .5f + .5f * sinf(.41f * t + .78f * sinf(.19f * t));
    return wave * wave * (.72f + .28f * cosf(1.37f * t));
 }
-static fw_volume_t bank(const App *g, V center, V size, float strength)
+static fw_volume_t bank(const App *g, V color, float density, V center, V size, float strength)
 {
    fw_volume_t fog = fw_volume_fog(center, size);
-   const LightSettings *settings = lighting_current(g);
    bool lit = lighting_powered(g);
    fog.shape = FW_VOLUME_BOX;
    fog.shader = g->mist;
-   fog.tint = mul(settings->fog[lit], lit ? 1.45f : .64f);
-   fog.extinction = strength * settings->density;
-   fog.sun_scattering = .011f * settings->density;
+   fog.tint = mul(color, lit ? 1.45f : .64f);
+   fog.extinction = strength * density;
+   fog.sun_scattering = .011f * density;
    fog.spot_scattering = .36f;
    return fog;
 }
 
-void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene, V fog, float density)
 {
    const App *g = ctx->state;
    const Match *m = &g->sim->m;
@@ -61,12 +60,12 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    {
       // A little suspended snow above the ground fog catches each moving
       // porch light. Its cone and shadows come from the actual lamp.
-      fw_volume_t porch = bank(g, v(0, 1.5f, 21.5f * side), v(19, 3.6f, 6.3f), .068f + .035f * wind);
+      fw_volume_t porch = bank(g, fog, density, v(0, 1.5f, 21.5f * side), v(19, 3.6f, 6.3f), .068f + .035f * wind);
       porch.params[0] = .10f;
       porch.spot_scattering = .65f;
       list[n++] = porch;
-      list[n++] = bank(g, v(33 * side, .72f, 0), v(14.9f, 2.45f, 42), .076f + .032f * wind);
-      list[n++] = bank(g, v(0, .72f, 35 * side), v(43, 2.45f, 13.5f), .072f + .032f * wind);
+      list[n++] = bank(g, fog, density, v(33 * side, .72f, 0), v(14.9f, 2.45f, 42), .076f + .032f * wind);
+      list[n++] = bank(g, fog, density, v(0, .72f, 35 * side), v(43, 2.45f, 13.5f), .072f + .032f * wind);
    }
    fw_volume_t hearth = fw_volume_smoke(v(-6.10, 1.47, 0), v(.66, 1.46, 1.31));
    hearth.extinction = .49;
@@ -200,7 +199,7 @@ void landscape_sound(App *g, V listener)
    // The front of the generator is a fixed collider. Emit just in front
    // of it so the casing doesn't occlude the motor from the entrance.
    bool powered = g->sim->m.power == 0 || g->sim->m.power == 3;
-   layer(g, &g->generator, 31, add(GENERATOR, v(0, .25f, .75f)), 4, playing(g),
+   layer(g, &g->generator, 31, add(control_position(g, GENERATOR_SWITCH), v(0, .25f, .75f)), 4, playing(g),
          powered ? (room ? .28f : .52f) : 0, powered ? 900 : 850, powered ? 1.f : .5f);
 
    for (int i = 0; i < FIELDS; i++)

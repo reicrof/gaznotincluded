@@ -22,6 +22,10 @@ def encode(doc, tail):
     return struct.pack("<4sIII4s", b"glTF", 2, len(raw) + len(tail) + 20, len(raw), b"JSON") + raw + tail
 
 
+def component(node, key):
+    return node["extras"]["fieldwork"]["components"][key]
+
+
 def modify(data, name, fn):
     doc, tail = decode(data)
     node, = [n for n in doc["nodes"] if n.get("name") == name]
@@ -73,16 +77,23 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
             shutil.copy2(image, output)
         assert len(list(root.glob("lodge-*.rgba"))) == 12
         print("Captured all four grid states for the three lodge layouts")
+    if os.environ.get("GREN_CAPTURE_ONLY"):
+        raise SystemExit(0)
     doc, tail = decode(authored.read_bytes())
     nodes = {n.get("name"): n for n in doc["nodes"]}
-    nodes["Moonlight"]["extras"]["intensity"] = "1"
-    nodes["Powered"]["extras"]["ambient"] = "1.000"
-    nodes["Hall_north"]["extras"].update(circuit="grid", shadows="0", flicker="1", intensity="0")
+    sky = nodes["Lodge_sky"]
+    component(sky, "fieldwork.light")["intensity"] = 1
+    component(sky, "grenville.weather")["brightness"] = 1
+    component(nodes["Hall_north"], "fieldwork.light").update(cast_shadows=False, intensity=0)
+    component(nodes["Hall_north"], "grenville.fixture")["flicker"] = True
     center = nodes["Hall_center"]
     for field in ("matrix", "rotation", "scale"):
         center.pop(field, None)
     center["translation"] = [0, 3, 0]
-    center["extras"].update(circuit="grid", shadows="1", pulse="0", phase="0")
+    component(center, "fieldwork.light")["cast_shadows"] = True
+    component(center, "grenville.fixture").update(pulse=0, phase=0)
+    for node in (nodes["Hall_north"], center):
+        node["extras"]["fieldwork"]["states"]["blackout"]["fieldwork.light"]["enabled"] = False
     # Unrelated metadata may push some lamp keys outside the inspector's 16 fields.
     nodes["Hall_south"]["extras"].update({f"custom_{i}": "keep" for i in range(6)})
     original = encode(doc, tail)
@@ -117,11 +128,11 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     index = {n["name"]: n for n in merged["nodes"]}
     assert index["Chair_1"]["translation"][0] == -1.37
     assert index["Hall_center"]["extras"]["note"] == "keep this"
-    assert index["Moonlight"]["extras"]["intensity"] == "3"
-    assert index["Powered"]["extras"]["ambient"] == "1.000"
+    assert component(index["Lodge_sky"], "fieldwork.light")["intensity"] == 3
+    assert component(index["Lodge_sky"], "grenville.weather")["brightness"] == 1
     assert index["Hall_south"] == nodes["Hall_south"]
 
-    changed = modify(original, "Hall_center", lambda n: n["extras"].update(shadows="0"))
+    changed = modify(original, "Hall_center", lambda n: component(n, "fieldwork.light").update(cast_shadows=False))
     source.write_bytes(original)
     other.write_bytes(changed)
     run("conflict")
@@ -144,14 +155,16 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     after, new_tail = decode(published)
     assert new_tail == tail
     for a, b in zip(before["nodes"], after["nodes"], strict=True):
-        if a["name"] not in {"Powered", "Blackout", "Moonlight", "Fog"} and "grenville_light" not in a.get("extras", {}):
+        if "fieldwork.light" not in a.get("extras", {}).get("fieldwork", {}).get("components", {}):
             assert a == b
     index = {n["name"]: n for n in after["nodes"]}
     assert index["Hall_center"]["matrix"][13] == 7.5
     assert index["Hall_center"]["extras"]["note"] == "keep this"
-    center = index["Hall_center"]["extras"]
-    assert center["circuit"] == "always" and center["shadows"] == "0" and float(center["pulse"]) == .5, center
-    assert index["Powered"]["extras"]["ambient"] == "3"
+    center = index["Hall_center"]
+    assert center["extras"]["fieldwork"]["states"]["blackout"]["fieldwork.light"]["enabled"]
+    assert not component(center, "fieldwork.light")["cast_shadows"]
+    assert component(center, "grenville.fixture")["pulse"] == .5
+    assert component(index["Lodge_sky"], "grenville.weather")["brightness"] == 3
     validate(source)
     validate(path, False)
     (package / "maps").mkdir()
@@ -161,11 +174,15 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     path.write_text(saved)
     run("upgrade", package)
     assert path.read_text() == saved and shipped.read_bytes() == published
-    for name, fields in [("Moonlight", {"intensity": "nan"}), ("Hall_center", {"circuit": "bad"}),
-                         ("Hall_center", {"shadows": "3"}), ("Hall_center", {"pulse": "-1"}),
-                         ("Chair_1", {"slot": "0"})]:
-        shipped.write_bytes(modify(published, name, lambda n: n["extras"].update(fields)))
+    for name, schema, fields in [("Lodge_sky", "fieldwork.light", {"intensity": "nan"}),
+                                 ("Hall_center", "grenville.fixture", {"slot": 0}),
+                                 ("Hall_center", "fieldwork.light", {"cast_shadows": 3}),
+                                 ("Hall_center", "grenville.fixture", {"pulse": -1}),
+                                 ("Chair_1", "grenville.furniture", {"slot": 0})]:
+        shipped.write_bytes(modify(published, name, lambda n: component(n, schema).update(fields)))
         validate(shipped, False)
+    shipped.write_bytes(modify(published, "Hall_center", lambda n: n["extras"]["fieldwork"]["states"].pop("blackout")))
+    validate(shipped, False)
     for name, fields in [("Log_40", {"scale": [.001] * 3}), ("Log_40", {"translation": [0, 1, 99]}),
                          ("Player_0", {"translation": [999, .93, 0]})]:
         shipped.write_bytes(modify(published, name, lambda n: n.update(fields)))

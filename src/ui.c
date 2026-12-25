@@ -699,7 +699,7 @@ static void hud(App *g, const fw_view_t *view)
        ((const char *[]){"Power online", "Reset north breaker", "Start generator", "Generator running"})[m->power]);
    if (m->power == 1 || m->power == 2)
    {
-      V delta = sub(m->power == 1 ? BREAKER : GENERATOR, p->pos);
+      V delta = sub(m->power == 1 ? control_position(g, CIRCUIT_BREAKER) : control_position(g, GENERATOR_SWITCH), p->pos);
       float bearing = remainderf(atan2f(delta.x, -delta.z) - g->sim->yaw, 2 * PI);
       center(
           g, x, 44, 16, PAPER, "%s   %dm   %s", bearing < -.16 ? "<" : "", (int)len(delta), bearing > .16 ? ">" : "");

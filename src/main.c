@@ -57,7 +57,7 @@ static bool init(fw_game_t *game)
    App *g = game->state;
    g->game = game;
    g->opts = *(const Launch *)game->launch;
-   if (!replay_init(g))
+   if (!replay_init(g) || !lodge_bind(g))
       return false;
    g->sim->local = (Cmd){.waves = 5, .role = SUPPORT};
    g->sim->sens = .0024;
@@ -223,7 +223,7 @@ static void update(fw_game_t *game, bool paused)
    if (g->opts.style == 5 && g->sim->now == 10)
    {
       begin_wave(g);
-      g->sim->m.power = 1;
+      set_power(&g->sim->m, 1);
       for (int j = 0; j < 2; j++)
          g->sim->m.enemy[j].pos = v(j ? -4 : 0, .9, -9);
    }
@@ -243,7 +243,7 @@ static void update(fw_game_t *game, bool paused)
       g->sim->yaw = outside ? -.29f : PI - .31f;
       g->sim->pitch = outside ? .16f : 0;
       if (!outside)
-         g->sim->m.power = 1;
+         set_power(&g->sim->m, 1);
    }
    if (g->opts.style == 6 && g->sim->now == 5)
       go(g, SHOP);
@@ -292,6 +292,8 @@ static void update(fw_game_t *game, bool paused)
    control(g);
    if (!g->guest)
       simulate(g);
+   if (!lighting_sync(g))
+      fw_game_exit(game, 1);
    int phase = g->sim->m.phase;
    if (g->sim->oldphase != phase)
    {
@@ -370,7 +372,7 @@ static int play(fw_game_display_t *display, void *context)
       bool online = o->host || o->connect || o->code || o->joinMenu;
       o->offline = !online && !o->characters && !o->style;
       config->live_session = online || o->style;
-      config->checkpoint = o->offline ? (fw_game_checkpoint_t){.tag = "grenville-solo-v1", .app = "GazNotIncluded"}
+      config->checkpoint = o->offline ? (fw_game_checkpoint_t){.tag = "grenville-solo-v2", .app = "GazNotIncluded"}
                                       : (fw_game_checkpoint_t){0};
       int result = fw_game_run_on_display(display, config, &session->module, o);
       if (result != OPEN_HOST && result != OPEN_JOIN && result != OPEN_HOME)
@@ -479,7 +481,7 @@ int main(int argc, char **argv)
        .frame_bytes = 64u << 20,
        .live_session = o.host || o.code || o.connect,
        .input.organization = "Grenville",
-       .entity_capacity = 160,
+       .entity_capacity = 768,
        .group_capacity = 1,
        .gameplay_file = lodge_file(),
        .threaded_physics = o.threaded,
@@ -487,6 +489,7 @@ int main(int argc, char **argv)
        .hdr = &hdr};
    fw_game_module_t module = {
        .state_size = sizeof(App),
+       .components = lodge_components(),
        .init = init,
        .load_data = load_lodge,
        .checkpoint_restored = replay_restored,

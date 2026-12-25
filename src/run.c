@@ -37,13 +37,14 @@ V arrival_point(App *g, int i)
 {
    for (int j = 0; j < 100; j++)
    {
-      V candidate = j < MAXP ? g->map->spawn[(i + j) % MAXP] : v((j % 9 - 4) * 1.2f, .93f, 1.2f * (j / 9 - 5));
+      V candidate = j < MAXP ? lodge_point(g, g->sim->starts[(i + j) % MAXP])->position
+                             : v((j % 9 - 4) * 1.2f, .93f, 1.2f * (j / 9 - 5));
       if (len(flat(sub(candidate, g->sim->m.bike.pos))) > 1.8f && standing_space(g, &candidate, i))
       {
          return candidate;
       }
    }
-   return g->map->spawn[i];
+   return lodge_point(g, g->sim->starts[i])->position;
 }
 // The original roster fixes the lodge and wave sizes for this run.
 // Only an authenticated resume of this seat can reuse its inventory.
@@ -88,7 +89,7 @@ void start(App *g)
          int j = m->count++;
          m->bots += roster[i].bot;
          *p = starter(roster[i].role, roster[i].avatar, roster[i].bot);
-         p->pos = g->map->spawn[j];
+         p->pos = lodge_point(g, g->sim->starts[j])->position;
       }
    update_lock(g);
    build_lodge(g, m->count);
@@ -123,7 +124,8 @@ void begin_wave(App *g)
           .pos = {36 * sinf(a), k == DRONE ? 1.65f : botHeight(k) * .5f, 36 * cosf(a)},
           .yaw = -a};
    }
-   cue(g, BUTTON, BUTTON, 0, 7);
+   V button = control_position(g, WAVE_BUTTON);
+   cue(g, button, button, 0, 7);
 }
 
 static void offer(App *g, Player *p, V pt, float radius, int action, int target, float *best)
@@ -139,6 +141,11 @@ static void offer(App *g, Player *p, V pt, float radius, int action, int target,
    *best = err / radius;
    p->action = action;
    p->target = target;
+}
+static void offer_control(App *g, Player *p, int which, int action, float *best)
+{
+   const LodgePoint *point = lodge_point(g, g->sim->controls[which]);
+   offer(g, p, point->position, point->radius, action, 0, best);
 }
 static V twist(V a, float *q)
 {
@@ -280,12 +287,12 @@ void interact(App *g, int i)
       best = 1;
    }
    if (m->phase != WAVE)
-      offer(g, p, BUTTON, .37, ACT_START, 0, &best);
+      offer_control(g, p, WAVE_BUTTON, ACT_START, &best);
    if (m->power == 1)
-      offer(g, p, BREAKER, .55, ACT_POWER, 0, &best);
+      offer_control(g, p, CIRCUIT_BREAKER, ACT_POWER, &best);
    if (m->power == 2)
-      offer(g, p, GENERATOR, .94, ACT_GEN, 0, &best);
-   offer(g, p, STORE, .72, ACT_SHOP, 0, &best);
+      offer_control(g, p, GENERATOR_SWITCH, ACT_GEN, &best);
+   offer_control(g, p, DISPENSER, ACT_SHOP, &best);
    for (int k = 0; k < 2; k++)
       offer(g, p, add(seat_pos(q, k), up(-.66f)), .64f, ACT_RIDE, k, &best);
    for (int j = 0; j < MAXP; j++)
@@ -339,10 +346,10 @@ void interact(App *g, int i)
          begin_wave(g);
          break;
       case ACT_POWER:
-         m->power = 2;
+         set_power(m, 2);
          break;
       case ACT_GEN:
-         m->power = 3;
+         set_power(m, 3);
          m->balance += 2;
          break;
 
@@ -618,7 +625,7 @@ void simulate(App *g)
             companion(g, i);
       m->ticks++;
       if (!m->power && m->ticks >= 300)
-         m->power = 1;
+         set_power(m, 1);
       for (int i = 0; i < MAXP; i++)
          if (m->player[i].in && m->player[i].hp)
          {

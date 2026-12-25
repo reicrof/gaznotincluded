@@ -79,7 +79,7 @@ fn gameCode(b: *Build, engine: Engine, optimize: Optimize) Path {
     var it = dir.iterate();
     while (it.next(io) catch @panic("cannot enumerate src")) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".c")) continue;
-        if (std.mem.eql(u8, entry.name, "lighting_editor.c") or std.mem.eql(u8, entry.name, "lodge.c")) continue;
+        if (std.mem.eql(u8, entry.name, "lighting_editor.c")) continue;
         sources.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
     }
     std.mem.sort([]const u8, sources.items, {}, struct {
@@ -93,7 +93,7 @@ fn gameCode(b: *Build, engine: Engine, optimize: Optimize) Path {
     return game.getEmittedBin();
 }
 
-// The lighting panel, GLB authoring transaction and test driver use private editor types.
+// The lighting panel and test driver use private editor types.
 fn editorCode(b: *Build, engine: Engine, optimize: Optimize, files: []const []const u8) Path {
     const m = module(b, optimize);
     m.addIncludePath(b.path("src"));
@@ -174,7 +174,7 @@ pub fn build(b: *Build) void {
         b.graph.environ_map.get("FIELDWORK") orelse "../Fieldwork";
     const engine = fieldwork(b, repo);
     const game = gameCode(b, engine, optimize);
-    const panel = editorCode(b, engine, optimize, &.{ "src/lighting_editor.c", "src/lodge.c" });
+    const panel = editorCode(b, engine, optimize, &.{"src/lighting_editor.c"});
     const app = executable(b, engine, optimize, game, panel, false);
     const installed = b.addInstallArtifact(app, .{});
     const install = b.getInstallStep();

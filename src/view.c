@@ -300,26 +300,15 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
        .lamp = fw_alloc_push_struct_array(f, fw_light_t, 100)};
    Stage *s = &stage;
    bool lit = lighting_powered(g);
-   const LightSettings *lights = lighting_current(g);
    fw_environment_t *env = fw_alloc_push_struct(f, fw_environment_t);
-   // Snow and mist catch as much moonlight as the walls. Dim the whole
-   // night palette together while preserving portable lights and fire.
-   *env = (fw_environment_t){
-       .ambient = mul(lit ? v(.132, .172, .259) : v(.018, .034, .067), lights->ambient[lit]),
-       .sun =
-           {.type = FW_LIGHT_SUN,
-            .direction = g->lighting.rig.moonDirection,
-            .color = g->lighting.rig.moonColor,
-            .intensity = lights->moon * (lit ? 1 : .31f) * (.39 + .072 * sinf(g->sim->time * .19f) - .17f * gust(g->sim->time)),
-            .cast_shadows = true},
-       .night = true,
-       .atmosphere_tint = lit ? v(.56, .69, .89) : v(.24, .32, .48),
-       .fog_color = mul(lights->fog[lit], lit ? 1 : .53f),
-       .clouds = true,
-       .weather_seconds = g->sim->time,
-       .fog_start = 12,
-       .fog_end = 12 + (39 - 9 * gust(g->sim->time)) / fmaxf(1, lights->density),
-       .fog_strength = fminf(1, .89f * lights->density)};
+   float density;
+   lighting_sky(g, env, &density);
+   V fog = env->fog_color;
+   env->sun.intensity *= .39 + .072 * sinf(g->sim->time * .19f) - .17f * gust(g->sim->time);
+   env->fog_color = mul(fog, lit ? 1 : .53f);
+   env->weather_seconds = g->sim->time;
+   env->fog_end = env->fog_start + (env->fog_end - env->fog_start - 9 * gust(g->sim->time)) / fmaxf(1, density);
+   env->fog_strength = fminf(1, .89f * density);
    scene->environment = env;
    scene->sun_resolution = 2048;
    scene->local_shadow_resolution = 256;
@@ -388,12 +377,14 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    float flicker = 1;
    if (lit && !g->lighting.open && m->phase && m->ticks >= 252 && m->ticks < 300)
       flicker = .22f + .78f * noise(m->ticks / 5);
-   for (int i = 0; i < LAMP_COUNT; i++)
-      if ((lit || !lights->lamps[i].grid) && lights->lamps[i].intensity > 0)
-         s->lamp[s->l++] = lighting_lamp(g, i, flicker);
+   LampFrame fixtures = {0};
+   lighting_frame(g, &fixtures, flicker);
+   for (int i = 0; i < LAMP_COUNT; ++i)
+      if (fixtures.lamp[i].shadow_key)
+         s->lamp[s->l++] = fixtures.lamp[i];
    if (!lit)
    {
-      V control = m->power == 2 ? GENERATOR : BREAKER;
+      V control = m->power == 2 ? control_position(g, GENERATOR_SWITCH) : control_position(g, CIRCUIT_BREAKER);
       lamp(s, add(control, v(0, .28, .85)), v(1, .108, .03), .29f + .23f * sinf(g->sim->time * 4), 2.85);
    }
    searchlights(s, g, lit, flicker);
@@ -552,13 +543,13 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
             loose(&models, s, id, add(drop->pos, up(.12)), g->sim->time * .93 + i, .78);
       }
    }
-   atmosphere(ctx, scene);
+   atmosphere(ctx, scene, fog, density);
    particles(s, g);
    fw_rigid_batch_t *b = fw_scene_rigid_batches(scene, f, 2);
    fw_instance_t *art = fw_alloc_push_struct_array(f, fw_instance_t, l->n);
    memcpy(art, l->art, sizeof(*art) * l->n);
    for (int j = 0; j < l->nl; j++)
-      lighting_glass(g, art + l->lights[j].box, l->lights[j].source);
+      lighting_glass(&fixtures, art + l->lights[j].box, l->lights[j].source, lit);
    b[0] = fw_rigid_boxes(art, l->n);
    b[0].flags |= FW_RIGID_STATIC;
    b[1] = fw_rigid_boxes(s->box, s->n);

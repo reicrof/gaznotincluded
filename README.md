@@ -48,7 +48,7 @@ The source build and Linux package share `$XDG_DATA_HOME/Grenville/GazNotInclude
 
 ### Map contents
 
-The single scene in `maps/grenville.glb` uses six untransformed groups. Keep the group names and the fixture names stable. Coordinates use metres with Y up. The game reads these nodes at startup, including on headless hosts.
+The single scene in `maps/grenville.glb` uses seven untransformed groups. Keep group names, entity UUIDs and slots stable. Fixture names are labels. Coordinates use metres with Y up. The game reads these nodes at startup, including on headless hosts.
 
 | Group | What the game reads |
 | --- | --- |
@@ -56,8 +56,11 @@ The single scene in `maps/grenville.glb` uses six untransformed groups. Keep the
 | Colliders | Static box shapes for physics and navigation. Geometry and collider nodes use a `layouts` mask. Bits 1, 2 and 4 select teams of 1–3, 4–6 and 7–10 respectively. A value of 7 selects all layouts. |
 | Props | Scenery references to reusable meshes in `assets/grenville.glb` and stable slots for 44 movable props. |
 | SpawnPoints | Ten player start positions indexed by slot. |
-| Lighting | Named point markers use `grenville_light` and string properties for light color, intensity, radius, shadows, circuit and animation. Grenville submits each active light once. The renderer never receives a second static copy. |
-| Environment | Powered and Blackout hold ambient multipliers and fog colors. Moonlight holds direction, color and intensity. Fog holds density. Weather, grid transitions and moving shadows run during play. |
+| Controls | Four `grenville.point` records give the wave button, dispenser, breaker and generator their positions and targeting radii. The game decides when to offer each action. |
+| Lighting | Each of the 18 lamps has a `fieldwork.light` and a `grenville.fixture`. Fixture slots connect the glass, shadows and personal settings. |
+| Environment | `Lodge_sky` holds the moon, `fieldwork.environment` and `grenville.weather`. The grid's `powered` and `blackout` profiles select ambient light, fog, moon gain and switched lamps together. |
+
+The host sends the power stage and last grid transition tick on every snapshot. The breaker changes the repair objective while lights stay off. The generator restores them. All peers need the same protocol (`0x474e490b`). Offline saves use `grenville-solo-v2`. Keep earlier saves with the corresponding build and map.
 
 Keep player starts and movable prop centers within ±44 m on X and Z and 0–15 m on Y. Each movable prop dimension must be between 0.05 and 10 m.
 

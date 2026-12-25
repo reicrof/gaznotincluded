@@ -189,12 +189,15 @@ static void blast(App *g, Drop *d, const Hit *contact)
 // dispenser, or one behind furniture, must stay on the floor.
 static bool deposit(App *g, Drop *d, V from, V to)
 {
-   if (d->gear.type != CORE || !d->thrown || from.x >= STORE.x)
+   if (d->gear.type != CORE || !d->thrown)
+      return false;
+   V store = control_position(g, DISPENSER);
+   if (from.x >= store.x)
       return false;
    V path = sub(to, from);
-   float t = clamp(dot(sub(STORE, from), path) / fmaxf(.000001f, dot(path, path)), 0, 1);
-   V point = fw_lerp(from, to, t), intake = v(4.735, 1.3, -1);
-   if (len(sub(STORE, point)) > 1.55f || !clear(g, point, intake))
+   float t = clamp(dot(sub(store, from), path) / fmaxf(.000001f, dot(path, path)), 0, 1);
+   V point = fw_lerp(from, to, t), intake = add(store, v(-.465f, 0, 0));
+   if (len(sub(store, point)) > 1.55f || !clear(g, point, intake))
       return false;
    *d = (Drop){0};
    g->sim->m.balance++;

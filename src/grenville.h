@@ -268,7 +268,7 @@ typedef struct
 } Quad;
 typedef struct
 {
-   unsigned run, ticks;
+   unsigned run, ticks, powerTick;
    int phase, wave, waves, count, level, clock, power, balance, upgrades, debug, bots, invulnerable, freeze;
    uint16_t deposits, purchases;
    uint8_t lastBuyer, lastItem;
@@ -330,11 +330,37 @@ typedef struct
    int nm;
 } Lodge;
 
+enum { WAVE_BUTTON, DISPENSER, CIRCUIT_BREAKER, GENERATOR_SWITCH, CONTROL_COUNT };
+typedef struct
+{
+   uint32_t slot;
+   float radius;
+   V position;
+} LodgePoint;
+typedef struct
+{
+   uint32_t slot, kind;
+} Furnishing;
+typedef struct
+{
+   uint32_t slot;
+   float pulse, frequency, phase, sway, swayFrequency;
+   bool flicker;
+} Fixture;
+typedef struct
+{
+   float brightness, density;
+} Weather;
+enum { FIXTURE, WEATHER, POINT, FURNISHING };
+extern const fw_component_schema_t lodge_schemas[];
+fw_component_catalog_t lodge_components(void);
+
 typedef struct
 {
    Lodge layouts[3]; // Two, three or four entrances, selected by the starting roster.
    Furniture props[PROPS];
-   V spawn[MAXP];
+   fw_authored_id_t starts[MAXP], controls[CONTROL_COUNT], furniture[PROPS], sky;
+   V spawn[MAXP], locations[CONTROL_COUNT];
 } LodgeMap;
 typedef struct
 {
@@ -468,6 +494,8 @@ typedef struct
 {
    LampAxes lamps[LAMP_COUNT];
    V moonColor, moonDirection;
+   fw_environment_settings_t room[2];
+   float moonGain[2];
 } LightRig;
 typedef struct
 {
@@ -475,7 +503,7 @@ typedef struct
    LightRig rig;
    char path[1024], source[4096];
    uint64_t mapHash;
-   bool open, inspector, hasLocal;
+   bool open, inspector, hasLocal, personal;
    int page, preview, selected, drag;
    float previewTime;
    uint64_t previewStart;
@@ -509,6 +537,10 @@ typedef struct
    float hitTime, killTime;
 
    fw_entity_group_id_t group;
+   Id starts[MAXP], controls[CONTROL_COUNT], sky;
+   fw_component_type_t pointType, fixtureType, weatherType;
+   fw_tag_t grid, lamps;
+   bool powered;
    fw_physics_t *world;
    Id pawn[MAXP];
    Furniture furn[PROPS];
@@ -596,8 +628,17 @@ bool lighting_save_map(Lighting *lighting);
 bool lighting_check_map(const char *path);
 const LightSettings *lighting_current(const App *g);
 bool lighting_powered(const App *g);
-fw_light_t lighting_lamp(const App *g, int index, float flicker);
-void lighting_glass(const App *g, fw_instance_t *glass, int source);
+bool lodge_bind(App *g);
+bool lighting_sync(App *g);
+const LodgePoint *lodge_point(const App *g, Id id);
+typedef struct
+{
+   fw_light_t lamp[LAMP_COUNT];
+   V glass[LAMP_COUNT];
+} LampFrame;
+void lighting_frame(const App *g, LampFrame *frame, float flicker);
+void lighting_glass(const LampFrame *frame, fw_instance_t *glass, int source, bool lit);
+void lighting_sky(const App *g, fw_environment_t *sky, float *density);
 void clear_controls(App *g, bool cancel);
 static inline bool playing(App *g)
 {
@@ -642,10 +683,17 @@ static inline float botHeight(int k)
 {
    return ((float[]){1.8f, 1.8f, 1.35f, 2.7f, .64f})[k];
 }
-#define BUTTON v(4.45f, 1.1f, 1.f)
-#define STORE v(5.2f, 1.3f, -1.f)
-#define BREAKER v(2.f, 1.5f, -14.5f)
-#define GENERATOR v(3, 1, -23)
+static inline V control_position(const App *g, int which)
+{
+   return lodge_point(g, g->sim->controls[which])->position;
+}
+// Retain the host tick of the last grid edge through the intermediate breaker step.
+static inline void set_power(Match *m, int stage)
+{
+   if ((m->power == 0 || m->power == 3) != (stage == 0 || stage == 3))
+      m->powerTick = m->ticks;
+   m->power = stage;
+}
 typedef struct
 {
    float rise, back, aimRate, inertia;
@@ -708,7 +756,7 @@ bool media(App *g);
 bool open_audio(App *g);
 void sound(App *g);
 float gust(float t);
-void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
+void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene, V fog, float density);
 void guest_acoustics(App *g, bool active);
 void landscape_sound(App *g, V listener);
 bool spatial_mode(App *g, bool headphones);

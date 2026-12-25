@@ -146,18 +146,25 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       if (!strcmp(mode, "record"))
       {
          REQUIRE(playing(g));
-         // Rotate a match before capture. The same registry must be reusable.
+         // Match objects retire, while authored control and light IDs survive.
+         unsigned available = fw_entity_registry_available(g->reg);
+         Id oldPawn = s->pawn[0], button = s->controls[WAVE_BUTTON], sky = s->sky;
          lobby(g);
          start(g);
-         REQUIRE(playing(g) && fw_entity_registry_available(g->reg) == 160 - PROPS - ENEMIES - 1);
+         REQUIRE(playing(g) && fw_entity_registry_available(g->reg) == available);
+         REQUIRE(!fw_entity_lookup(g->reg, oldPawn).object && fw_entity_lookup(g->reg, s->pawn[0]).object == self(g));
+         REQUIRE(lodge_point(g, button)->slot == WAVE_BUTTON && fw_has_tag(g->reg, sky, s->grid));
          REQUIRE(fw_game_quicksave(game));
          unsigned tick = s->now;
-         s->m.power = 100;
+         set_power(&s->m, 1);
+         REQUIRE(lighting_sync(g) && !s->powered);
          REQUIRE(fw_game_quickload(game));
          REQUIRE(g->sim->now == tick && !g->sim->m.power);
          fw_alloc_t *old = game->level;
          REQUIRE(fw_game_reallocate_world(game, fw_alloc_reserved(old)) && old != game->level);
          REQUIRE(g->sim == fw_world_root(game->level) && g->reg == game->entities);
+         REQUIRE(g->sim->powered && g->sim->sky.value == sky.value && lodge_point(g, button)->slot == WAVE_BUTTON);
+         REQUIRE(fw_entity_lookup(g->reg, g->sim->pawn[0]).object == self(g));
          begin_wave(g);
          command("replay record");
       }

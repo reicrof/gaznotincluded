@@ -285,7 +285,7 @@ static void trade_checks(App *g)
    Player *p = m->player;
    m->balance = 40;
    p->pos = v(3.45, .91, -1);
-   aim(p, STORE);
+   aim(p, control_position(g, DISPENSER));
    interact(g, 0);
    CHECK(!offer_error(m, p, AMMO));  // Support starts with one empty bonus pocket.
    CHECK(buy(g, p, AMMO) && reserve(p, held(p)) == 35);
@@ -347,19 +347,19 @@ static void inventory_checks(App *g)
    Cmd *c = g->sim->cmd;
    CHECK(m->count == 2 && mate->hp == 5 && held(mate)->type == AXE);
    p->pos = v(2, .9, -12.9);
-   aim(p, BREAKER);
+   aim(p, control_position(g, CIRCUIT_BREAKER));
    c->actions = USE;
    m->power = 1;
    interact(g, 0);
    CHECK(m->power == 2);
    p->pos = v(3, .9, -21.5);
-   aim(p, GENERATOR);
+   aim(p, control_position(g, GENERATOR_SWITCH));
    interact(g, 0);
    CHECK(m->power == 3 && m->balance == 2);
    interact(g, 0);
    CHECK(m->balance == 2);
    p->pos = v(3.45, .9, -1);
-   aim(p, STORE);
+   aim(p, control_position(g, DISPENSER));
    interact(g, 0);
    CHECK(p->action == ACT_SHOP);
    CHECK(buy(g, p, FRAG));
@@ -1442,7 +1442,7 @@ void coop_check(App *g)
       {
          if (t >= 20 && t < 65 && !(g->coopSteps & 1))
          {
-            face(g, STORE);
+            face(g, control_position(g, DISPENSER));
             g->sim->local.buy = FRAG;
             g->coopSteps |= 1;
          }

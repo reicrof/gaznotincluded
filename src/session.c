@@ -137,6 +137,8 @@ static void state(Wire *b, Match *m, int me)
    I(m->count);
    S(m->clock);
    I(m->power);
+   m->powerTick = number(b, m->powerTick, 4);
+   VALID(m->powerTick <= m->ticks);
    S(m->balance);
    S(m->deposits);
    S(m->purchases);
@@ -314,7 +316,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e490a,
+       .protocol = 0x474e490b,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -936,7 +938,7 @@ static bool check_wire(App *g)
          return false;                                                              \
       }                                                                             \
    } while (0)
-   Match m = {.run = 7, .ticks = 91, .phase = WAVE, .wave = 5, .waves = 5, .count = MAXP};
+   Match m = {.run = 7, .ticks = 91, .power = 3, .powerTick = 75, .phase = WAVE, .wave = 5, .waves = 5, .count = MAXP};
    for (int i = 0; i < MAXP; i++)
    {
       Player *p = &m.player[i];
@@ -976,6 +978,7 @@ static bool check_wire(App *g)
    msg.size++;
    snapshot(g, &msg);
    VERIFY(g->connected && g->sim->me == 1 && g->sim->m.player[9].avatar == 9);
+   VERIFY(g->sim->m.power == 3 && g->sim->m.powerTick == 75);
    VERIFY(g->sim->m.enemy[39].kind == DRONE && g->sim->m.enemy[39].target == MAXP - 1);
    VERIFY(
        g->sim->m.bike.powering && fabsf(g->sim->m.bike.slip - .75f) < .01f && g->sim->m.bike.pitch == .234f &&

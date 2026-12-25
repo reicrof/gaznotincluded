@@ -159,6 +159,8 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(m->level);
    MIX(m->clock);
    MIX(m->power);
+   MIX(m->powerTick);
+   MIX(s->powered);
    MIX(m->balance);
    MIX(m->upgrades);
    MIX(m->debug);
