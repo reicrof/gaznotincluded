@@ -1,10 +1,10 @@
 # Fieldwork requests from the Grenville playtest
 
-Grenville uses the built-in fog, plume and shaft shaders from Fieldwork 1a104fc. Wind gusts affect outdoor snow, fog and the ambient mix. The mood shifts with the power failure and the repair. Collision and enemy sight remain independent of decorative fog.
+Grenville uses the built-in fog, plume and shaft shaders from the installed Fieldwork SDK. Wind gusts affect outdoor snow, fog and the ambient mix. The mood shifts with the power failure and the repair. Collision and enemy sight remain independent of decorative fog.
 
-The ten survivors and ground robot use Fieldwork skinning, layers, masks, two-bone IK and the offline F12 animation inspector. The particle pool now belongs to the level and borrows a fixed-tick clock. Grenville’s private patch no longer carries the older animation changes. See [the asset import notes](ASSET_IMPORT.md) for the reproducible conversion and engine proposal.
+The ten survivors and ground robot use Fieldwork skinning, layers, masks, two-bone IK and the offline F12 animation inspector. The particle pool now belongs to the level and borrows a fixed-tick clock. See [the asset import notes](ASSET_IMPORT.md) for the reproducible conversion and engine proposal.
 
-The pinned Fieldwork revision includes independent gain and pitch ramps. The ATV and generator change pitch without restarting their loops. The wind, ambient bed, generator, hearth, ATV and individual fires share one ambience bus. Grenville keeps the playback IDs in presentation state and updates the mix from the local listener and match state.
+Fieldwork includes independent gain and pitch ramps. The ATV and generator change pitch without restarting their loops. The wind, ambient bed, generator, hearth, ATV and individual fires share one ambience bus. Grenville keeps the playback IDs in presentation state and updates the mix from the local listener and match state.
 
 | Missing capability in this SDK | What it would improve |
 | --- | --- |

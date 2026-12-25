@@ -15,6 +15,7 @@ install -m644 maps/grenville.glb "$game/maps/"
 "$bin/grenville" --check-lighting "$game/maps/grenville.glb"
 cp "$bin/grenville" README.md ENGINE_NOTES.md ASSET_IMPORT.md "$game/"
 cp -r assets "$sdk/shaders" "$game/"
+cp "$bin/shaders/ground_mist.frag.spv" "$game/shaders/"
 cp -r "$sdk"/assets/{ui,audio,network} "$game/assets/"
 
 (

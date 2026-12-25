@@ -4,7 +4,8 @@
     .version = "0.1.0",
     .minimum_zig_version = "0.16.0",
     .paths = .{
-        "build.zig", "build.zig.zon", "src",   "engine",    "shaders",         "assets",
-        "maps",      "tests",         "tools", "README.md", "ASSET_IMPORT.md", "ENGINE_NOTES.md",
+        "build.zig",       "build.zig.zon", "src",   "shaders",   "assets",
+        "maps",            "tests",         "tools", "README.md", "ASSET_IMPORT.md",
+        "ENGINE_NOTES.md",
     },
 }

@@ -134,7 +134,15 @@ In a solo five-wave trial the Support player needed 37 shots for 30 kills. The s
 
 ## Source checkout
 
-Use **Zig 0.16.0** on Linux x86-64. Install Git, Bash, tar and patch, then keep a Fieldwork checkout at `../Fieldwork`. Set `FIELDWORK=/absolute/path` or pass `-Dfieldwork=/absolute/path` to use a different checkout.
+Use **Zig 0.16.0** on Linux x86-64. Keep a Fieldwork checkout at `../Fieldwork` or point `FIELDWORK` or `-Dfieldwork` at its root. Grenville uses `glslc` from your PATH or Fieldwork’s `.sdk/bin` for its ground mist shader. Packaging also uses Bash and tar.
+
+Build the SDK once and whenever you change Fieldwork. From the Grenville checkout, run
+
+```sh
+(cd ../Fieldwork && zig build fieldwork)
+```
+
+Fieldwork’s `fieldwork` and `all` targets install the SDK into `zig-out/`. Building the Fieldwork launcher alone can leave an older SDK in place. To build or launch Grenville, use any of these commands.
 
 ```sh
 zig build
@@ -144,18 +152,20 @@ zig build solo
 
 The first command builds `zig-out/bin/grenville`. The second opens the menu. The third starts solo play. Pass game options after `--`, for example `zig build run -- --preview 24`. To launch an existing build, change into `zig-out/bin` and run `./grenville` or `./grenville --solo`.
 
-Grenville archives the revision pinned in `build.zig`, applies `engine/fieldwork.patch` inside its own Zig cache and runs Fieldwork’s Zig SDK build there. The shared engine checkout stays untouched. Zig fetches SDL3, Mbed TLS and the GLSL compiler on the first build if they are missing from its cache. The engine compiles Grenville’s ground mist alongside its own shaders. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
+Grenville links the static libraries in Fieldwork’s `zig-out/lib` and stages the SDK’s shaders and runtime assets. A missing SDK stops the build. After rebuilding Fieldwork, run `zig build`, `zig build run` or `zig build solo` in Grenville to pick up the changes. Running an existing executable directly keeps the engine it was linked with.
 
-- `zig build fieldwork` prepares the isolated SDK. `zig build assets` stages the shaders and runtime assets.
+Keep the checkout and its SDK together. F12 and map editing use private editor headers from that checkout, and ground mist includes `shaders/volume_noise.glsl`. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
+
+- In Grenville, `zig build fieldwork` checks for the prebuilt SDK. `zig build assets` stages the shaders and runtime assets.
 - `zig build playtest` runs a complete five-wave solo game headlessly.
 - `zig build test-network` runs a host and one guest. Use `zig build test-network -- 2 --continuity --threaded` to exercise reconnects. The co-op and editor scripts use Python 3. The networking tests use OpenSSL to create temporary loopback certificates.
 - `zig build reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
 - `zig build test` validates every rig, runs deterministic game checks with both physics modes and completes the five-wave defense.
-- `zig build test-editor` uses offscreen Vulkan rendering and simulated input. It needs a Vulkan device but leaves the desktop and mouse free. It checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, lighting controls, local saves, map publishing, upgrades, fresh installs and invalid files. Run it after changing the Fieldwork pin.
+- `zig build test-editor` uses offscreen Vulkan rendering and simulated input. It needs a Vulkan device but leaves the desktop and mouse free. It checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, lighting controls, local saves, map publishing, upgrades, fresh installs and invalid files. Run it after rebuilding Fieldwork.
 - `zig build run -- --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
 - `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
 - `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
-- `python3 -B tests/coop.py 9 --impaired --threaded` runs nine guests through the pinned Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering.
+- `python3 -B tests/coop.py 9 --impaired --threaded` runs nine guests through the Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering.
 - `python3 -B tests/coop.py 9 --relay` launches the existing Rust binary on loopback with a temporary certificate and configuration. It checks the actual relay path at both ends. The default binary is `../RoomDirectory/target/release/room-directory`. Set `ROOM_DIRECTORY` to override the path. This test requires OpenSSL and does not contact the public service.
 - `python3 -B tests/coop.py 2 --continuity --threaded` admits a guest during combat, interrupts the connection twice and admits a second guest during intermission. It checks revives, retained stats and ammunition, a fresh loadout, a guest dropping a partially loaded pistol for the host and a remote ATV shove.
 - `SDL_AUDIODRIVER=dummy zig build run -- --test --threaded` also loads the 35 clips, tests the stereo and headphone modes, runs the ATV mix and binds a guest acoustic world.
@@ -177,7 +187,7 @@ Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaura
 
 Near the generator, listen for the motor to drop an octave as it fades out during a power cut. It spins back up after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
 
-Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with the SDK's `glslc`. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
+Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with `glslc`. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
 
 ## Playtest scope
 
