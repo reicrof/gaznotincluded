@@ -102,6 +102,10 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     run("characters")
     run("survivors")
     run("robots")
+    panel = root / "panel-profile"
+    run("panel", profile=panel)
+    assert "moon 2\n" in (panel / "Grenville/GazNotIncluded/lighting.txt").read_text()
+    assert len(list(panel.rglob("*.markers"))) == 1 and source.read_bytes() == original
     run("edit")
     saved = path.read_text()
     assert source.read_bytes() == original and "Hall center =" in saved and "moon 2\n" in saved

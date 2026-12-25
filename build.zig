@@ -79,7 +79,6 @@ fn gameCode(b: *Build, engine: Engine, optimize: Optimize) Path {
     var it = dir.iterate();
     while (it.next(io) catch @panic("cannot enumerate src")) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".c")) continue;
-        if (std.mem.eql(u8, entry.name, "lighting_editor.c")) continue;
         sources.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
     }
     std.mem.sort([]const u8, sources.items, {}, struct {
@@ -93,7 +92,7 @@ fn gameCode(b: *Build, engine: Engine, optimize: Optimize) Path {
     return game.getEmittedBin();
 }
 
-// The lighting panel and test driver use private editor types.
+// Only the scripted test driver inspects private editor state.
 fn editorCode(b: *Build, engine: Engine, optimize: Optimize, files: []const []const u8) Path {
     const m = module(b, optimize);
     m.addIncludePath(b.path("src"));
@@ -108,22 +107,25 @@ fn editorCode(b: *Build, engine: Engine, optimize: Optimize, files: []const []co
     return obj.getEmittedBin();
 }
 
-fn executable(b: *Build, engine: Engine, optimize: Optimize, game: Path, panel: Path, testing: bool) *Build.Step.Compile {
+fn executable(b: *Build, engine: Engine, optimize: Optimize, game: Path, testing: bool) *Build.Step.Compile {
     const name = if (testing) "editor_test" else "grenville";
-    // Zig's compiler driver doesn't expose --wrap. Resolve the live F12 hooks
-    // in a relocatable link with Zig's own LLD, keeping the SDK unchanged.
-    const link = b.addSystemCommand(&.{ b.graph.zig_exe, "ld.lld", "-r", "--wrap=editor_event", "--wrap=editor_panel_draw" });
-    link.addFileArg(game);
-    link.addFileArg(panel);
-    if (testing) {
-        link.addArgs(&.{ "--wrap=fw_game_run_on_display", "--wrap=fw_window_capture", "--wrap=fw_pose_solve_two_bone" });
-        link.addFileArg(editorCode(b, engine, optimize, &.{ "tests/editor.c", "tests/replay.c" }));
-    }
-    link.addFileArg(engine.sdk.path(b, "lib/libfieldwork_net.a"));
-    link.addFileArg(engine.sdk.path(b, "lib/libfieldwork.a"));
-    link.addArg("-o");
     const m = module(b, optimize);
-    m.addObjectFile(link.addOutputFileArg(b.fmt("{s}.o", .{name})));
+    const net = engine.sdk.path(b, "lib/libfieldwork_net.a");
+    const fw = engine.sdk.path(b, "lib/libfieldwork.a");
+    if (testing) {
+        // Keep the simulated display, capture and IK probes in the test executable.
+        const link = b.addSystemCommand(&.{ b.graph.zig_exe, "ld.lld", "-r", "--wrap=fw_game_run_on_display", "--wrap=fw_window_capture", "--wrap=fw_pose_solve_two_bone" });
+        link.addFileArg(game);
+        link.addFileArg(editorCode(b, engine, optimize, &.{ "tests/editor.c", "tests/replay.c" }));
+        link.addFileArg(net);
+        link.addFileArg(fw);
+        link.addArg("-o");
+        m.addObjectFile(link.addOutputFileArg("editor_test.o"));
+    } else {
+        m.addObjectFile(game);
+        m.addObjectFile(net);
+        m.addObjectFile(fw);
+    }
     m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork_tls.a"));
     m.addObjectFile(engine.sdk.path(b, "lib/libSDL3.a"));
     m.link_libcpp = true;
@@ -174,8 +176,7 @@ pub fn build(b: *Build) void {
         b.graph.environ_map.get("FIELDWORK") orelse "../Fieldwork";
     const engine = fieldwork(b, repo);
     const game = gameCode(b, engine, optimize);
-    const panel = editorCode(b, engine, optimize, &.{"src/lighting_editor.c"});
-    const app = executable(b, engine, optimize, game, panel, false);
+    const app = executable(b, engine, optimize, game, false);
     const installed = b.addInstallArtifact(app, .{});
     const install = b.getInstallStep();
     install.dependOn(&installed.step);
@@ -224,11 +225,10 @@ pub fn build(b: *Build) void {
     const audit = b.addSystemCommand(&.{ "python3", "-B" });
     audit.addFileArg(engine.source.path(b, "tools/audit_world.py"));
     audit.addFileArg(game);
-    audit.addFileArg(panel);
     audit.setName("Check checkpoint ownership");
     tests.dependOn(&audit.step);
 
-    const driver = executable(b, engine, optimize, game, panel, true);
+    const driver = executable(b, engine, optimize, game, true);
     const installed_driver = b.addInstallArtifact(driver, .{});
     for ([_][]const u8{ "editor", "replay" }) |suite| {
         const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });

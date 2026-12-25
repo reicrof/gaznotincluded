@@ -200,6 +200,18 @@ static void click(const LevelEditor *e, float x, float y)
    REQUIRE(SDL_PushEvent(&ev));
 }
 
+static void click_control(const LevelEditor *e, int command)
+{
+   for (int i = 0; i < e->control_count; ++i)
+      if (e->commands[i] == command)
+      {
+         fw_ui_rect_t r = e->controls[i];
+         click(e, r.x + r.w / 2 - e->ui.width + 288, r.y + r.h / 2);
+         return;
+      }
+   REQUIRE(false);
+}
+
 static void preview_editor(fw_game_t *game)
 {
    App *g = game->state;
@@ -208,14 +220,7 @@ static void preview_editor(fw_game_t *game)
    {
       case 1:
          REQUIRE(e && game_runtime(game)->editor.open);
-         for (int i = 0; i < e->control_count; ++i)
-            if (e->commands[i] == GAME_TOOL)
-            {
-               fw_ui_rect_t r = e->controls[i];
-               click(e, r.x + r.w / 2 - e->ui.width + 288, r.y + r.h / 2);
-               return;
-            }
-         REQUIRE(false);
+         click_control(e, GAME_TOOL);
          break;
       case 2:
          REQUIRE(e->extra.open && g->preview.active);
@@ -560,6 +565,55 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(ambient == .132f * 2 && density == .89f * .5f && intensity > 3);
       puts("Lighting survived restart and reached gameplay");
       fw_game_exit(game, 0);
+      return;
+   }
+   if (!strcmp(mode, "panel"))
+   {
+      switch (step++)
+      {
+         case 0:
+            key(SDL_SCANCODE_F12, 0);
+            break;
+         case 1:
+         {
+            REQUIRE(e && l->open && e->layer && !e->doc->dirty);
+            SDL_Event down = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .down = true,
+                                         .button = SDL_BUTTON_LEFT, .x = (e->ui.width - 130.5f) * e->ui.scale,
+                                         .y = 315 * e->ui.scale}};
+            REQUIRE(SDL_PushEvent(&down));
+            break;
+         }
+         case 2:
+         {
+            REQUIRE(l->drag && e->panel_pressed && l->draft.moon == 2);
+            // Continue the slider in the viewport, then lose focus before release.
+            SDL_Event move = {.motion = {.type = SDL_EVENT_MOUSE_MOTION,
+                                         .x = .5f * e->ui.width * e->ui.scale, .y = 315 * e->ui.scale}};
+            SDL_Event lost = {.type = SDL_EVENT_WINDOW_FOCUS_LOST};
+            REQUIRE(SDL_PushEvent(&move) && SDL_PushEvent(&lost));
+            break;
+         }
+         case 3:
+            REQUIRE(!l->drag && !e->panel_pressed && l->draft.moon == 0 && l->saved.moon == 1);
+            click(e, 157.5f, 315);
+            click_control(e, NEW); // Fieldwork's Blank marker button.
+            break;
+         case 4:
+            REQUIRE(e->doc->dirty && e->selected >= 0 && l->inspector && l->draft.moon == 2);
+            key(SDL_SCANCODE_S, SDL_KMOD_CTRL);
+            break;
+         case 5:
+            REQUIRE(l->saved.moon == 2 && !e->doc->dirty && editor_layer_current(e));
+            click(e, 66, 49); // Return from the stock inspector to Lighting.
+            click(e, 140, 146);
+            click(e, 140, 186); // Frame the current lamp.
+            break;
+         case 6:
+            REQUIRE(l->page == LIGHT_LAMPS && e->camera.pitch == .25f);
+            puts("Panel capture, focus loss, inspector, combined Save and lamp framing passed");
+            fw_game_exit(game, 0);
+            break;
+      }
       return;
    }
    REQUIRE(!strcmp(mode, "edit"));

@@ -650,6 +650,7 @@ static inline fw_nav_agent_t *bot_agent(App *g, int i)
 uint64_t lighting_hash(const LightSettings *s, const LightRig *rig);
 extern const char *const lamp_names[LAMP_COUNT];
 void lighting_init(Lighting *lighting, const char *path);
+bool lighting_editor(fw_game_t *game, fw_editor_panel_t *panel);
 bool lighting_save(Lighting *lighting);
 bool lighting_save_map(Lighting *lighting);
 bool lighting_check_map(const char *path);

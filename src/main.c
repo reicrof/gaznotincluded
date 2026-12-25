@@ -505,6 +505,7 @@ int main(int argc, char **argv)
        .camera = camera,
        .build_scene = draw,
        .overlay = overlay,
+       .editor_panel = o.characters ? NULL : lighting_editor,
        .editor_tool = o.characters ? character_tool : NULL,
        .editor_tool_label = "Animation",
        .editor_select = o.characters ? select_character : NULL,
