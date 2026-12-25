@@ -2,7 +2,7 @@
 // input through SDL and inspect what the game actually hands to the renderer.
 #include <fieldwork/game_internal.h>
 #include <fieldwork/editor_internal.h>
-#include "grenville.h"
+#include "poses.h"
 
 #define REQUIRE(cond)                                                   \
    do                                                                   \
@@ -21,6 +21,9 @@ static float ambient, density, intensity;
 static void preview_editor(fw_game_t *game);
 static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
+   const App *g = ctx->state;
+   REQUIRE(!SDL_GetKeyboardFocus() && !SDL_GetMouseFocus() && !SDL_GetGrabbedWindow());
+   REQUIRE(!fw_window_captured(g->game->window));
    draw(ctx, scene);
    actors = 0;
    for (unsigned i = 0; i < scene->model_batch_count; i++)
@@ -33,7 +36,27 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    }
    // Offline F12 suspends the game's presented callback. Dispatch controls
    // between builds so the editor has one full frame to apply each click.
-   const App *g = ctx->state;
+   if (!g->opts.characters && g->menu != WARDROBE)
+   {
+      unsigned lamps = 0, banks = 0;
+      for (unsigned i = 0; i < scene->light_count; i++)
+      {
+         const fw_light_t *light = scene->lights + i;
+         if (light->shadow_key == 30 || light->shadow_key == 31)
+         {
+            REQUIRE(light->type == FW_LIGHT_SPOT && light->volumetric && light->cast_shadows);
+            lamps++;
+         }
+      }
+      for (unsigned i = 0; i < scene->volumes.count; i++)
+      {
+         const fw_volume_t *volume = scene->volumes.items + i;
+         if (volume->shader == g->mist && volume->shape == FW_VOLUME_BOX)
+            banks++;
+      }
+      REQUIRE(g->mist && banks == 6 && lamps == (lighting_powered(g) ? 2 : 0));
+      REQUIRE(scene->rigid && (scene->rigid[0].flags & FW_RIGID_STATIC));
+   }
    if (g->opts.characters && game_runtime(g->game)->editor.open && ++tick % 2 == 0)
       preview_editor(g->game);
    ambient = scene->environment->ambient.x;
@@ -105,6 +128,142 @@ static void preview_editor(fw_game_t *game)
    }
 }
 
+// Exercise every first-person item in the real overlay and renderer. Use
+// one fixed tick per submitted sample so item timers cannot skip a pose.
+static void (*game_update)(fw_game_t *, bool);
+enum
+{
+   GUN_FRAMES = FIELD * 9,
+   HAND_FRAMES = GUN_FRAMES + 15
+};
+
+// Check only the two viewmodel solves. World actors may intentionally reach
+// beyond their arm length during attacks.
+static bool checkingHands;
+static int wrists;
+static float openSpan[FIELD + 1][4];
+fw_ik_result_t __real_fw_pose_solve_two_bone(fw_pose_t *, fw_ik_binding_t, fw_ik_target_t);
+fw_ik_result_t __wrap_fw_pose_solve_two_bone(fw_pose_t *pose, fw_ik_binding_t chain, fw_ik_target_t target)
+{
+   fw_ik_result_t result = __real_fw_pose_solve_two_bone(pose, chain, target);
+   if (!checkingHands)
+      return result;
+   REQUIRE(result.status == FW_IK_REACHED && result.error < .001f);
+   wrists++;
+   int sample = step / FIELD, id = step % FIELD + 1;
+   if ((sample == 3 || sample == 5) && chain.tip == (unsigned)fw_rig_joint(chain.rig, "Hand_L"))
+   {
+      const char *fingers[] = {"IndexFinger", "Finger", "Ring", "Little"};
+      for (int d = 0; d < COUNT(fingers); d++)
+      {
+         char joint[32];
+         V base, tip;
+         snprintf(joint, sizeof joint, "%s_01_L", fingers[d]);
+         REQUIRE(fw_pose_point_world(pose, fw_rig_joint(chain.rig, joint), ZERO, &base));
+         snprintf(joint, sizeof joint, "%s_03_L", fingers[d]);
+         REQUIRE(fw_pose_point_world(pose, fw_rig_joint(chain.rig, joint), ZERO, &tip));
+         float span = len(sub(tip, base));
+         if (sample == 3)
+            openSpan[id][d] = span;
+         else
+            REQUIRE(span + .001f < openSpan[id][d]);
+      }
+   }
+   return result;
+}
+
+static void hands_update(fw_game_t *game, bool paused)
+{
+   game_update(game, paused);
+   App *g = game->state;
+   if (g->now < 8)
+      return;
+   Player *p = self(g);
+   int extra = step - GUN_FRAMES;
+   const int other[] = {AXE, AXE, AXE, FRAG, SMOKE, FIRE, APPLE, APPLE, CORE, CORE, EMPTY, EMPTY, EMPTY, M4, HUNT};
+   int id = step < GUN_FRAMES ? step % FIELD + 1 : other[extra];
+   p->gear[0] = equip(id);
+   p->sel = 0;
+   p->aim = step >= FIELD && step < 3 * FIELD;
+   g->ads = p->aim;
+   p->kick = step >= 2 * FIELD && step < 3 * FIELD ? .15f : 0;
+   p->load = extra == 7 ? 1 : 0;
+   if (step < GUN_FRAMES)
+   {
+      // Open, extract, seat, cycle, regrip, then reload with a round left.
+      const float progress[] = {0, 0, 0, .11f, .37f, .56f, .825f, .93f, .81f};
+      int sample = step / FIELD;
+      if (sample >= 3)
+      {
+         p->load = item[id].reload * (1 - progress[sample]);
+         p->gear[0].ammo = sample == 8 ? 1 : 0;
+      }
+      hands_tick(g, false);
+      if (p->kick)
+         REQUIRE(g->weaponMotion.offset.z > 0);
+   }
+   p->charge = extra == 1 ? .7f : 0;
+   p->swipe = extra == 2 || extra == 11 ? .16f : 0;
+   p->cool = extra == 2 ? 1.04f : 0;
+   g->hands.toss = extra == 9 ? .4f : 0;
+   g->hands.release = extra == 12 ? .27f : 0;
+   g->drawTime = extra == 13 ? .14f : 0;
+   g->pitch = extra == 14 ? 1.25f : 0;
+}
+static void hands_overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)
+{
+   App *g = game->state;
+   checkingHands = g->now >= 8 && step < GUN_FRAMES;
+   wrists = 0;
+   overlay(game, view, scene, out);
+   REQUIRE(!checkingHands || wrists == 2);
+   checkingHands = false;
+   if (g->now < 8)
+      return;
+   REQUIRE(out->first_person && out->model_batch_count == 1);
+   REQUIRE(out->models->count == 1 && out->models->solved && out->models->solved[0]);
+   if (held(self(g))->type)
+      REQUIRE(out->parts.count);
+   if (self(g)->aim)
+   {
+      int front = 0, rear = 0;
+      for (unsigned i = 0; i < out->parts.count; i++)
+      {
+         const fw_part_batch_t *batch = out->parts.batches + i;
+         if (batch->part == g->model[FRONT_BLADE])
+            front++;
+         else if (batch->part == g->model[REAR_NOTCH] || batch->part == g->model[REAR_RING])
+            rear++;
+         else
+            continue;
+         V pixel;
+         REQUIRE(batch->count == 1 && fw_view_project(out->first_person, batch->poses[0].origin, &pixel));
+         REQUIRE(hypotf(pixel.x - view->viewport.width * .5f, pixel.y - view->viewport.height * .5f) < .05f);
+      }
+      REQUIRE(front == 1 && rear == 1);
+   }
+   int id = held(self(g))->type;
+   if (self(g)->load && (id == PISTOL || id == NINE || id == DOUBLE))
+   {
+      // The sights must stay attached to a moving slide or hinged barrel.
+      const Pose3 *base = NULL, *front = NULL, *rear = NULL;
+      for (unsigned i = 0; i < out->parts.count; i++)
+      {
+         const fw_part_batch_t *b = out->parts.batches + i;
+         if (b->part == g->model[id + 66])
+            base = b->poses;
+         if (b->part == g->model[FRONT_BLADE])
+            front = b->poses;
+         if (b->part == g->model[id == DOUBLE ? REAR_RING : REAR_NOTCH])
+            rear = b->poses;
+      }
+      REQUIRE(base && front && rear);
+      REQUIRE(len(add(unit(sub(front->origin, rear->origin)), unit(base->z))) < .0001f);
+      float distance = dot(sub(front->origin, base->origin), unit(base->z)) / len(base->z);
+      REQUIRE(distance < -.9f && distance > -1);
+   }
+}
+
 static void presented(fw_game_t *game, fw_frame_info_t info)
 {
    (void)info;
@@ -113,6 +272,16 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    LevelEditor *e = game_runtime(game)->editor.workspace;
    if (g->now < 8)
       return;
+   if (!strcmp(mode, "hands"))
+   {
+      REQUIRE(info.skin_pose_bytes);
+      if (++step == HAND_FRAMES)
+      {
+         puts("Rendered all twelve guns at rest, aimed, firing and reloading, plus melee, items and switching");
+         fw_game_exit(game, 0);
+      }
+      return;
+   }
    if (g->opts.style)
    {
       unsigned expected = g->opts.style == 9 ? 2 : 3;
@@ -231,7 +400,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          click(e, mid, 247);
          break;
       case 3:
-         REQUIRE(!lighting_powered(g) && ambient == .028f * 2);
+         REQUIRE(!lighting_powered(g) && ambient == .018f * 2);
          click(e, mid, 418);
          click(e, 210, 146);
          break;
@@ -291,6 +460,14 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    }
 }
 
+// Scripted clicks use SDL's event queue. Decline relative mouse mode on
+// entering gameplay, including when the editor restores input after F12.
+bool __real_fw_window_capture(fw_game_window_t *window, bool enabled);
+bool __wrap_fw_window_capture(fw_game_window_t *window, bool enabled)
+{
+   return !enabled && __real_fw_window_capture(window, false);
+}
+
 int __real_fw_game_run(const fw_game_config_t *, const fw_game_module_t *, const void *);
 int __wrap_fw_game_run(const fw_game_config_t *config, const fw_game_module_t *module, const void *launch)
 {
@@ -299,5 +476,15 @@ int __wrap_fw_game_run(const fw_game_config_t *config, const fw_game_module_t *m
    fw_game_module_t test = *module;
    test.presented = presented;
    test.build_scene = scene;
-   return __real_fw_game_run(config, &test, launch);
+   fw_game_config_t options = *config;
+   options.offscreen = true;
+   // Offscreen presentation has no vsync. Advance one tick per scripted frame.
+   options.fixed_frame = true;
+   if (!strcmp(mode, "hands"))
+   {
+      game_update = module->fixed_update;
+      test.fixed_update = hands_update;
+      test.overlay = hands_overlay;
+   }
+   return __real_fw_game_run(&options, &test, launch);
 }

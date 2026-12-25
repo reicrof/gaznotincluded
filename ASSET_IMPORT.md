@@ -1,17 +1,16 @@
 # Grenville asset import
 
-Grenville uses the Fieldwork revision pinned in the Makefile. The import reads the art in the original project's Assets folder. Blender runs offline. The game loads embedded GLBs and has no dependency on Blender, FBX, Unity or the original project.
+Grenville uses the Fieldwork revision pinned in `build.zig`. The import reads the art in the original project's Assets folder. Blender runs offline. The game loads embedded GLBs and has no dependency on Blender, FBX, Unity or the original project.
 
 ## Rebuild the 3D assets
 
-Run these commands from the source checkout. The default source is `$HOME/code/BatteriesNotInvited/Assets`. Override `UNITY_ASSETS` to point to another checkout.
+Run these commands from the source checkout. The default source is `../BatteriesNotInvited/Assets`. Set `UNITY_ASSETS` or pass `-Dunity-assets=/path/to/Assets` to use another checkout.
 
 ```sh
-make -j6
-make reimport UNITY_ASSETS="$HOME/code/BatteriesNotInvited/Assets"
-make check-import
-make test-rigs
-./Play.sh --characters
+zig build reimport
+zig build check-import
+zig build test-rigs
+zig build run -- --characters
 ```
 
 The conversion was tested on Linux with Blender 4.0.2, its binary FBX importer, Python 3.12, NumPy 2.3.5 and Pillow 13.0.0. Blender's Python needs both packages. If they are missing, use a matching Python interpreter to install them in a private directory that the wrapper adds to Blender's search path.
@@ -20,12 +19,12 @@ The conversion was tested on Linux with Blender 4.0.2, its binary FBX importer, 
 python3.12 -m pip install --target build/blender-python numpy==2.3.5 pillow==13.0.0
 ```
 
-For a different Blender executable, build Grenville first, then run `python3 -B tools/reimport.py /path/to/Assets --blender /path/to/blender` followed by `make`. Ordinary game builds use the checked-in conversions and need none of these authoring tools.
+For a different Blender executable, run `zig build reimport -Dblender=/path/to/blender`. Ordinary game builds use the checked-in conversions and need none of these authoring tools.
 
-- `make reimport` stages the twelve generated GLBs in a temporary directory under build. It calls Grenville's headless validator on the entire set before replacing changed files, then refreshes the game build.
-- `make check-import` repeats conversion and validation and fails on byte differences. It leaves the installed game assets alone. Use matching Blender and Python package versions for byte comparisons.
-- `make test-rigs` checks the installed assets with the pinned Fieldwork library. It works without the original project, Blender or a GPU.
-- `make test-editor` uses a Vulkan window and temporary settings to exercise the model picker, animation inspector, actual game rendering and lighting workflows.
+- `zig build reimport` stages the fourteen generated GLBs in a temporary directory under build. It calls Grenville's headless validator on the entire set before replacing changed files, then refreshes the game build.
+- `zig build check-import` repeats conversion and validation and fails on byte differences. It leaves the installed game assets alone. Use matching Blender and Python package versions for byte comparisons.
+- `zig build test-rigs` checks the installed assets with the pinned Fieldwork library. It works without the original project, Blender or a GPU.
+- `zig build test-editor` uses offscreen Vulkan rendering, simulated input and temporary settings to exercise the model picker, animation inspector, actual game rendering and lighting workflows.
 
 ## What gets converted
 
@@ -34,8 +33,14 @@ For a different Blender executable, build Grenville first, then run `python3 -B 
 | `assets/grenville.glb` | 59 named rigid parts, including all twelve firearms, the axe, moving weapon parts, three pines, scenery, lodge props, the ATV, pickups and four drone components. |
 | `assets/actor00.glb` through `actor09.glb` | Ten survivor meshes from Polygon Generic and Polygon Shops, head attachments, original skin weights and retargeted female or male animation clips. Their order matches the wardrobe. |
 | `assets/actor10.glb` | Ground robot mesh and the common 50-joint rig. The game adds attack poses, the visor, armor and weapons. The flying drone keeps its rigid rotors. |
+| `assets/arms.glb` | The first-person arm mesh from `Character_FPSHands_01` with separately articulated glove fingers, 62 joints, a winter coat and 31 clips. |
+| `assets/sights.glb` | Five generated parts for a rear notch, rear aperture, front blade and two paint inserts. The mount origin marks the top of the blade, the notch lip or the centre of the aperture. |
 
-The explicit catalog in `tools/import_assets.py` selects the assets used by Grenville. It rejects missing or ambiguous source filenames. The script never reads a built Unity player, controller, prefab, scene or script. Source FBXs, OBJ files, texture sources and project metadata remain outside Grenville. The existing first-person gloves, sleeves, casings and other game-authored parts live separately in `assets/equipment.glb`. This pass leaves audio, interface art and particle textures in place.
+The explicit catalog in `tools/import_assets.py` selects the assets used by Grenville. It rejects missing or ambiguous source filenames. The script never reads a built Unity player, controller, prefab, scene or script. Source FBXs, OBJ files, texture sources and project metadata remain outside Grenville. Grenville loads the cartridge, shotgun shell and core from the existing `assets/equipment.glb`.
+
+The first-person source omits the unweighted jaw. The importer checks the remaining bind points and parents and maps weights by joint name. The coat bands follow the arms in the rest pose. The source glove groups the middle, ring and little fingers. `glove_digits` replaces that strip on each hand, reuses the middle finger chain and adds three joints each for the ring and little fingers. The new chains inherit the middle finger's clip rotations for actions such as throwing. Grenville poses each digit separately when holding a gun. The seven-edge seam check guards against changes in the source glove topology.
+
+For each gun, `src/motion.c` defines grip and sight offsets as fractions of the converted length and sight height in metres. After changing a gun mesh, inspect those offsets in the rendered view and run `zig build test` and `zig build test-editor`.
 
 ## What needed attention
 
@@ -45,13 +50,13 @@ The explicit catalog in `tools/import_assets.py` selects the assets used by Gren
 4. **Skinning.** Resolve the Synty armature and check the rest hierarchy and joint locations against the reference within one millimetre. Convert rest points to metres with the character facing negative Z. Use parent-relative rest offsets and inverse bind matrices. Preserve original vertex indices across splits for normals and UVs. Keep the four strongest influences per vertex, renormalize and reject unweighted vertices. Hair, hats and beards arrive as separate head-local meshes and receive full Head weight.
 5. **Retargeting.** The Kevin Iglesias motion files have different names, bone rolls and a 100-fold root scale. Map the major limbs, spine, clavicles and finger groups explicitly. Transfer each joint's rest-relative world rotation into the destination basis, then recover parent-relative rotations. Keep the destination bone lengths. Use the motion scale correction for the falling body's hip height. Remove world travel, keep the feet near the floor during grounded motion and let Grenville move the collision body.
 6. **Baking.** Sample at 30 Hz with both endpoints. Keep adjacent quaternion signs consistent. Export linear translation and rotation tracks into one indexed, single-primitive skinned mesh with embedded textures. Each rig has 31 named clips, including directional locomotion, jumps, falling, landings, hits, downing, melee, throws, grips and three firearm families. Mesh variants can share identical motion data through Fieldwork.
-7. **Validation.** `./build/grenville --check-assets assets` decodes the rigid library, then decodes every rig and creates its local motion cache. It uses the same clip names, upper-body and finger masks, and four limb bindings as gameplay. At the midpoint of each clip it checks scale, solves each limb back to its current contact within one millimetre and finishes a skin palette. This catches import mistakes. Real gameplay grips can still hit reach limits.
+7. **Validation.** `./zig-out/bin/grenville --check-assets assets` decodes the rigid library, then decodes every rig and creates its local motion cache. It uses the same clip names, upper-body and finger masks, and four limb bindings as gameplay. At the midpoint of each clip it checks scale, solves each limb back to its current contact within one millimetre and finishes a skin palette. This catches import mistakes. Real gameplay grips can still hit reach limits.
 
 ## Inspect the result
 
-Run `./Play.sh --characters`. Use **A** and **D** to choose a model. Press **F12** and select **Animation** in the bottom bar or click the character. The arrows step through clips. Play, scrub, change the rate, turn the model and select a joint to see its axes. Orange bars show the upper-body mask. The solved preview layers finger grips on firearm clips. Use **Show base** to inspect the original baked motion. F12 returns to the viewer and Escape exits it.
+Run `zig build run -- --characters`. Use **A** and **D** to choose a model. Press **F12** and select **Animation** in the bottom bar or click the character. The arrows step through clips. Play, scrub, change the rate, turn the model and select a joint to see its axes. Orange bars show the upper-body mask. The solved preview layers finger grips on firearm clips. Use **Show base** to inspect the original baked motion. F12 returns to the viewer and Escape exits it.
 
-Use `./Play.sh --preview 9` to check two moving teammates with actual weapon grips, and `./Play.sh --preview 26` for robot attachments. The normal F12 lighting editor stays available in the game. Fieldwork restricts its animation workspace to offline sessions.
+Use `zig build run -- --preview 9` to check two moving teammates with actual weapon grips, and `zig build run -- --preview 26` for robot attachments. The normal F12 lighting editor stays available in the game. Fieldwork restricts its animation workspace to offline sessions.
 
 ## Could Fieldwork automate FBX import?
 

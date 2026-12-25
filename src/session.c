@@ -78,7 +78,7 @@ static void command(Wire *b, Cmd *c)
        abs(c->move) <= 1 && abs(c->strafe) <= 1 && fabsf(c->pitch) <= 1.55 && (unsigned)c->role < 3 &&
        (unsigned)c->avatar < 10 && (unsigned)c->slot <= 5 && (unsigned)c->buy < ITEMS && (unsigned)c->run <= 1 &&
        (unsigned)c->fire <= 1 && (unsigned)c->ads <= 1 && (unsigned)c->use <= 1 && (unsigned)c->toss <= 1);
-   c->actions &= USE | BASH | JUMP | RELOAD | DOWN | UP | DROP | READY | CANCEL | PUSH;
+   c->actions &= USE | BASH | JUMP | RELOAD | DOWN | UP | DROP | READY | CANCEL | PUSH | DROP_WEAPON;
 }
 
 // Each recipient gets a self-contained snapshot, including only their private
@@ -90,12 +90,22 @@ static float fixed(Wire *b, float x, float scale)
    number(b, (uint16_t)(int16_t)roundf(clamp(x * scale, -32767, 32767)), 2);
    return x;
 }
+// Trigger edges carry floats, held fire uses compact movement samples. Give
+// both the same representable angles before predicting a guest's aimed shot.
+enum { ANGLE_SCALE = 10000 };
+static void sight_angles(Cmd *c)
+{
+   // Rounding to 3.1416 would wrap to the opposite side on the next encode.
+   float limit = floorf(PI * ANGLE_SCALE);
+   c->yaw = clamp(roundf(remainderf(c->yaw, 2 * PI) * ANGLE_SCALE), -limit, limit) / ANGLE_SCALE;
+   c->pitch = roundf(c->pitch * ANGLE_SCALE) / ANGLE_SCALE;
+}
 // Fieldwork includes recent inputs for loss recovery. Keep the repeated part
 // to ten bytes including the run id. Actions travel only on the ordered stream.
 static void motion(Wire *b, Cmd *c)
 {
-   c->yaw = fixed(b, remainderf(c->yaw, 2 * PI), 10000);
-   c->pitch = fixed(b, c->pitch, 10000);
+   c->yaw = fixed(b, remainderf(c->yaw, 2 * PI), ANGLE_SCALE);
+   c->pitch = fixed(b, c->pitch, ANGLE_SCALE);
    unsigned axes = number(b, (c->move + 1) * 3 + c->strafe + 1, 1);
    unsigned buttons = number(b, c->run | (c->fire << 1) | (c->ads << 2) | (c->use << 3) | (c->toss << 4), 1);
    VALID(axes < 9 && buttons < 32 && fabsf(c->pitch) <= 1.55f);
@@ -281,7 +291,8 @@ static void visual(Wire *b, Effect *e)
    P(e->b);
    I(e->kind);
    e->sound = (int8_t)number(b, e->sound, 1);
-   VALID(e->sound >= -1 && e->sound < SOUNDS && e->kind <= 7);
+   VALID(e->sound >= -1 && e->sound < SOUNDS && e->kind <= FX_SMOKE);
+   VALID(e->kind < FX_BULLET || fabsf(dot(e->b, e->b) - 1) < .01f);
 }
 void close_net(App *g)
 {
@@ -303,7 +314,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e4909,
+       .protocol = 0x474e490a,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -496,6 +507,8 @@ static void snapshot(App *g, fw_net_message_t *e)
       build_lodge(g, next.count);
       guest_acoustics(g, next.phase != LOBBY);
       memset(g->fx, 0, sizeof g->fx);
+      if (g->game)
+         fw_decals_clear(g->game->level);
       memset(&mp->prediction, 0, sizeof mp->prediction);
       memset(mp->pages, 0, sizeof mp->pages);
       mp->requests[0] = (Requests){0};
@@ -860,6 +873,8 @@ void send_cmd(App *g, Cmd c)
    }
    if (!g->connected)
       return;
+   if (c.ads)
+      sight_angles(&c);
    Multiplayer *mp = &g->mp;
    Requests *q = &mp->requests[0];
    bool lobby = g->m.phase == LOBBY;
@@ -1012,6 +1027,23 @@ static bool check_wire(App *g)
    client_tick(g, (Cmd){0});
    VERIFY(fabsf(self(g)->pos.z - m.player[1].pos.z) < .005 && g->mp.prediction.feedbackCount == 1);
    VERIFY(held(self(g))->ammo == 6 && self(g)->shots == 18);
+   for (int i = -8; i <= 8; i++)
+   {
+      Cmd aimed = {.yaw = i * PI / 8, .pitch = i * .186513f, .ads = 1, .fire = 1};
+      sight_angles(&aimed);
+      Cmd decoded = {0};
+      Wire sample = {{msg.data, sizeof msg.data, 0, false}, false};
+      motion(&sample, &aimed);
+      sample.reading = true;
+      sample.stream.pos = 0;
+      motion(&sample, &decoded);
+      VERIFY(!sample.stream.bad && decoded.yaw == aimed.yaw && decoded.pitch == aimed.pitch);
+   }
+   *held(self(g)) = equip(BENELLI);
+   self(g)->load = .28f;
+   g->mp.prediction.cooldown = 0;
+   client_tick(g, (Cmd){.actions = DOWN, .ads = 1});
+   VERIFY(self(g)->aim && self(g)->kick > 0 && self(g)->load == .28f);
    // Fold redundant movement into one sample. Delayed movement must never
    // carry a purchase, repeat a trigger edge or re-arm an expired input.
    fw_net_message_t input = {.kind = FW_NET_INPUT, .tick = 4};
@@ -1029,13 +1061,20 @@ static bool check_wire(App *g)
    host_command(g, 1, &input);
    apply_command(g, 1);
    VERIFY(!g->cmd[1].move && !g->cmd[1].fire);
-   Request push = {.run = m.run, .id = 123, .cmd = {.actions = PUSH | FREE, .toss = 1}};
+   Request push = {.run = m.run, .id = 123, .cmd = {.actions = PUSH | DROP_WEAPON | FREE, .toss = 1}};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    request(&data, &push);
    Wire reader = {{input.data, data.stream.pos, 0, false}, true};
    Request decoded = {0};
    request(&reader, &decoded);
-   VERIFY(fw_net_done(reader.stream) && decoded.cmd.actions == PUSH && decoded.cmd.toss);
+   VERIFY(fw_net_done(reader.stream) && decoded.cmd.actions == (PUSH | DROP_WEAPON) && decoded.cmd.toss);
+   Effect mark = {v(-2, 1.3f, -14.84f), v(0, 0, 1), FX_MOLOTOV, 4, 0}, received = {0};
+   data = (Wire){{input.data, sizeof input.data, 0, false}, false};
+   visual(&data, &mark);
+   reader = (Wire){{input.data, data.stream.pos, 0, false}, true};
+   visual(&reader, &received);
+   VERIFY(fw_net_done(reader.stream) && received.kind == FX_MOLOTOV && received.sound == 4);
+   VERIFY(received.a.z == mark.a.z && received.b.z == 1);
    Requests *q = &g->mp.requests[1];
    Request r = {.id = 1, .run = 7, .cmd = {.buy = FRAG}};
    VERIFY(enqueue(q, r) && !enqueue(q, r));

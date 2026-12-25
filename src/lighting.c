@@ -346,6 +346,6 @@ bool lighting_save_map(Lighting *l)
    l->mapHash = fingerprint(text);
    l->revision++;
    l->map = l->saved = l->draft;
-   l->status = "Map saved. Run make package to ship.";
+   l->status = "Map saved. Run zig build package to ship.";
    return true;
 }

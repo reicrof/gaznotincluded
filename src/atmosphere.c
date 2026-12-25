@@ -11,11 +11,13 @@ static fw_volume_t bank(const App *g, V center, V size, float strength)
 {
    fw_volume_t fog = fw_volume_fog(center, size);
    const LightSettings *settings = lighting_current(g);
-   int lit = lighting_powered(g);
-   V delta = sub(settings->fog[lit], lighting_defaults.fog[lit]);
-   fog.tint = add(v(.122f, .205f, .322f), delta);
+   bool lit = lighting_powered(g);
+   fog.shape = FW_VOLUME_BOX;
+   fog.shader = g->mist;
+   fog.tint = mul(settings->fog[lit], lit ? 1.45f : .64f);
    fog.extinction = strength * settings->density;
-   fog.sun_scattering = .036f * settings->density;
+   fog.sun_scattering = .011f * settings->density;
+   fog.spot_scattering = .36f;
    return fog;
 }
 
@@ -24,7 +26,7 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    const App *g = ctx->state;
    const Match *m = &g->m;
    float t = (g->now + ctx->alpha) * DT, wind = gust(t);
-   // The renderer culls to ten visible volumes in submission order.
+   // The renderer takes the first FW_MAX_VISIBLE_VOLUMES in view.
    // Give the closest grenade fields priority. Particles remain on every field.
    fw_volume_t *list = fw_alloc_push_struct_array(ctx->frame, fw_volume_t, FIELDS + 18);
    int n = 0;
@@ -42,6 +44,7 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       plume.params[0] = smoke ? .44f : .94f;
       plume.params[2] = .12f;
       plume.params[3] = i * 1.7f;
+      plume.spot_scattering = .16f;
       int j = n++;
       float d = len(sub(plume.center, viewer));
       while (j > 0 && len(sub(list[j - 1].center, viewer)) > d)
@@ -52,16 +55,18 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       list[j] = plume;
    }
    V moon = scene->environment->sun.direction;
-   for (int j = -1; j <= 1; j += 2)
+   // The wind moves the density inside the banks. Keep their edges away
+   // from the lodge and feather the overlap out in the trees.
+   for (int side = -1; side <= 1; side += 2)
    {
-      fw_volume_t fog = bank(g, v(1.8f * sinf(.23f * t + j), .49f, j * 19.3f), v(9, .96, 3.8), .10f + .045f * wind);
-      fog.shader = FW_VOLUME_PLUME;
-      fog.params[0] = .085f;
-      fog.params[1] = 1.18f;
-      fog.params[2] = .41f;
-      fog.params[3] = j * 3.f;
-      fog.extinction *= 1.85f;
-      list[n++] = fog;
+      // A little suspended snow above the ground fog catches each moving
+      // porch light. Its cone and shadows come from the actual lamp.
+      fw_volume_t porch = bank(g, v(0, 1.5f, 21.5f * side), v(19, 3.6f, 6.3f), .068f + .035f * wind);
+      porch.params[0] = .10f;
+      porch.spot_scattering = .65f;
+      list[n++] = porch;
+      list[n++] = bank(g, v(33 * side, .72f, 0), v(14.9f, 2.45f, 42), .076f + .032f * wind);
+      list[n++] = bank(g, v(0, .72f, 35 * side), v(43, 2.45f, 13.5f), .072f + .032f * wind);
    }
    fw_volume_t hearth = fw_volume_smoke(v(-6.10, 1.47, 0), v(.66, 1.46, 1.31));
    hearth.extinction = .49;
@@ -84,22 +89,10 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       shaft.sun_scattering = .23f;
       list[n++] = shaft;
    }
-   for (int side = -1; side <= 1; side += 2)
-   {
-      float drift = 2.7f * sinf(.17f * t + side);
-      list[n++] = bank(g, v(27 * side, .6f, drift), v(7.5, 1.75, 29), .077f + .038f * wind);
-      list[n++] = bank(g, v(drift, 1.16f, 31 * side), v(32, 2.36, 8), .086f + .036f * wind);
-   }
    fw_volume_t chimney = fw_volume_smoke(v(-6.5, 10.97, 0), v(1.26, 2.4, 1.46));
    chimney.tint = v(.087, .121, .177);
    chimney.params[2] = .4f + .48f * wind;
    list[n++] = chimney;
-   for (int i = -1; i <= 1; i += 2)
-   {
-      fw_volume_t shaft = fw_volume_shaft(v(i * 9.3, 9, 26.0), moon, 8.94, 2.9f, 0);
-      shaft.sun_scattering = .25f;
-      list[n++] = shaft;
-   }
    scene->volumes = (fw_volume_draw_t){list, n, t};
 }
 

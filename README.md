@@ -1,6 +1,6 @@
 # Gaz Not Included • Grenville
 
-Internal Fieldwork playtest for Linux x86-64. Run `./Play.sh` in this folder to open the menu, or `./Play.sh --solo` to spawn as Support. The packaged game needs Vulkan and zlib. Keep the executable, shaders and assets together. The game uses the Fieldwork preference directory for local settings.
+Internal Fieldwork playtest for Linux x86-64. From the source checkout, run `zig build run` to open the menu or `zig build solo` to spawn as Support. In the extracted package, run `./grenville` or `./grenville --solo` from the Grenville folder. The packaged game needs a Vulkan driver. Keep the executable, shaders and assets together. The game uses the Fieldwork preference directory for local settings.
 
 ## First run
 
@@ -16,6 +16,7 @@ Face north at spawn. After five seconds, reset the breaker beside the far door a
 | R, wheel or number keys | Reload, switch inventory slot |
 | E | Use, pick up, revive, board or leave ATV |
 | Hold E | Grab or drag furniture |
+| G | Drop the equipped gun or axe at your feet. Aim at it and press E to pick it up. |
 | Hold Q for 0.4 s and release | Toss one item or throw a held prop |
 | Tap Q while aiming at the ATV | Shove it from the ground. The item stays in your hand. |
 | WASD and Space on ATV | Drive, steer and brake |
@@ -33,9 +34,9 @@ Start a solo game and press **F12**. Solo play pauses while you edit. In multipl
 
 ### Ship the lighting with the map
 
-1. Run `./Play.sh --solo` in the source checkout and press **F12 → Lighting**. To publish an earlier personal save, click **Load local** first. Review both grid states.
+1. Run `zig build solo` in the source checkout and press **F12 → Lighting**. To publish an earlier personal save, click **Load local** first. Review both grid states.
 2. Click **Save map defaults**. This writes the whole preview to [maps/grenville.lighting](maps/grenville.lighting), including both ambient brightness levels and fog colors, moonlight, fog density and all 18 sources. The preview power switch stays temporary. The file is ready to commit with the map.
-3. Run `make package`. This validates the map file and includes it in `dist/Grenville-linux-x86_64.tar.gz`. Lighting edits alone require no recompilation. The packaged game has personal saves only.
+3. Run `zig build package`. This validates the map file and includes it in `dist/Grenville-linux-x86_64.tar.gz`. Lighting edits alone require no recompilation. The packaged game has personal saves only.
 
 Each map save creates a new revision. Everyone starts that revision with the published lighting, including returning players. A personal save made for this exact map file applies on later launches until the map changes. Older personal saves remain available through **Load local**.
 
@@ -43,7 +44,15 @@ The source build and Linux package share `$XDG_DATA_HOME/Grenville/GazNotInclude
 
 ## Weapons, supplies and transport
 
-Each firearm has its own recoil, sight transition and zoom. The hunting rifle and M107 use higher magnification with slower mouse movement. The support hand follows the magazine, chamber or charging handle. Pistol and rifle reloads swap in a richer magazine. Shotguns load one shell at a time and can fire between insertions. The small bars below the ammo counter show each pocket or the shotgun shell supply. A white cross confirms a hit and a red one confirms a kill on the host.
+Dropping a weapon on foot leaves its loaded rounds and reserves intact. Anyone with a free slot who doesn't already carry that weapon can take it. The host awards it to the first successful pickup.
+
+Bullets chip fixed surfaces, frag grenades leave blast marks, smoke canisters leave dust and Molotovs leave a glowing scorch. These marks fade over time. They are cosmetic effects, so a late joiner can see an active fire without seeing its original scorch.
+
+Each firearm has its own draw speed, inertia, recoil, sight transition and zoom. Try a quick turn with the 9mm, then the M249. The heavier gun trails the turn and takes longer to settle when you stop. The hunting rifle and M107 use higher magnification with slower mouse movement.
+
+The support hand opens before reaching for a magazine, closes around it and returns to the fore-end. Reloading an empty magazine-fed gun adds a slide or bolt pull. On a partial reload the hand returns directly to its grip. Shotguns stay raised between shell insertions and can fire between them. The small bars below the ammo counter show each pocket or the shotgun shell supply. A white cross confirms a hit and a red one confirms a kill on the host.
+
+When aiming, put the **top of the front blade** on the target. It lines up with the rear notch or the centre of the rear ring. Firing during the raise completes the transition. Recoil moves the gun straight back along that line. Aimed bullets have no random spread. Each aimed shotgun blast places one pellet on the sight line and spreads the others evenly around it. Hip fire keeps each weapon's usual spread. Nearby cover still blocks shots, and bullets take time to reach moving targets.
 
 An M1911 starts with 35 rounds. Support has an additional empty reserve pocket. A two-core refill fills spare magazines and shell supplies for all carried weapons. You still need to reload. Throw a core toward the front of the dispenser. A visible throw within 1.55 metres is drawn into the intake. The host credits it once, and everyone sees the team total. Hover over unavailable items to see why a purchase would fail. If a teammate spends the balance first, check the new price and retry.
 
@@ -63,9 +72,9 @@ Aim at the front or rear seat to board. The driver steers, and the rear passenge
 
 Use **Host a room**, then share the code shown in the ready room. Guests choose **Join with code**, enter the code and select **Ready**. The host starts when everyone is ready. All players must run the same build. The existing Fieldwork RoomDirectory and transport handle discovery, NAT traversal and relay. Internet rooms depend on the configured directory being reachable. The game does not start a directory or change the service. The host plays and owns the simulation. There is no host migration.
 
-For an existing direct server certificate setup, run `./Play.sh --host --cert /path/cert.pem --key /path/key.pem --port 42000`. On each guest run `./Play.sh --connect HOST --ca /path/ca.pem --port 42000` with a hostname or address covered by that certificate. Keep the host key private.
+For an existing direct server certificate setup, run `zig build run -- --host --cert /path/cert.pem --key /path/key.pem --port 42000`. On each guest run `zig build run -- --connect HOST --ca /path/ca.pem --port 42000` with a hostname or address covered by that certificate. Keep the host key private.
 
-To test relay routing, run `./Play.sh --join CODE --relay --net-stats` with the host’s actual code. The console reports the path Fieldwork established for each peer. Leave out `--relay` for normal room-code routing. Everyone needs the updated game because the network protocol changed.
+To test relay routing, run `zig build run -- --join CODE --relay --net-stats` with the host’s actual code. The console reports the path Fieldwork established for each peer. Leave out `--relay` for normal room-code routing. Everyone needs the updated game because the network protocol changed.
 
 ### Late arrivals and reconnection
 
@@ -99,7 +108,7 @@ The chevron points toward the most imminent attack. Its bar fills as the robot c
 
 ### Five-wave playtest
 
-Run `./Play.sh --playtest` for the automated solo trial. Use `python3 -B tests/coop.py 1 --playtest --threaded` from a built checkout for a real-time local host and guest. The solo simulation processes every 60 Hz tick without waiting for wall time. Both paths preserve the full preparation minute and all four one-minute intermissions. Neither enables debug gear, tops up inventory, grants money, moves actors by script or clears enemies directly.
+Run `zig build playtest` for the automated solo trial. Use `python3 -B tests/coop.py 1 --playtest --threaded` from a built checkout for a real-time local host and guest. The solo simulation processes every 60 Hz tick without waiting for wall time. Both paths preserve the full preparation minute and all four one-minute intermissions. Neither enables debug gear, tops up inventory, grants money, moves actors by script or clears enemies directly.
 
 The Support host walks to the breaker and generator, attempts a core pickup and deposit between waves, and buys ammunition at the dispenser when reserves get low. Each defender aims at visible heads with the starting pistol. The report includes health, ammo, balance, deposits, purchases, time and team results. The driver has precise aim and knows the map. Use human runs to judge difficulty and discoverability.
 
@@ -107,27 +116,42 @@ In a solo five-wave trial the Support player needed 37 shots for 30 kills. The s
 
 ## Source checkout
 
-Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. Override it with `FIELDWORK=/absolute/path`. The Makefile takes an isolated archive of the pinned Fieldwork revision and applies the matching changes in `engine/fieldwork.patch`. It uses the existing Linux SDK dependencies. The patch stays in Grenville’s isolated build directory. The shared checkout stays untouched.
+Use **Zig 0.16.0** on Linux x86-64. Install Git, Bash, tar and patch, then keep a Fieldwork checkout at `../Fieldwork`. Set `FIELDWORK=/absolute/path` or pass `-Dfieldwork=/absolute/path` to use a different checkout.
 
-- `make reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
-- `make test` validates every rig, runs deterministic game checks with both physics modes and completes the five-wave defense.
-- `make test-editor` checks all eleven rigs and the F12 animation inspector, exercises the lighting controls with a temporary map, and checks local saves, publishing, upgrades, fresh installs and invalid files. Run it after changing the Fieldwork pin.
-- `./Play.sh --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
-- `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1 using Fieldwork's development certificates in build/release/local-net. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
+```sh
+zig build
+zig build run
+zig build solo
+```
+
+The first command builds `zig-out/bin/grenville`. The second opens the menu. The third starts solo play. Pass game options after `--`, for example `zig build run -- --preview 24`. To launch an existing build, change into `zig-out/bin` and run `./grenville` or `./grenville --solo`.
+
+Grenville archives the revision pinned in `build.zig`, applies `engine/fieldwork.patch` inside its own Zig cache and runs Fieldwork’s Zig SDK build there. The shared engine checkout stays untouched. Zig fetches SDL3, Mbed TLS and the GLSL compiler on the first build if they are missing from its cache. The engine compiles Grenville’s ground mist alongside its own shaders. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
+
+- `zig build fieldwork` prepares the isolated SDK. `zig build assets` stages the shaders and runtime assets.
+- `zig build playtest` runs a complete five-wave solo game headlessly.
+- `zig build test-network` runs a host and one guest. Use `zig build test-network -- 2 --continuity --threaded` to exercise reconnects. The co-op and editor scripts use Python 3. The networking tests use OpenSSL to create temporary loopback certificates.
+- `zig build reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
+- `zig build test` validates every rig, runs deterministic game checks with both physics modes and completes the five-wave defense.
+- `zig build test-editor` uses offscreen Vulkan rendering and simulated input. It needs a Vulkan device but leaves the desktop and mouse free. It checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, lighting controls, local saves, map publishing, upgrades, fresh installs and invalid files. Run it after changing the Fieldwork pin.
+- `zig build run -- --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
+- `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
 - `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
-- `python3 -B tests/coop.py 9 --impaired --threaded` runs nine guests through the pinned Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering. Direct tests use the same development certificates as the short loopback check.
+- `python3 -B tests/coop.py 9 --impaired --threaded` runs nine guests through the pinned Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering.
 - `python3 -B tests/coop.py 9 --relay` launches the existing Rust binary on loopback with a temporary certificate and configuration. It checks the actual relay path at both ends. The default binary is `../RoomDirectory/target/release/room-directory`. Set `ROOM_DIRECTORY` to override the path. This test requires OpenSSL and does not contact the public service.
-- `python3 -B tests/coop.py 2 --continuity --threaded` admits a guest during combat, interrupts the connection twice and admits a second guest during intermission. It checks revives, retained stats and ammunition, a fresh loadout and a remote ATV shove.
-- `SDL_AUDIODRIVER=dummy ./Play.sh --test --threaded` also loads the 35 clips, tests the stereo and headphone modes, runs the ATV mix and binds a guest acoustic world.
-- `make package` prepares dist/Grenville and its compressed archive.
-- `./Play.sh --preview 1` opens a brief hands-off preview of the snowy lodge. Modes 2–8 show the ready room, first person, survivor selection, combat, store, settings and class selection.
-- `./Play.sh --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire. Preview 26 stages the four special attacks with player damage disabled.
+- `python3 -B tests/coop.py 2 --continuity --threaded` admits a guest during combat, interrupts the connection twice and admits a second guest during intermission. It checks revives, retained stats and ammunition, a fresh loadout, a guest dropping a partially loaded pistol for the host and a remote ATV shove.
+- `SDL_AUDIODRIVER=dummy zig build run -- --test --threaded` also loads the 35 clips, tests the stereo and headphone modes, runs the ATV mix and binds a guest acoustic world.
+- `zig build package` prepares `dist/Grenville` and its compressed archive. Use `zig build package -Doptimize=ReleaseFast` for an optimized game.
+- `zig build run -- --preview 1` opens a brief hands-off preview of the snowy lodge. Modes 2–8 show the ready room, first person, survivor selection, combat, store, settings and class selection.
+- `zig build run -- --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire. Preview 26 stages the four special attacks with player damage disabled.
 
 ## Motion and effects
 
-Run `./Play.sh --characters` to inspect the ten survivors and ground robot. Use **A** and **D** to switch models. Press **F12**, then select **Animation** or click the character. Step through 31 clips, scrub the timeline, turn the model and select individual bones. Press F12 again to return, then Escape to quit.
+Run `zig build run -- --characters` to inspect the ten survivors and ground robot. Use **A** and **D** to switch models. Press **F12**, then select **Animation** or click the character. Step through 31 clips, scrub the timeline, turn the model and select individual bones. Press F12 again to return, then Escape to quit.
 
-Fieldwork renders 50-joint skins and solves contacts. Grenville blends motion by movement direction and speed, then layers upper-body actions and finger grips. Weapon parts move with the hands during reloads. Robot gear follows the solved skeleton. First-person hands keep Grenville's own poses. See `src/characters.c`, `src/motion.c` and `src/effects.c`. Each gun has a trigger grip, a support point, a magazine or chamber location and a muzzle. Changing a cosmetic grip does not change the host's hit tests.
+Fieldwork solves the 50-joint full-body rigs and a separate 62-joint first-person arm rig. Grenville blends motion by movement direction and speed, then layers upper-body actions and finger grips. Robot gear follows the solved skeleton. The first-person rig also handles the axe, punches, frag and smoke grenades, Molotovs, apples and cores.
+
+Tune per-weapon inertia in `src/gear.c`. In `src/motion.c`, a fixed-step spring responds to turns, changes in travel, landings and shots. The renderer interpolates the motion and keeps the sights on the aim axis during ADS. The magazine, chamber, wrist targets and finger poses share one reload clock. `src/characters.c` poses the finger joints before Fieldwork solves the wrists. The host resolves shots in `src/combat.c` independently of cosmetic hand poses.
 
 The two porches use the same layout for the visible timbers, stone bases and physical obstacles. The checks cover both entrances, the shooting surfaces on all twenty posts and bases, and a player walking into a post. The fine decorative hardware has no separate colliders.
 
@@ -135,7 +159,7 @@ Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaura
 
 Near the generator, listen for the motor to drop an octave as it fades out during a power cut. It spins back up after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
 
-The scene uses Fieldwork particles for windblown snow, low mist, smoke, flames, sparks, dust and pickups. Moonlight changes over time. Lanterns, the hearth and the Engineer's flashlight provide local lighting. Some lights cast dynamic shadows to keep the rendering cost down.
+Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with the SDK's `glslc`. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
 
 ## Playtest scope
 

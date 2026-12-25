@@ -493,7 +493,7 @@ static void settings(App *g)
        !spatial_mode(g, !g->headphones))
       message(g, "Spatial audio unavailable");
    bodytext(g, x, y + 510, 16, MUTE, "WASD   Move      Shift   Sprint      Space   Jump      R   Reload");
-   bodytext(g, x, y + 535, 16, MUTE, "E   Use / grab      Q   Hold to throw      1-5   Change slot");
+   bodytext(g, x, y + 535, 16, MUTE, "E   Use / grab     G   Drop weapon     Q   Hold to throw     1-5   Slot");
    bodytext(g, x, y + 560, 16, MUTE, "Left   Attack      Middle   Melee      Right   Aim");
    if (button(g, x, y + 591, 520, 48, "Done", true))
       go(g, g->back);
@@ -701,7 +701,7 @@ static void hud(App *g, const fw_view_t *view)
       center(g, x, 96, 16, SEA, "%s", g->receipt);
    if (m->phase == WAVE)
       threat(g, x, y);
-   if (g->ads < .84)
+   if (g->ads < ADS_ALIGNED)
    {
       for (int i = 0; i < 4; i++)
       {

@@ -168,6 +168,11 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          c->slot = k - FW_KEY_1 + 1;
       if (k == FW_KEY_Q)
          c->actions |= PUSH;
+      if (k == FW_KEY_G)
+      {
+         c->actions |= DROP_WEAPON;
+         g->aiming = false;
+      }
       if (k == FW_KEY_R)
       {
          c->actions |= RELOAD;

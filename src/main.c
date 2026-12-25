@@ -57,7 +57,8 @@ static bool init(fw_game_t *game)
    if (!g->opts.headless)
       fw_game_preferences_path("Grenville", "GazNotIncluded", "lighting.txt", lighting_path, sizeof lighting_path);
    lighting_init(&g->lighting, lighting_path);
-   if (!fw_particles_create(game->level, (fw_particle_limits_t){24576, 4096}, &g->particleTick))
+   if (!fw_particles_create(game->level, (fw_particle_limits_t){24576, 4096}, &g->effectTick) ||
+       !fw_decals_create(game->level, 768, &g->effectTick))
       return false;
    if (!g->opts.headless && !media(g))
       return false;
@@ -164,7 +165,7 @@ static void update(fw_game_t *game, bool paused)
    if (g->lighting.open && !g->net)
       return;
    g->now++;
-   g->particleTick++;
+   g->effectTick++;
    g->time += DT;
    if (g->opts.characters)
    {
@@ -296,6 +297,8 @@ static void update(fw_game_t *game, bool paused)
          g->fx[i].time -= DT;
    float response = handling[held(local)->type].aimRate;
    g->ads += (local->aim - g->ads) * (local->aim ? response : .30f);
+   if (local->aim && local->kick > 0)
+      g->ads = 1;  // An early trigger during raise must still be sighted.
    visuals_tick(g);
    if (g->audio)
       sound(g);

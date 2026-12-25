@@ -4,21 +4,21 @@
 // depth goes toward the muzzle, height is measured down from the sight line.
 typedef struct
 {
-   float grip, drop, support, under, mag, well, bore;
+   float grip, drop, support, under, mag, well, bore, gripX;
 } Stock;
 static const Stock stock[AXE + 1] = {
     [PISTOL] = {.218, .412, .235, .423, .205, .518, .079},
-    [NINE] = {.197, .404, .218, .407, .189, .502, .114},
+    [NINE] = {.261, .404, .218, .407, .189, .502, .114},
     [SNUB] = {.173, .462, .2, .47, .19, .51, .125},
-    [UZI] = {.383, .34, .67, .188, .394, .41, .123},
-    [AK] = {.308, .188, .648, .089, .49, .213, .063},
-    [M4] = {.32, .194, .655, .11, .478, .206, .078},
-    [SAW] = {.32, .18, .672, .14, .496, .19, .074},
-    [SNIPER] = {.215, .128, .543, .057, .401, .143, .033},
-    [HUNT] = {.255, .1, .572, .059, .414, .079, .018},
-    [BENELLI] = {.286, .119, .606, .08, .409, .118, .046},
-    [DOUBLE] = {.255, .095, .528, .059, .349, .09, .042},
-    [FIELD] = {.26, .116, .542, .06, .394, .098, .016},
+    [UZI] = {.367, .34, .67, .188, .394, .41, .123},
+    [AK] = {.282, .183, .648, .089, .49, .213, .063, -.015},
+    [M4] = {.328, .194, .655, .11, .478, .206, .078, -.006},
+    [SAW] = {.32, .18, .672, .14, .496, .19, .074, -.01},
+    [SNIPER] = {.274, .128, .543, .057, .401, .143, .033, -.018},
+    [HUNT] = {.245, .089, .572, .059, .414, .079, .018, -.004},
+    [BENELLI] = {.313, .119, .606, .08, .409, .118, .046, -.008},
+    [DOUBLE] = {.25, .086, .528, .059, .349, .09, .042},
+    [FIELD] = {.237, .094, .542, .06, .394, .098, .016, -.006},
     [AXE] = {.158, .123, .341, .121, .34, .12, .04}};
 static float ease(float t)
 {
@@ -66,103 +66,134 @@ static V socket(Pose3 p, float x, float y, float z)
 typedef struct
 {
    Pose3 hand[2];
-   float squeeze;
-   bool supportPistol;
+   Pose3 sightBase;
 } Aim;
-static Aim weapon(Models *m, Pose3 p, int id, float scale, float reload, float kick, float sweep, float lift)
+
+typedef struct
+{
+   float time, lift, reach, rack, exchange, insert, seat;
+   bool cycle;
+} Reload;
+
+// Keep the weapon, fingers and detachable parts on the same action clock.
+// Release, seating and bolt motion coincide with the three existing cues.
+static Reload reload_pose(const Gear *gear, float t, bool feeding, bool more)
+{
+   int id = gear->type;
+   bool shell = id >= BENELLI && id <= FIELD;
+   float raised = feeding ? 1 : ramp(t, 0, .24f);
+   float lower = more ? 0 : ramp(t, .76f, 1);
+   float reach = feeding ? 1 : ramp(t, .035f, .205f);
+   bool magazine = id >= PISTOL && id <= HUNT && id != SNUB;
+   bool cycle = magazine && !gear->ammo;
+   float rack = cycle ? ramp(t, .63f, .76f) * (1 - ramp(t, .86f, .96f)) : 0;
+   return (Reload){
+       .time = t,
+       .cycle = cycle,
+       .lift = raised * (1 - lower),
+       .reach = reach * (cycle || shell || id == SNUB ? 1 - lower : 1 - ramp(t, .65f, .87f)),
+       .rack = rack,
+       .exchange = magazine ? ramp(t, .20f, .385f) * (1 - ramp(t, .425f, .59f)) : 0,
+       .insert = ramp(t, .34f, .59f) * (1 - ramp(t, .65f, .8f)),
+       .seat = ramp(t, .56f, .60f) * (1 - ramp(t, .60f, .71f))};
+}
+
+static Aim weapon(Models *m, Pose3 p, int id, float scale, Reload r, float kick, float sweep, float lift)
 {
    bool shortGun = id <= SNUB, shell = id >= BENELLI && id <= FIELD;
    Stock fit = stock[id];
    float length = (id == AXE ? .745f : item[id].length) * scale;
-   float rotate = sin(PI * reload);
-   float exchange = ramp(reload, .21, .44) * (1 - ramp(reload, .51, .74));
-   float reach = ramp(reload, .05, .23) * (1 - ramp(reload, .76, .98));
-   float bolt = kick * kick + sin(PI * ramp(reload, .73, .94));
+   float reload = r.time, exchange = r.exchange;
+   float bolt = kick * kick + r.rack * ramp(reload, .76f, .827f) * (1 - ramp(reload, .84f, .885f));
    if (id == AXE)
       p = tilt(p, .99 + .39 * lift - sweep * 1.13);
    Pose3 obj = uniform(p, length);
    mesh(m, id, obj);
    // The support hand carries the detached magazine out and back.
-   Pose3 mag =
-       shift(p, (id == SAW ? -.12f : -.042f) * exchange, -(shortGun ? .164f : .245f) * exchange, -.063 * exchange);
+   float detached = ease(exchange * 1.6f - .6f);
+   float arc = detached * sinf(PI * ramp(reload, .25f, .57f));
+   Pose3 mag = shift(
+       p,
+       -(id == SAW ? .14f : .085f) * arc,
+       -(shortGun ? .19f : .265f) * exchange,
+       (shortGun ? -.056f : .027f) * exchange - .065f * arc);
+   mag = bank(mag, -.17f * detached);
    if (id == AK)
-      mag = tilt(mag, -.24f * exchange);
+   {
+      Pose3 pivot = shift(mag, 0, -.09f * length, .55f * length);
+      mag = shift(tilt(pivot, -.35f * ease(exchange * 3)), 0, .09f * length, -.55f * length);
+   }
    mesh(m, id + 50, uniform(mag, length));
    Pose3 slide = shift(p, 0, 0, -bolt * (shortGun ? .034 : .065));
    if (id == DOUBLE)
    {
       // Open the barrels about the hinge under the breech.
       Pose3 hinge = shift(p, 0, -.052f * length, .413f * length);
-      slide = shift(tilt(hinge, -rotate * .41), 0, .052f * length, -.413f * length);
+      slide = shift(tilt(hinge, -r.lift * .41), 0, .052f * length, -.413f * length);
    }
+   float fetch = 1 - ramp(reload, .2f, .37f) + ramp(reload, .65f, .8f);
+   V pocket = sub(add(mul(p.x, -.075f * fetch), mul(p.y, -.135f * fetch)), mul(p.z, shell ? .09f * fetch : 0));
    if (id == SNUB)
    {
-      slide = shift(p, -rotate * .047, 0, 0);
-      if (reload > .16f && reload < .65f)
+      slide = shift(p, -r.lift * .062f, 0, 0);
+      if (reload > .22f && reload < .62f)
       {
-         float insert = ramp(reload, .16f, .63f);
          for (int chamber = 0; chamber < 6; chamber++)
          {
             float angle = chamber * PI / 3;
-            Pose3 brass = shift(slide, .013 * cosf(angle), -.052 + .013 * sinf(angle), .043 + .074 * insert);
+            Pose3 brass = shift(slide, .013 * cosf(angle), -.052 + .013 * sinf(angle), .043 + .074 * r.insert);
+            brass.origin = add(brass.origin, pocket);
             mesh(m, 90, uniform(tilt(brass, -PI * .5f), .032));
          }
       }
    }
    mesh(m, id + 66, uniform(slide, length));
-   Aim out = {.squeeze = kick, .supportPistol = shortGun};
-   Pose3 rightGrip = shift(p, 0, -fit.drop * length, fit.grip * length);
+   // The sights ride the moving assembly on pistols and the break-action.
+   Aim result = {.sightBase = id <= NINE || id == DOUBLE ? slide : p};
+   Pose3 rightGrip = shift(p, fit.gripX * length, -fit.drop * length, fit.grip * length);
    Pose3 leftGrip = shift(
        p,
        shortGun ? -.012f : -.007f,
        -fit.under * length + (shortGun ? -.015 : .008),
        fit.support * length + (shortGun ? .012 : 0));
-   out.hand[0] = tilt(rightGrip, id == AXE ? -.79f : .135f);
+   result.hand[0] = tilt(rightGrip, id == AXE ? -.79f : .135f);
    if (id == AXE)
       leftGrip = tilt(shift(rightGrip, 0, 0, .135 + .028 * lift), -.74);
    float roll = shortGun ? .06 : id == AXE ? .39 : 1.33;
-   if (reach > 0)
+   if (r.reach > 0)
    {
-      V well = socket(mag, -.012, -fit.well * length, fit.mag * length);
+      V well = socket(mag, id == SAW ? -.054f : -.012f, -fit.well * length, fit.mag * length);
       if (id == SNUB)
-         well = socket(slide, -.006, -.062, .026 + .066 * ramp(reload, .16, .63));
+         well = add(socket(slide, -.01f, -.062f, .032f + .074f * r.insert), pocket);
       if (shell)
       {
-         float insert = ramp(reload, .13, .63);
+         float insert = r.insert;
          well = socket(p, -.009, -fit.well * length - .12 * (1 - insert), fit.mag * length - .055 * (1 - insert));
          if (id == DOUBLE)
             well = socket(slide, 0, -.033 * length, .383 * length - .097 * (1 - insert));
-         if (reload > .13 && reload < .67)
+         well = add(well, pocket);
+         if (reload > .2f && reload < .64f)
          {
             Pose3 cartridge = tilt(id == DOUBLE ? slide : p, -1.41);
             cartridge.origin = well;
             mesh(m, 91, uniform(cartridge, .064));
          }
       }
-      leftGrip.origin = fw_lerp(leftGrip.origin, well, reach);
-      roll += ((shell ? .69 : .25) - roll) * reach;
+      leftGrip.origin = fw_lerp(leftGrip.origin, well, r.reach);
+      roll += ((shell ? .69f : .25f) - roll) * r.reach;
+      roll -= .17f * detached;
    }
-   if (!shell && id != SNUB && id != AXE && reload > .62f)
+   if (r.rack > 0)
    {
-      float pull = ramp(reload, .62f, .74f) * (1 - ramp(reload, .89f, 1));
-      V handle = socket(slide, shortGun ? -.012f : -.031f, .016f, (shortGun ? .24f : fit.mag) * length);
-      leftGrip.origin = fw_lerp(leftGrip.origin, handle, pull);
-      roll += (.48f - roll) * pull;
+      float handleZ = shortGun ? .255f : id == M4 ? .327f : id == SAW ? .356f : fit.mag;
+      V handle = socket(slide, shortGun ? -.012f : -.031f, -.009f, handleZ * length);
+      leftGrip.origin = fw_lerp(leftGrip.origin, handle, r.rack);
+      roll += (-1.18f - roll) * r.rack;
    }
-   out.hand[1] = bank(leftGrip, roll);
+   result.hand[1] = bank(leftGrip, roll);
    if (!shortGun && id != AXE)
-      out.hand[1] = tilt(out.hand[1], -.19f * (1 - reach));
-   return out;
-}
-static void glove(Models *m, Pose3 p, int side, Aim aim)
-{
-   if (side < 0)
-      mesh(m, aim.supportPistol ? 93 : 85, p);
-   else
-   {
-      mesh(m, 84, p);
-      mesh(m, 86, shift(p, 0, 0, -aim.squeeze * .008));
-   }
+      result.hand[1] = tilt(result.hand[1], -.19f * (1 - r.reach));
+   return result;
 }
 static V wrist(Pose3 palm, int side)
 {
@@ -171,36 +202,177 @@ static V wrist(Pose3 palm, int side)
    float roll = side < 0 ? clamp(dot(palm.x, up(1)), 0, 1) : 0;
    return socket(palm, side * .009 - .014 * roll, -.027 + .03 * roll, -.082);
 }
-static void sleeve(Models *m, V elbow, V end, V side)
-{
-   V y = sub(end, elbow), z = unit(cross(side, y)), x = unit(cross(y, z));
-   mesh(m, 88, (Pose3){elbow, mul(x, .87), y, mul(z, .87), {0}});
-}
 static float reload_time(const Player *p, int id)
 {
-   if (p->load <= 0)
+   if (p->load <= 0 || (id >= BENELLI && id <= FIELD && p->aim))
       return 0;
    float t = id == APPLE ? 2 : item[id].reload;
    return t > 0 ? clamp(1 - p->load / t, 0, 1) : 0;
 }
-static Pose3 carry(App *g, Pose3 cameraFrame, int id, float kick, float sweep, float load)
+// Mounts are measured from the breech in fractions of the converted gun.
+// Height is the clearance above the receiver, in metres. Both references
+// live on the same axis. The blade ends exactly at the optical centre.
+typedef struct
 {
-   float a = ease(g->ads);
+   float rear, front, height;
+   bool ring;
+} Sight;
+static const Sight sights[FIELD + 1] = {
+    [PISTOL] = {.205, .94, .007, false},
+    [NINE] = {.137, .937, .007, false},
+    [SNUB] = {.403, .949, .007, false},
+    [UZI] = {.128, .787, .013, true},
+    [AK] = {.52, .963, .009, false},
+    [M4] = {.388, .812, .014, true},
+    [SAW] = {.28, .776, .014, true},
+    [SNIPER] = {.31, .806, .014, true},
+    [HUNT] = {.349, .919, .009, false},
+    [BENELLI] = {.379, .94, .014, true},
+    [DOUBLE] = {.415, .961, .013, true},
+    [FIELD] = {.353, .97, .014, true}};
+
+static float view_scale(int id)
+{
+   return id <= SNUB ? 1.02f : .84f;
+}
+
+static float gun_length(int id)
+{
+   return item[id].length * view_scale(id);
+}
+
+static Pose3 sight_mount(Pose3 base, int id, bool front)
+{
+   Sight s = sights[id];
+   float depth = gun_length(id) * (front ? s.front : s.rear);
+   Pose3 mount = shift(base, 0, s.height, depth);
+   // The Uzi aperture is much closer to the eye than a rifle's.
+   return id == UZI && !front ? uniform(mount, .64f) : mount;
+}
+
+static void irons(Models *m, Pose3 base, int id)
+{
+   Pose3 rear = sight_mount(base, id, false);
+   Pose3 front = sight_mount(base, id, true);
+   mesh(m, sights[id].ring ? REAR_RING : REAR_NOTCH, rear);
+   if (!sights[id].ring)
+      mesh(m, REAR_PAINT, rear);
+   mesh(m, FRONT_BLADE, front);
+   mesh(m, FRONT_PAINT, front);
+}
+
+// Exact damped spring over a simulation tick (damping ratio 0.6). X/Y are
+// angular lag in radians, Z measures recoil in multiples of the gun's travel.
+static void spring(WeaponMotion *s, float frequency)
+{
+   float decay = .6f * frequency, wave = .8f * frequency;
+   float damp = expf(-decay * DT);
+   float c = damp * cosf(wave * DT), t = damp * sinf(wave * DT) / wave;
+   s->previous = s->offset;
+   s->offset = add(mul(s->previous, c + decay * t), mul(s->velocity, t));
+   s->velocity = sub(mul(s->velocity, c - decay * t), mul(s->previous, frequency * frequency * t));
+}
+
+static void inertia_tick(App *g, WeaponMotion *s, bool continuous, float kick)
+{
+   Player *p = self(g);
+   int id = held(p)->type;
+   if (!continuous || id < PISTOL || id > FIELD)
+      *s = (WeaponMotion){.yaw = g->yaw, .pitch = g->pitch};
+   if (id < PISTOL || id > FIELD)
+      return;
+   float mass = handling[id].inertia, frequency = 32 - 14 * mass;
+   Gait gait = g->gait[g->me];
+   V travel = mul(gait.travel, gait.speed);
+   V change = continuous ? sub(travel, s->travel) : ZERO;
+   float yaw = remainderf(g->yaw - s->yaw, 2 * PI);
+   float pitch = g->pitch - s->pitch;
+   float strafe = dot(change, right(g->yaw)), advance = dot(change, forward(g->yaw));
+   s->velocity.x -= clamp(yaw, -.2f, .2f) * 12 + .16f * strafe;
+   s->velocity.y -= clamp(pitch, -.2f, .2f) * 10 + .1f * advance;
+   if (continuous && gait.landing == .24f)
+      s->velocity.y -= 1.25f;
+   // A rising edge works for predicted fire and for overlapping automatic shots.
+   if (kick > s->kick)
+      s->velocity.z += 2 * frequency;
+   spring(s, frequency);
+   s->travel = travel;
+   s->yaw = g->yaw;
+   s->pitch = g->pitch;
+   s->kick = kick;
+   s->feeding = p->load > 0 && s->load > 0 && (s->feeding || p->load > s->load);
+   s->load = p->load;
+}
+
+static float draw_duration(int id)
+{
+   return id >= PISTOL && id <= FIELD ? .19f + .16f * handling[id].inertia : .26f;
+}
+
+// Advance presentation only on fixed ticks. Consume an actual stack decrease
+// so a rejected throw or a switch to another slot never plays a release.
+void hands_tick(App *g, bool sameRun)
+{
+   Player *p = self(g);
+   Gear w = *held(p);
+   bool same = sameRun && p->hp && !p->hold && p->seat != 1 && g->hands.slot == p->sel;
+   inertia_tick(g, &g->weaponMotion, same && g->shown == w.type, p->kick);
+   bool throwable = g->shown >= FRAG && g->shown <= FIRE;
+   bool released = same && g->hands.count > w.n && (!w.type || w.type == g->shown) &&
+                   ((throwable && p->cool > 0) || g->hands.toss >= .3f);
+   if (!same || g->shown != w.type)
+   {
+      g->hands.release = 0;
+      g->drawTime = draw_duration(w.type);
+   }
+   if (released)
+   {
+      g->hands.release = .35f;
+      g->drawTime = 0;
+   }
+   if (p->swipe > g->hands.swipe)
+   {
+      g->hands.release = 0;
+      if (!w.type)
+         g->hands.leftPunch = !g->hands.leftPunch;
+   }
+   g->hands.swipe = p->swipe;
+   g->hands.count = w.n;
+   g->hands.slot = p->sel;
+   g->hands.toss = p->throwTime;
+   g->shown = w.type;
+   g->hands.release = fmaxf(0, g->hands.release - DT);
+   g->drawTime = fmaxf(0, g->drawTime - DT);
+}
+
+static Pose3 carry(App *g, Pose3 cameraFrame, int id, V motion, float kick, float sweep, Reload reload)
+{
+   bool gunHeld = id >= PISTOL && id <= FIELD;
+   float load = gunHeld ? reload.lift : 0;
+   // Once the reticle fades, the physical sights alone mark the aim ray.
+   float a = gunHeld ? ramp(g->ads, 0, ADS_ALIGNED) : 0;
+   if (gunHeld && kick > 0 && self(g)->aim)
+      a = 1;  // The muzzle flash is emitted before the next ADS update.
    Handling h = handling[id];
-   float draw = ease(g->drawTime / .26);
+   float draw = ease(g->drawTime / draw_duration(id)) * (1 - a);
    float hip = 1 - a;
    Gait gait = g->gait[g->me];
-   float step = gait.stride, move = gait.weight;
+   float step = gait.stride - h.inertia * .54f, move = gait.weight * (1 - gait.air);
+   float run = move * ramp(gait.speed, 3, 5.8f);
+   float lag = hip * (1 - .68f * load) * (1 - draw);
+   float yaw = lag * clamp(motion.x, -.105f, .105f);
+   float pitch = lag * clamp(motion.y, -.083f, .083f);
+   float recoil = clamp(motion.z, -.21f, 1.24f);
    float breath = .0024f * sinf(g->time * 2.33);
    bool pistol = id <= SNUB;
-   float side = (pistol ? .112 : .157) + sinf(step) * move * .011 + g->swayX;
-   float down = (pistol ? .069 : .091) + .026 * gait.air - breath + .007 * move * cosf(2 * step) - g->swayY;
+   float side = (pistol ? .112 : .157) + sinf(step) * move * .011;
+   float down = (pistol ? .069 : .091) + .026 * gait.air - breath + .007 * move * cosf(2 * step);
    float depth = pistol ? .282 : .036;
    if (id == AXE)
    {
-      depth = .219;
-      down = .125;
-      side = .194;
+      depth = .345;
+      down = .202;
+      side = .159;
    }
    if (!id || id > AXE)
    {
@@ -208,18 +380,50 @@ static Pose3 carry(App *g, Pose3 cameraFrame, int id, float kick, float sweep, f
       down = .127;
       side = .16;
    }
-   float sight = id == SNIPER ? .018f : .0075f;
-   V x = cameraFrame.x, y = cameraFrame.y, d = mul(cameraFrame.z, -1);
+   float sight = gunHeld ? sights[id].height : 0;
+   float thrust = pistol ? .168f : id == AXE ? .118f : .103f;
+   float stride = sinf(step - .65f) * move;
+   float rise = hip * h.rise * recoil;
+   float settle = gunHeld ? sinf(PI * ramp(g->drawTime, 0, .36f * draw_duration(id))) * hip : 0;
+   float spin = -hip * (pistol ? .113f : .156f) + yaw + .014f * hip * stride;
+   float lift = hip * .017f + pitch + rise - draw * .64f - sweep * .19f;
+   float roll = -.037f * hip - .28f * sweep - .21f * draw;
+   if (gunHeld)
+   {
+      spin -= load * (pistol ? .64f : .35f);
+      lift += load * (pistol ? .42f : .31f) + .048f * settle - lag * run * .052f;
+      roll += .53f * yaw - .24f * rise + hip * (.026f * stride - .085f * run);
+      roll -= load * (id == SNUB ? .32f : id >= BENELLI ? .94f : .66f);
+      // Present the loading port toward the eye, then let the wrists absorb
+      // the impact when a magazine or shell seats.
+      float unload = reload.exchange;
+      float pull = reload.rack * ramp(reload.time, .76f, .84f);
+      // Keep the port exposed across consecutive shells. The stock dips
+      // under the feeding hand, then rocks back when the thumb lets go.
+      float feed = id >= BENELLI ? reload.insert : 0;
+      down += .014f * unload - .012f * reload.seat;
+      lift += .047f * reload.seat - .085f * unload + .068f * pull - .04f * feed;
+      roll += .044f * reload.seat + .17f * unload + .43f * reload.rack - .085f * feed;
+      spin += .092f * unload + .16f * reload.rack;
+      depth -= .02f * pull;
+   }
+   // Pivot around the firing hand. A long barrel travels further than the
+   // wrist when the player turns, stops or absorbs a shot.
+   float pivot = gunHeld ? stock[id].grip * gun_length(id) : 0;
    Pose3 gun = shift(
        cameraFrame,
-       hip * side - .093 * sweep + .049 * load,
-       -hip * down - a * sight - .18 * draw + .012 * kick + .025 * load,
-       depth + (.075 * a) + sweep * .168 - kick * h.back);
-   V aim = unit(sub(d, mul(x, hip * (pistol ? .113 : .156) + load * .32f)));
-   gun = frame(gun.origin, unit(cross(aim, y)), y, aim);
-   gun = bank(
-       tilt(gun, hip * .017 + h.rise * kick * kick * (1 - .4 * a) + .294 * load - draw * .64 - sweep * .19),
-       -.54 * load - .037 * hip - .28 * sweep - .21 * draw);
+       hip * (side - .15f * pivot) + .17f * yaw - .093f * sweep + (pistol ? .048f : .024f) * load,
+       -hip * down - a * sight - .18f * draw + .15f * pitch + .012f * recoil * hip + .024f * load,
+       depth + pivot + .075f * a + sweep * thrust - recoil * h.back + load * (pistol ? .035f : .059f));
+   V x = gun.x;
+   gun.x = add(mul(x, cosf(spin)), mul(gun.z, sinf(spin)));
+   gun.z = sub(mul(gun.z, cosf(spin)), mul(x, sinf(spin)));
+   gun = shift(bank(tilt(gun, lift), roll), 0, 0, -pivot);
+   if (id && id <= AXE && g->hands.toss > 0)
+   {
+      float wind = hip * ramp(g->hands.toss, 0, .4f);
+      gun = bank(shift(gun, .035f * wind, .03f * wind, -.04f * wind), -.35f * wind);
+   }
    return gun;
 }
 // Reconstruct the animated barrel only for local presentation. The host's
@@ -230,10 +434,14 @@ V display_muzzle(App *g, V origin)
    int id = held(p)->type;
    if (!id || id > FIELD || !p->hp || len(sub(origin, add(eye(p), mul(look(p), .42)))) > .23f)
       return origin;
-   V d = fw_camera_forward((fw_camera_t){.yaw = g->yaw, .pitch = g->pitch});
-   V x = right(g->yaw);
-   Pose3 gun = carry(g, frame(eye(p), x, cross(x, d), d), id, 1, 0, 0);
-   float length = item[id].length * (id <= SNUB ? 1.02f : .84f);
+   V d = p->aim ? look(p) : fw_camera_forward((fw_camera_t){.yaw = g->yaw, .pitch = g->pitch});
+   V x = right(p->aim ? p->yaw : g->yaw);
+   // A local flash precedes hands_tick. Preview that tick on a copy so the
+   // flash and the gun receive the same impulse exactly once.
+   WeaponMotion motion = g->weaponMotion;
+   inertia_tick(g, &motion, g->shown == id && g->hands.slot == p->sel, .15f);
+   Pose3 gun = carry(g, frame(eye(p), x, cross(x, d), d), id, motion.offset, 1, 0, (Reload){0});
+   float length = gun_length(id);
    return socket(gun, 0, -stock[id].bore * length, length + .025f);
 }
 static void handheld(Models *m, int id, Pose3 hold)
@@ -250,6 +458,90 @@ static void handheld(Models *m, int id, Pose3 hold)
       mesh(m, id == FIRE ? 49 : id == APPLE ? 32 : id == SMOKE ? 34 : 33, obj);
    }
 }
+static fw_ik_target_t grasp(Pose3 palm, int sign, V pole)
+{
+   Pose3 hand = {.origin = wrist(palm, sign), .x = mul(palm.z, -sign), .y = mul(palm.x, sign), .z = mul(palm.y, -1)};
+   return fw_ik_hand_target(hand, ZERO, pole);
+}
+
+// Curl the support fingers across the fore-end. Rotate the wrist back to
+// a vertical grip as it leaves the gun to fetch a magazine or a shell.
+static fw_ik_target_t support_grip(fw_ik_target_t loading, Pose3 gun, int id, Reload r, float sweep)
+{
+   float reach = fmaxf(r.reach, r.rack);
+   float length = gun_length(id);
+   // Slide back along the fore-end to brace a quick melee strike.
+   float brace = fminf(.155f, (stock[id].support - stock[id].mag) * length) * sweep;
+   Pose3 hand = shift(gun, -.071f, -stock[id].under * length - .024f, stock[id].support * length - .027f - brace);
+   hand.x = mul(hand.x, -1);
+   hand.y = mul(hand.y, -1);
+   fw_ik_target_t hold = fw_ik_hand_target(hand, ZERO, loading.pole);
+   hold.position = fw_lerp(hold.position, loading.position, reach);
+   // Clear the receiver on the way to the magazine and again before
+   // catching the bolt. The palm stays locked at each contact.
+   float arc = 4 * (reach * (1 - reach) + r.rack * (1 - r.rack));
+   hold.position = sub(hold.position, mul(gun.x, .078f * arc));
+   float dotProduct = 0;
+   for (int i = 0; i < 4; i++)
+      dotProduct += hold.orientation[i] * loading.orientation[i];
+   float norm = 0;
+   for (int i = 0; i < 4; i++)
+   {
+      float q = (1 - reach) * hold.orientation[i] + reach * (dotProduct < 0 ? -1 : 1) * loading.orientation[i];
+      hold.orientation[i] = q;
+      norm += q * q;
+   }
+   for (int i = 0; i < 4; i++)
+      hold.orientation[i] /= sqrtf(norm);
+   return hold;
+}
+
+static Aim free_hands(Models *m, Pose3 cameraFrame, Pose3 gun, int id, float progress, float sweep, float release)
+{
+   const App *g = m->g;
+   float draw = ease(g->drawTime / .26f);
+   Aim targets = {0};
+   for (int i = 0; i < 2; i++)
+   {
+      float punch = (g->hands.leftPunch == i) ? sweep : 0;
+      int sign = i ? -1 : 1;
+      Pose3 fist = shift(
+          cameraFrame, sign * (.151f - .103f * punch), -.134f + .077f * punch - .155f * draw, .339f + .274f * punch);
+      targets.hand[i] = bank(tilt(fist, .25f - .21f * punch), sign * (.32f + .96f * punch));
+   }
+   if (release > 0)
+   {
+      // Follow through with an open hand. The world pickup owns the item now.
+      float reach = ramp(1 - release, 0, .23f) * ramp(release, 0, .77f);
+      targets.hand[0] = bank(
+          tilt(
+              shift(cameraFrame, .15f - .126f * reach, -.134f + .207f * reach, .34f + .245f * reach),
+              .31f - .64f * reach),
+          .98f * reach);
+      return targets;
+   }
+   if (!id)
+      return targets;
+   float wind = ramp(g->hands.toss, 0, .4f);
+   Pose3 held = bank(tilt(shift(gun, .023f * wind, .044f * wind, -.071f * wind), .34f * wind), -.52f * wind);
+   if (id == APPLE)
+   {
+      // Lift, pause for two bites, then lower the hand before the heal.
+      float lift = ramp(progress, .02f, .24f) * (1 - ramp(progress, .77f, .99f));
+      float bite = sinf(4 * PI * progress) * lift;
+      held = tilt(shift(held, -.126f * lift, .025f * lift, -.161f * lift - .024f * bite), .32f * lift + .08f * bite);
+   }
+   else if (id == FIRE)
+      held = shift(tilt(held, -.18f), .01f, -.024f, 0);
+   targets.hand[0] = held;
+   if (id == CORE)
+      targets.hand[1] = bank(shift(held, -.093f, -.012f, .01f), .96f);
+   else
+      targets.hand[1] = shift(targets.hand[1], -.025f, -.123f, 0);
+   handheld(m, id, held);
+   return targets;
+}
+
 void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
 {
    Player *p = self(g);
@@ -258,18 +550,46 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
       return;
    fw_alloc_t *f = g->game->frame;
    Models m = {.g = g, .capacity = 32, .frame = f, .poses = fw_alloc_push_struct_array(f, Pose3, 32)};
-   float kick = clamp(p->kick / .15, 0, 1), sweep = sinf(p->swipe * PI / .32f);
-   float progress = reload_time(p, id), load = sinf(PI * progress), lift = clamp(p->charge / .7, 0, 1);
+   fw_view_t *overlay = fw_alloc_push_struct(f, fw_view_t);
+   *overlay = *view;
+   overlay->near_clip = .015f;
+   out->first_person = overlay;
+
+   float kick = id >= PISTOL && id <= FIELD ? clamp(p->kick / .15f, 0, 1) : 0;
+   float swing = p->swipe > 0 ? clamp(1 - p->swipe / .32f, 0, 1) : 0;
+   float sweep = sinf(PI * swing);
+   float progress = reload_time(p, id), lift = clamp(p->charge / .7, 0, 1);
+   bool shell = id >= BENELLI && id <= FIELD && p->load > 0 && !p->aim;
+   bool more = shell && held(p)->ammo + 1 < item[id].cap && held(p)->shells > 1;
+   Reload reload = reload_pose(held(p), progress, shell && g->weaponMotion.feeding, more);
+   float release = clamp(g->hands.release / .35f, 0, 1);
    bool pistol = id <= SNUB;
-   V x = view->right;
-   Pose3 cameraFrame = frame(view->camera.eye, x, view->up, view->forward);
-   Pose3 gun = carry(g, cameraFrame, id, kick, sweep, load);
-   Aim targets = {0};
-   if (id && id <= AXE)
+   Pose3 cameraFrame = frame(view->camera.eye, view->right, view->up, view->forward);
+   WeaponMotion *s = &g->weaponMotion;
+   V motion = fw_lerp(s->previous, s->offset, fw_game_alpha(g->game));
+   if (kick == 1)
+      motion = s->offset;
+   Pose3 gun = carry(g, cameraFrame, id, motion, kick, sweep, reload);
+   Aim targets;
+   if (id && id <= AXE && !release)
    {
-      targets = weapon(&m, gun, id, pistol ? 1.02 : .84, progress, kick, sweep, lift);
+      if (id == AXE)
+      {
+         // Keep the raised pose on release. The longer cooldown of a
+         // charged chop distinguishes it from a quick cross-body swing.
+         bool heavy = p->swipe > 0 && p->cool - p->swipe > .7f;
+         if (heavy)
+            lift = 1 - ramp(swing, 0, .47f);
+         float across = heavy ? .098f : .21f;
+         gun = bank(
+             shift(gun, .045f * lift - across * sweep, .043f * lift + .053f * sweep, -.02f * lift),
+             -.26f * lift + (heavy ? .28f : .72f) * sweep);
+      }
+      targets = weapon(&m, gun, id, view_scale(id), reload, kick, sweep, lift);
+      if (id != AXE)
+         irons(&m, targets.sightBase, id);
       float age = (1 - kick) * .15;
-      if (kick > 0 && id != DOUBLE && id != SNUB && id != AXE)
+      if (kick > 0 && id != DOUBLE && id != SNUB)
       {
          Pose3 eject = bank(tilt(gun, age * 30), age * 42);
          eject.origin = socket(gun, .043 + age * 2.6, age * 1.45 - age * age * 6 - .035, pistol ? .115 : .336);
@@ -277,38 +597,43 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
       }
    }
    else
-   {
-      Pose3 hold = shift(gun, 0, id == APPLE ? load * .165 : 0, id == APPLE ? -load * .13 : 0);
-      targets.hand[0] = hold;
-      targets.hand[1] = bank(shift(cameraFrame, -.173, -.146, .36), .32);
-      if (id)
-         handheld(&m, id, hold);
-   }
-   for (int j = 0; j < 2; j++)
-   {
-      if (j && id > AXE)
-         continue;
-      int sign = j ? -1 : 1;
-      Pose3 hand = targets.hand[j];
-      V shoulder = socket(cameraFrame, .17 * sign, -.186, -.087);
-      V pole = socket(cameraFrame, .43 * sign, -.48, .075);
-      fw_ik_chain_t chain;
-      V end = wrist(hand, sign);
-      if (fw_ik_two_bone(shoulder, end, pole, .344, .31, &chain))
-      {
-         // Long stocks can bring the elbow into view. Overlap the two
-         // jacket sections at the bend so the underside stays closed.
-         sleeve(&m, add(chain.joint, mul(unit(sub(end, chain.joint)), .016f)), shoulder, x);
-         sleeve(&m, chain.joint, end, x);
-         glove(&m, hand, sign, targets);
-      }
-   }
-   out->parts = grouped(&m);
-   // Compensate for the view layer missing indirect light from the timber floor.
-   for (unsigned i = 0; i < out->parts.count; i++)
-      m.batch[i].tint = v(1.57, 1.51, 1.43);
-}
+      targets = free_hands(&m, cameraFrame, gun, id, progress, sweep, release);
 
+   HandPose pose = {
+       .item = release ? EMPTY : id,
+       .kick = kick,
+       .reload = progress,
+       .swing = swing,
+       .release = release,
+       .lift = reload.lift,
+       .reach = reload.reach,
+       .rack = reload.rack,
+       .cycle = reload.cycle,
+       .draw = ease(g->drawTime / draw_duration(id)) * (1 - g->ads)};
+   for (int i = 0; i < 2; i++)
+   {
+      int sign = i ? -1 : 1;
+      Pose3 palm = targets.hand[i];
+      // Wrap around the grip, leaving the trigger finger on the outside.
+      palm = shift(palm, .018f * sign, id >= UZI && id <= FIELD ? .003f : .017f, .015f);
+      if (!i && id >= PISTOL && id <= FIELD && !release)
+      {
+         bool stockGrip = id == HUNT || id == FIELD || id == DOUBLE;
+         palm = shift(palm, 0, stockGrip ? .038f : pistol ? .015f : .023f, 0);
+      }
+      pose.wrists[i] = grasp(palm, sign, socket(cameraFrame, .43f * sign, -.48f, .075f));
+   }
+   if (id >= UZI && id <= FIELD && !release)
+      pose.wrists[1] = support_grip(pose.wrists[1], targets.sightBase, id, reload, sweep);
+   skin_arms(g, overlay, &pose, out);
+   out->parts = grouped(&m);
+   for (unsigned i = 0; i < out->parts.count; i++)
+   {
+      const fw_part_t *part = m.batch[i].part;
+      m.batch[i].tint =
+          part == g->model[FRONT_PAINT] || part == g->model[REAR_PAINT] ? v(5, 5, 5) : v(1.57, 1.51, 1.43);
+   }
+}
 // The weapon owns both hand targets, including the moving magazine. The
 // character rig owns limb lengths, skinning and the final world-space sockets.
 static void character(
@@ -365,7 +690,8 @@ static void character(
           tilt(shift(torso, .155, 1.30 + .14 * p->aim, .308 + .116 * sw), pitch * .68 + handling[id].rise * k * k);
       float gunLength = .91f * (id == AXE ? .745f : item[id].length);
       Pose3 gun = shift(grip, 0, stock[id].drop * gunLength, -stock[id].grip * gunLength);
-      aim = weapon(m, bank(gun, -.46 * sinf(load * PI)), id, .91, load, k, sw, clamp(p->charge / .7, 0, 1));
+      Reload reload = reload_pose(&p->gear[p->sel], load, false, false);
+      aim = weapon(m, bank(gun, -.46 * reload.lift), id, .91, reload, k, sw, clamp(p->charge / .7, 0, 1));
    }
    for (int j = 0; j < 2; j++)
    {
@@ -414,9 +740,7 @@ static void character(
       else
          continue;  // Free hands follow the clip.
       V pole = socket(torso, sign * .39f, .95f, -.12f);
-      // In bind space the fingers extend along +/-X and the thumb toward -Z.
-      Pose3 hand = {.origin = wrist(palm, sign), .x = mul(palm.z, -sign), .y = mul(palm.x, sign), .z = mul(palm.y, -1)};
-      actor.goals[j] = fw_ik_hand_target(hand, ZERO, pole);
+      actor.goals[j] = grasp(palm, sign, pole);
    }
    skin_character(m, &actor, mounts);
 }
@@ -476,4 +800,60 @@ V drone_pose(Models *m, const Robot *r)
       mesh(m, 82, blades);
    }
    return socket(base, 0, .075f, .332f);
+}
+
+// Verify the actual mount transforms against the shot pattern, independently
+// of the GPU. Include a moving, recoiling and mid-draw weapon at the ADS gate.
+bool check_sights(void)
+{
+   App *g = calloc(1, sizeof *g);
+   if (!g)
+      return false;
+   bool ok = true;
+   float worst = 0;
+   Models models = {.g = g};  // No render assets needed to compute the transforms.
+   g->gait[0] = (Gait){.air = .8f, .stride = 1.3f, .weight = 1};
+   g->drawTime = .17f;
+   for (int id = PISTOL; id <= FIELD; id++)
+   {
+      Player *p = self(g);
+      p->gear[0] = equip(id);
+      p->aim = 1;
+      for (int i = 0; i < 15; i++)
+      {
+         bool raising = i >= 12;
+         g->ads = raising ? .13f : (i % 2) ? ADS_ALIGNED : 1;
+         p->yaw = .57f * i;
+         p->pitch = -1.51f + 3.02f * i / 14;
+         float kick = raising ? 1 : (i % 3) * .5f;
+         fw_camera_t cam = {.eye = {18, 1.67f, -13}, .yaw = p->yaw, .pitch = p->pitch, .vertical_fov = view_fov(g)};
+         float w = (i % 3 == 0) ? 1280 : (i % 3 == 1) ? 1920 : 2560;
+         fw_view_t view = fw_view_prepare(cam, (fw_viewport_t){w, 1080, w / 1080});
+         Pose3 basis = frame(cam.eye, view.right, view.up, view.forward);
+         Pose3 gun = carry(g, basis, id, v(-.105f, .083f, kick ? 1.24f : -.21f), kick, 0, (Reload){0});
+         Aim aim = weapon(&models, gun, id, view_scale(id), (Reload){0}, kick, 0, 0);
+         for (int j = 0; j < 2; j++)
+         {
+            V point = sight_mount(aim.sightBase, id, j).origin;
+            V pixel;
+            if (!fw_view_project(&view, point, &pixel))
+               ok = false;
+            else
+               worst = fmaxf(worst, hypotf(pixel.x - w * .5f, pixel.y - 540));
+         }
+         V pattern = ZERO, d = look(p);
+         for (int j = 0; j < item[id].pellets; j++)
+         {
+            V ray = aimed_shot(d, id, j, 91u * i);
+            if (!j && len(sub(ray, view.forward)) > 1e-5f)
+               ok = false;
+            pattern = add(pattern, ray);
+         }
+         if (len(sub(unit(pattern), view.forward)) > 1e-5f)
+            ok = false;
+      }
+   }
+   printf("Twelve ADS sight lines, worst offset %.4f px at 1080p\n", worst);
+   free(g);
+   return ok && worst < .05f;
 }

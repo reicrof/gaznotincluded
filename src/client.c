@@ -205,13 +205,18 @@ void client_tick(App *g, Cmd c)
    p->pitch = c.pitch;
    int gun = held(p)->type;
    bool firearm = gun >= PISTOL && gun <= FIELD && p->seat != 1 && !p->hold;
-   p->aim = firearm && c.ads && !p->load;
    pr->kick = fmaxf(0, pr->kick - DT);
    pr->cooldown = fmaxf(0, pr->cooldown - DT);
    bool trigger = (c.actions & DOWN) || (c.fire && item[gun].automatic);
    int pending = pr->shownShots - p->shots;
-   if (firearm && trigger && !pr->cooldown && !p->blocked && !c.slot && !(c.actions & (BASH | RELOAD | CANCEL | USE)) &&
-       (!p->load || gun >= BENELLI) && held(p)->ammo > pending)
+   bool firing = firearm && trigger && !pr->cooldown && !p->blocked && !c.slot &&
+                 !(c.actions & (BASH | RELOAD | CANCEL | USE | DROP_WEAPON)) && (!p->load || gun >= BENELLI) &&
+                 held(p)->ammo > pending;
+   // Match the host's interruption of a shell insertion while the shot
+   // is in flight. Inventory and the reload timer still come from the host.
+   bool interrupt = gun >= BENELLI && (firing || (pending > 0 && pr->kick > 0));
+   p->aim = firearm && c.ads && (!p->load || interrupt);
+   if (firing)
    {
       local_flash(g, p);
       pr->shownShots++;

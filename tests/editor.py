@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-build = Path("build").resolve()
+build = Path(os.environ.get("GRENVILLE_BIN", "zig-out/bin")).resolve()
 with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     root = Path(tmp)
     checkout, package = root / "build", root / "Grenville"
@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     path = home / "Grenville/GazNotIncluded/lighting.txt"
 
     def run(mode, app=checkout, profile=home):
-        env = dict(os.environ, XDG_DATA_HOME=str(profile), SDL_AUDIO_DRIVER="dummy",
+        env = dict(os.environ, XDG_DATA_HOME=str(profile), SDL_AUDIO_DRIVER="dummy", SDL_VIDEO_DRIVER="offscreen",
                    GREN_EDITOR_TEST=mode, GREN_EDITOR_ROOT=str(root))
         args = {"characters": ["--characters"], "survivors": ["--preview", "9"],
                 "robots": ["--preview", "26"]}.get(mode, ["--solo"])
@@ -33,6 +33,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         assert res.returncode == (0 if expected else 1), res.stderr
 
     validate("maps/grenville.lighting")
+    run("hands")
     run("characters")
     run("survivors")
     run("robots")

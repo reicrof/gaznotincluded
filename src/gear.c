@@ -5,14 +5,14 @@ const char *const faces[] =
 const Spec item[ITEMS] = {
     [EMPTY] = {"Fists", 0},
     [PISTOL] = {"M1911", 2, 7, 4, 1, 3, 1, .24, 1.5, 105, 240, 0, 0, .28, false},
-    [NINE] = {"9mm Pistol", 3, 17, 2, 1, 3, 1, .24, 1.8, 90, 240, 1.4, .15, .28, false},
-    [SNUB] = {"Snub Revolver", 3, 6, 4, 2, 3, 1, .45, 2.6, 70, 240, 2.2, .5, .25, false},
-    [UZI] = {"Uzi", 5, 25, 3, 1, 3, 1, .1, 1.65, 120, 300, 3, .7, .54, true},
-    [AK] = {"AK74", 7, 30, 2, 2, 3, 1, .26, 2.4, 137.5, 550, 2.3, .4, .95, true},
-    [M4] = {"M4", 6, 30, 2, 1, 3, 1, .14, 2, 150, 600, 1.8, .25, .89, true},
-    [SAW] = {"M249", 12, 60, 1, 1, 3, 1, .13, 4, 137.5, 550, 3.6, .8, 1.06, true},
+    [NINE] = {"9mm Pistol", 3, 17, 2, 1, 3, 1, .24, 1.8, 90, 240, 1.4, 0, .28, false},
+    [SNUB] = {"Snub Revolver", 3, 6, 4, 2, 3, 1, .45, 2.6, 70, 240, 2.2, 0, .25, false},
+    [UZI] = {"Uzi", 5, 25, 3, 1, 3, 1, .1, 1.65, 120, 300, 3, 0, .54, true},
+    [AK] = {"AK74", 7, 30, 2, 2, 3, 1, .26, 2.4, 137.5, 550, 2.3, 0, .95, true},
+    [M4] = {"M4", 6, 30, 2, 1, 3, 1, .14, 2, 150, 600, 1.8, 0, .89, true},
+    [SAW] = {"M249", 12, 60, 1, 1, 3, 1, .13, 4, 137.5, 550, 3.6, 0, 1.06, true},
     [SNIPER] = {"M107", 10, 5, 2, 3, 6, 1, 1.1, 3, 200, 800, 5, 0, 1.39, false},
-    [HUNT] = {"Hunting Rifle", 7, 4, 4, 3, 3, 1, 1.35, 2.2, 175, 600, 3, .08, 1.16, false},
+    [HUNT] = {"Hunting Rifle", 7, 4, 4, 3, 3, 1, 1.35, 2.2, 175, 600, 3, 0, 1.16, false},
     [BENELLI] = {"Benelli M4", 6, 5, 0, 1, 3, 9, .6, .65, 20, 0, 5, 5, 1.03, false},
     [DOUBLE] = {"Over / Under", 4, 2, 0, 1, 2, 9, .35, 1.1, 22, 0, 4, 4, 1.19, false},
     [FIELD] = {"Field Shotgun", 4, 5, 0, 1, 2, 8, .95, .75, 26, 0, 3.5, 3.5, 1.12, false},
@@ -26,21 +26,21 @@ const Spec item[ITEMS] = {
     [GAS] = {"Premium Gas", 8},
     [REFILL] = {"Field Refill", 10},
     [HEAL] = {"Wave Healing", 12}};
-// Visual rise (radians), travel (metres), and ADS response per fixed step.
+// Visual rise (radians), travel (metres), ADS response per tick and relative inertia.
 // These never move the host's aim or affect a round already in flight.
 const Handling handling[ITEMS] = {
-    [PISTOL] = {.147, .035, .30},
-    [NINE] = {.105, .025, .33},
-    [SNUB] = {.223, .039, .31},
-    [UZI] = {.073, .021, .28},
-    [AK] = {.126, .038, .21},
-    [M4] = {.078, .027, .23},
-    [SAW] = {.080, .035, .14},
-    [SNIPER] = {.188, .069, .13},
-    [HUNT] = {.145, .048, .18},
-    [BENELLI] = {.154, .049, .20},
-    [DOUBLE] = {.210, .066, .17},
-    [FIELD] = {.178, .056, .19}};
+    [PISTOL] = {.147, .035, .30, .18},
+    [NINE] = {.105, .025, .33, .09},
+    [SNUB] = {.223, .039, .31, .13},
+    [UZI] = {.073, .021, .28, .26},
+    [AK] = {.126, .038, .21, .54},
+    [M4] = {.078, .027, .23, .42},
+    [SAW] = {.080, .035, .14, .94},
+    [SNIPER] = {.188, .069, .13, 1.00},
+    [HUNT] = {.145, .048, .18, .61},
+    [BENELLI] = {.154, .049, .20, .56},
+    [DOUBLE] = {.210, .066, .17, .73},
+    [FIELD] = {.178, .056, .19, .65}};
 Gear equip(int t)
 {
    Gear w = {.type = t, .n = t != EMPTY, .ammo = item[t].cap};

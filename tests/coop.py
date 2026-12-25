@@ -11,8 +11,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / "build"
-sys.path.insert(0, str(BUILD / "fw/tests"))
+BUILD = Path(os.environ.get("GRENVILLE_BIN", ROOT / "zig-out/bin")).resolve()
+sys.path.insert(0, str(BUILD.parent / "tests"))
 from net_proxy import Link
 
 
@@ -55,13 +55,17 @@ def trial(args, tmp, stack):
     if args.threaded:
         common += ["--threaded"]
     port = free_port()
+    # The Zig SDK ships no development keys. Keep the test credentials in
+    # this trial's private temporary directory, including for direct games.
+    cert, key = tmp / "directory.pem", tmp / "directory.key"
+    name = "directory.test" if args.relay else "localhost"
+    names = f"DNS:{name}" if args.relay else "DNS:localhost,IP:127.0.0.1"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                    "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                    "-subj", f"/CN={name}", "-addext", f"subjectAltName={names}",
+                    "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     if args.relay:
         # No service installation, public listing, shared keys or persistent settings.
-        cert, key = tmp / "directory.pem", tmp / "directory.key"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
-                        "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
-                        "-subj", "/CN=directory.test", "-addext", "subjectAltName=DNS:directory.test",
-                        "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
         cfg = tmp / "directory.toml"
         cfg.write_text(f'listen="127.0.0.1:{port}"\nroom_limit=1\ncertificate="directory.pem"\nprivate_key="directory.key"\n')
         directory = Path(os.environ.get("ROOM_DIRECTORY", ROOT.parent / "RoomDirectory/target/release/room-directory"))
@@ -72,11 +76,9 @@ def trial(args, tmp, stack):
         code = wait_line(host, r"Room (\w+)")
         guest = common + ["--join", code, "--relay"]
     else:
-        certs = Path(os.environ.get("FIELDWORK", ROOT.parent / "Fieldwork")) / "build/release/local-net"
-        host = spawn("host", common + ["--host", "--port", str(port), "--cert", certs / "cert.pem",
-                                       "--key", certs / "key.pem"])
+        host = spawn("host", common + ["--host", "--port", str(port), "--cert", cert, "--key", key])
         time.sleep(.25)
-        guest = common + ["--connect", "127.0.0.1", "--ca", certs / "cert.pem"]
+        guest = common + ["--connect", "127.0.0.1", "--ca", cert]
     if args.continuity:
         wait_line(host, r"Waiting for (late player)")
     for i in range(1 if args.continuity else args.guests):

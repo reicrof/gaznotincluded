@@ -18,6 +18,8 @@ source = args.source.resolve(strict=True)
 if not (source / "Synty").is_dir():
     parser.error(f"Expected the Assets directory, got {source}")
 
+binary = Path(os.environ.get("GRENVILLE_BIN", root / "zig-out/bin")) / "grenville"
+(root / "build").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=root / "build", prefix="fbx-") as tmp:
     stage = Path(tmp)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -45,7 +47,7 @@ with tempfile.TemporaryDirectory(dir=root / "build", prefix="fbx-") as tmp:
         check=True,
         env=env,
     )
-    subprocess.run([root / "build/grenville", "--check-assets", stage], check=True)
+    subprocess.run([binary, "--check-assets", stage], check=True)
     files = sorted(stage.glob("*.glb"))
     destination = root / "assets"
     changed = []

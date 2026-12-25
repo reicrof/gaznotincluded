@@ -1,5 +1,53 @@
 #include "grenville.h"
 
+// The host sends the final contact in the effect packet. Position seeds
+// keep the artwork identical across viewers, independent of arrival time.
+void surface_mark(App *g, Effect e)
+{
+   if (!g->game)
+      return;
+   uint32_t seed = (uint32_t)(int32_t)roundf(e.a.x * 100) * 73856093u ^
+                   (uint32_t)(int32_t)roundf(e.a.y * 100) * 19349663u ^
+                   (uint32_t)(int32_t)roundf(e.a.z * 100) * 83492791u;
+   fw_decal_t mark = {
+       .position = e.a,
+       .normal = e.b,
+       .rotation = 2 * PI * noise(seed),
+       .depth = .055f,
+       .lifetime_ms = 90000,
+       .fade_ms = 5000};
+   switch (e.kind)
+   {
+      case FX_BULLET:
+         mark.radius = .064f + .024f * noise(seed + 1);
+         mark.sprite = 1 + seed % 3;
+         break;
+      case FX_SMOKE:
+         mark.sprite = 4;
+         mark.radius = .44f;
+         mark.lifetime_ms = 28000;
+         break;
+      case FX_FRAG:
+         mark.sprite = 5 + seed % 2;
+         mark.radius = 1.72f;
+         mark.grow_ms = 85;
+         break;
+      case FX_MOLOTOV:
+         mark.sprite = 7;
+         mark.radius = 1.92f;
+         mark.grow_ms = 680;
+         fw_decals_emit(g->game->level, mark);
+         mark.sprite = 8;
+         mark.blend = FW_DECAL_ADDITIVE;
+         mark.lifetime_ms = 9300;
+         mark.fade_ms = 4400;
+         break;
+      default:
+         return;
+   }
+   fw_decals_emit(g->game->level, mark);
+}
+
 // Emit on simulation ticks only. Additional views and shadow passes sample the same burst history.
 static void emit_at(App *g, V at, fw_particle_burst_t b)
 {
@@ -232,17 +280,7 @@ void visuals_tick(App *g)
    g->seenPurchases = m->purchases;
    g->seenDeposits = m->deposits;
    g->seenRun = g->m.run;
-   float dyaw = remainderf(g->yaw - g->lastYaw, 2 * PI);
-   g->swayX = clamp(g->swayX * .81f - dyaw * .07, -.018, .018);
-   g->swayY = clamp(g->swayY * .81f - (g->pitch - g->lastPitch) * .056, -.013, .013);
-   g->lastYaw = g->yaw;
-   g->lastPitch = g->pitch;
-   if (g->shown != held(p)->type)
-   {
-      g->shown = held(p)->type;
-      g->drawTime = .26;
-   }
-   g->drawTime = fmaxf(0, g->drawTime - DT);
+   hands_tick(g, same);
    if (g->opts.headless)
       return;
    flame(g, v(-5.94, .62, -.35), .94, 0);
@@ -270,7 +308,7 @@ void visuals_tick(App *g)
               .flags = FW_PARTICLE_ALPHA});
    }
    float wind = gust(g->time);
-   // Wind-blown snow outside the roof perimeter. Thin rolling mist sits close to the treeline.
+   // Wind-blown snow outside the roof perimeter. The ground shader handles drifting mist.
    for (unsigned i = 0; i < 4; i++)
    {
       float a = (noise(g->now * 4 + i) - .5) * 76;
@@ -322,29 +360,6 @@ void visuals_tick(App *g)
               .opacity = .63f,
               .fade_in = .18f,
               .fade_out = .23f,
-              .flags = FW_PARTICLE_ALPHA});
-   }
-   if (g->now % 4 == 0)
-   {
-      V p0 = mul(forward(noise(g->now) * PI * 2), 29 + noise(g->now + 51) * 8);
-      emit_at(
-          g,
-          add(p0, up(.57)),
-          (fw_particle_burst_t){
-              .count = 3,
-              .sprite = 5,
-              .sprite_count = 2,
-              .spin_variation = .11,
-              .lifetime_ms = 8100,
-              .velocity = {.61, .051, .14},
-              .radius = 2.1,
-              .end_radius = 5.6,
-              .turbulence = .37,
-              .spread = .29,
-              .opacity = .118,
-              .fade_in = .38,
-              .fade_out = .55,
-              .color = {.125, .192, .28},
               .flags = FW_PARTICLE_ALPHA});
    }
    if (g->now % 12 == 0)

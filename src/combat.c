@@ -84,6 +84,19 @@ V spread(V d, float angle, unsigned seed)
    float t = noise(seed) * 6.283f;
    return unit(add(d, mul(add(mul(x, cosf(t)), mul(y, sinf(t))), tanf(angle * PI / 180) * sqrtf(noise(seed + 172)))));
 }
+// Every aimed shot has a centre ray. A shotgun keeps its authored cone
+// and pellet count. Rotate the outer pattern per shot without moving its centre.
+V aimed_shot(V d, int gun, int pellet, unsigned seed)
+{
+   if (!pellet)
+      return d;
+   const Spec *s = &item[gun];
+   V x = unit(cross(d, up(1))), y = cross(x, d);
+   float angle = 2 * PI * (noise(seed) + (float)(pellet - 1) / (s->pellets - 1));
+   float radius = tanf(s->aim * PI / 180) * (.57f + .43f * noise(seed + 172));
+   return unit(add(d, mul(add(mul(x, cosf(angle)), mul(y, sinf(angle))), radius)));
+}
+
 static bool impact(App *g, Hit h, int owner, int gun, int melee)
 {
    if (!h.what)
@@ -98,6 +111,8 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee)
       damage_bot(g, h.index, melee ? melee : h.part ? item[gun].head : item[gun].body, owner);
       cue(g, h.point, h.point, 2, g->m.enemy[h.index].hp ? 17 : -1);
    }
+   else if (h.what == MAP && !melee)
+      cue(g, h.point, h.normal, FX_BULLET, -1);
    else
       cue(g, h.point, h.point, 2, -1);
    return h.what == BOT;
@@ -134,7 +149,7 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
    }
    return false;
 }
-static void blast(App *g, Drop *d)
+static void blast(App *g, Drop *d, const Hit *contact)
 {
    int t = d->gear.type;
    V c = d->pos;
@@ -160,7 +175,14 @@ static void blast(App *g, Drop *d)
             g->m.area[i] = (Field){c, t == SMOKE ? 10 : 8, t, d->owner < MAXP ? d->owner : -1};
             break;
          }
-   cue(g, c, c, 4, t == SMOKE ? 7 : 4);
+   // A bottle can break on a wall. Timed charges leave soot only when
+   // close to a floor, with intervening furniture blocking the projection.
+   Hit surface = contact ? *contact : cast(g, c, up(-1), t == SMOKE ? .55f : 1.45f, 0, -1);
+   int sound = t == SMOKE ? 7 : 4;
+   if (surface.what == MAP)
+      cue(g, surface.point, surface.normal, t == FIRE ? FX_MOLOTOV : t == FRAG ? FX_FRAG : FX_SMOKE, sound);
+   else
+      cue(g, c, c, 4, sound);
    *d = (Drop){0};
 }
 // The sweep ends at the first surface. An unthrown drop at the
@@ -188,7 +210,7 @@ void projectiles(App *g)
       if (r->left <= 0)
          continue;
       float ds = fminf(r->left, item[r->gun].speed * DT);
-      Hit hit = sample(g, r->pos, r->dir, ds, .012f, BOT, -1);
+      Hit hit = r->centered ? cast(g, r->pos, r->dir, ds, BOT, -1) : sample(g, r->pos, r->dir, ds, .012f, BOT, -1);
       if (hit.what)
       {
          if (impact(g, hit, r->owner, r->gun, 0))
@@ -216,7 +238,7 @@ void projectiles(App *g)
       {
          if (d->armed && d->gear.type == FIRE)
          {
-            blast(g, d);
+            blast(g, d, &h);
             continue;
          }
          if (fabsf(d->vel.y) > 1.5)
@@ -234,7 +256,7 @@ void projectiles(App *g)
          d->vel = ZERO;
       }
       if (d->armed && (d->timer -= DT) <= 0)
-         blast(g, d);
+         blast(g, d, NULL);
    }
    bool burned[ENEMIES] = {0};
    for (int i = 0; i < FIELDS; i++)
@@ -371,9 +393,14 @@ void weapons(App *g, int i)
    p->kick = .15;
    w->ammo--;
    p->shots++;
-   V muzzle = add(add(o, mul(d, .42)), add(mul(right(p->yaw), p->aim ? 0 : .105f), up(-.1)));
+   // A shell reload can be interrupted on this tick. Honour ADS on the
+   // accepted trigger and keep the whole ray collinear, including at a wall.
+   p->aim = c->ads;
+   V muzzle = add(o, mul(d, .42f));
+   if (!p->aim)
+      muzzle = add(muzzle, add(mul(right(p->yaw), .105f), up(-.1f)));
    V reach = sub(muzzle, o);
-   Hit close = sample(g, o, unit(reach), len(reach), .025f, BOT, -1);
+   Hit close = p->aim ? cast(g, o, d, .42f, BOT, -1) : sample(g, o, unit(reach), len(reach), .025f, BOT, -1);
    Effect flash = {muzzle, muzzle, 5, gun <= SNUB ? 0 : gun >= BENELLI ? 2 : 1, 0};
    effect(g, flash);
    emit(g, flash, i);  // The firing guest plays this locally and reconciles the shot count.
@@ -383,27 +410,30 @@ void weapons(App *g, int i)
          p->hits++;
       return;
    }
-   Hit focus = cast(g, o, d, s->range, BOT, -1);
-   V aim = unit(sub(focus.point, muzzle));
+   V aim = p->aim ? d : unit(sub(cast(g, o, d, s->range, BOT, -1).point, muzzle));
+   unsigned seed = 1237u * g->m.ticks + i * 31u;
    Hit hits[9];
    bool scored = false;
    for (int j = 0; j < s->pellets; j++)
    {
-      V dir = spread(aim, p->aim ? s->aim : s->spread, 1237 * g->m.ticks + i * 31 + j);
-      Hit h = cast(g, muzzle, dir, s->range, BOT, -1);
+      V dir = p->aim ? aimed_shot(aim, gun, j, seed) : spread(aim, s->spread, seed + j);
       if (s->speed)
       {
          for (int k = 0; k < BULLETS; k++)
             if (g->round[k].left <= 0)
             {
-               g->round[k] = (Round){muzzle, dir, s->range, gun, i};
+               g->round[k] = (Round){muzzle, dir, s->range, gun, i, p->aim};
                break;
             }
       }
       else
-         hits[j] = sample(g, muzzle, dir, s->range, .016, BOT, -1);
+         hits[j] =
+             p->aim && !j ? cast(g, muzzle, dir, s->range, BOT, -1) : sample(g, muzzle, dir, s->range, .016, BOT, -1);
       if (j == 0)
+      {
+         Hit h = s->speed ? cast(g, muzzle, dir, s->range, BOT, -1) : hits[0];
          cue(g, muzzle, h.point, 1, -1);
+      }
    }
    if (!s->speed)
       for (int j = 0; j < s->pellets; j++)

@@ -10,6 +10,55 @@
       }                                                                                   \
       g->checks++;                                                                        \
    } while (0)
+static bool weapon_motion_checks(void)
+{
+   App *app = calloc(1, sizeof *app);
+   if (!app)
+      return false;
+   Player *p = self(app);
+   p->hp = 1;
+   WeaponMotion *s = &app->weaponMotion;
+   float lag[FIELD + 1] = {0};
+   bool ok = true;
+   for (int id = PISTOL; id <= FIELD; id++)
+   {
+      p->gear[0] = equip(id);
+      app->yaw = PI - .01f;
+      hands_tick(app, false);
+      ok &= len(s->offset) == 0 && len(s->velocity) == 0;
+      app->yaw = -PI + .01f;
+      hands_tick(app, true);
+      ok &= s->offset.x < 0 && s->offset.x > -.005f;
+      for (int i = 0; i < 8; i++)
+      {
+         app->yaw += .025f;
+         hands_tick(app, true);
+      }
+      lag[id] = -s->offset.x;
+      p->kick = .15f;
+      hands_tick(app, true);
+      float first = s->offset.z, peak = first;
+      bool rebound = false;
+      for (int i = 0; i < FW_TICK_RATE; i++)
+      {
+         p->kick = fmaxf(0, p->kick - DT);
+         hands_tick(app, true);
+         peak = fmaxf(peak, s->offset.z);
+         rebound |= s->offset.z < 0;
+      }
+      ok &= first > 0 && peak > first && peak < 1.1f && rebound && len(s->offset) < .001f;
+   }
+   ok &= lag[SAW] > lag[M4] && lag[M4] > lag[NINE];
+   app->gait[0].landing = .24f;
+   hands_tick(app, true);
+   ok &= s->offset.y < 0;
+   p->gear[0] = equip(AXE);
+   hands_tick(app, true);
+   ok &= len(s->offset) == 0 && len(s->velocity) == 0;
+   free(app);
+   return ok;
+}
+
 // Place actors explicitly to exercise host rules independently of rendering or real-time input.
 static void aim(Player *p, V target)
 {
@@ -314,10 +363,13 @@ static void inventory_checks(App *g)
    c->actions = 0;
    for (int t = 0; t < 25; t++)
       interact(g, 0);
+   hands_tick(g, false);
+   CHECK(g->hands.toss >= .4f && !g->hands.release);
    c->toss = 0;
    c->actions = DROP;
    interact(g, 0);
-   CHECK(!held(p)->type);
+   hands_tick(g, true);
+   CHECK(!held(p)->type && g->hands.release > 0);
    for (int t = 0; t < 10; t++)
       projectiles(g);
    CHECK(m->balance == 11);
@@ -339,6 +391,34 @@ static void inventory_checks(App *g)
    interact(g, 0);
    interact(g, 1);
    CHECK(held(p)->type == M4 && held(mate)->type == AXE && !m->loot[0].gear.type);
+   // A failed drop must not consume the weapon. A successful handoff must
+   // keep both the chamber and every reserve magazine, even mid-reload.
+   held(p)->ammo = 7;
+   held(p)->mag[0] = 11;
+   Gear carried = *held(p);
+   p->yaw = PI * .5f;
+   p->load = .9f;
+   *c = (Cmd){.actions = DROP_WEAPON};
+   Drop saved[DROPS];
+   memcpy(saved, m->loot, sizeof saved);
+   for (int j = 0; j < DROPS; j++)
+      m->loot[j].gear = equip(CORE);
+   interact(g, 0);
+   CHECK(!memcmp(held(p), &carried, sizeof carried) && p->load == .9f);
+   memcpy(m->loot, saved, sizeof saved);
+   interact(g, 0);
+   Drop *gun = m->loot;
+   CHECK(!held(p)->type && !p->load && !gun->armed && !gun->thrown);
+   CHECK(!memcmp(&gun->gear, &carried, sizeof carried));
+   for (int t = 0; t < 64; t++)
+      projectiles(g);
+   CHECK(gun->pos.y > 0 && gun->pos.y < .18f);
+   aim(mate, gun->pos);
+   aim(p, gun->pos);
+   c->actions = USE;
+   interact(g, 1);
+   interact(g, 0);
+   CHECK(!held(p)->type && !memcmp(held(mate), &carried, sizeof carried) && !gun->gear.type);
    p->pos = v(-1, .9, 20);
    aim(p, m->bike.pos);
    interact(g, 0);
@@ -351,13 +431,16 @@ static void inventory_checks(App *g)
    p->hp = 3;
    p->sel = 0;
    p->cool = 0;
+   hands_tick(g, true);
+   CHECK(!g->hands.release && g->drawTime > 0);
    c->actions = DOWN;
    weapons(g, 0);
    CHECK(p->load == 2);
    c->actions = 0;
    for (int t = 0; t < 122; t++)
       weapons(g, 0);
-   CHECK(p->hp == 4.5 && !p->gear[0].type);
+   hands_tick(g, true);
+   CHECK(p->hp == 4.5 && !p->gear[0].type && !g->hands.release);
    V location = m->prop[1].pos;
    fw_body_t *b = body(g, g->furn[1].id);
    CHECK(fw_body_mass(b) > 0 && fw_body_push(b, v(.18, .12, .3), add(location, up(.22))));
@@ -366,15 +449,40 @@ static void inventory_checks(App *g)
    {
       p->gear[0] = equip(gun);
       p->cool = p->kick = p->charge = p->load = 0;
+      if (gun >= BENELLI)
+         p->load = item[gun].reload * .5f; // Interrupt a shell insertion.
       *c = (Cmd){.actions = DOWN, .ads = 1};
       m->enemy[0] = (Robot){.pos = add(p->pos, v(0, 0, -2.8)), .hp = 12};
       int before = p->hits;
       aim(p, add(m->enemy[0].pos, up(.22)));
+      int startFx = g->nextFx;
       weapons(g, 0);
+      CHECK(p->aim && !p->load && g->nextFx >= startFx + 2);
+      Effect tracer = g->fx[(startFx + 1) % COUNT(g->fx)];
+      CHECK(tracer.kind == 1 && len(sub(tracer.a, add(eye(p), mul(look(p), .42f)))) < .00001f);
+      CHECK(len(sub(unit(sub(tracer.b, tracer.a)), look(p))) < .00001f);
+      if (item[gun].speed)
+      {
+         bool centered = false;
+         for (int k = 0; k < BULLETS; k++)
+         {
+            Round r = g->round[k];
+            if (r.left > 0 && r.gun == gun && !r.owner)
+               centered |= r.centered && len(sub(r.pos, tracer.a)) < .00001f && len(sub(r.dir, look(p))) < .00001f;
+         }
+         CHECK(centered);
+      }
       projectiles(g);
       projectiles(g);
       CHECK(held(p)->ammo == item[gun].cap - 1 && p->hits == before + 1 && m->enemy[0].hp < 12);
    }
+   unsigned marks = fw_decals_count(g->game->level);
+   p->gear[0] = equip(PISTOL);
+   p->cool = p->kick = 0;
+   aim(p, v(-1.8, 0, .96));
+   weapons(g, 0);
+   projectiles(g);
+   CHECK(fw_decals_count(g->game->level) == marks + 1);
    p->gear[0] = equip(AXE);
    p->cool = 0;
    c->fire = 1;
@@ -388,17 +496,45 @@ static void inventory_checks(App *g)
    weapons(g, 0);
    CHECK(!m->enemy[0].hp);
    m->enemy[0] = (Robot){.pos = v(-1, .91, 0), .hp = 3};
+   marks = fw_decals_count(g->game->level);
    CHECK(drop_item(g, equip(FRAG), v(-1, .7, 0), ZERO, 0, true));
    for (int t = 0; t < 152; t++)
       projectiles(g);
    CHECK(!m->enemy[0].hp && p->hp == 4.5);
+   CHECK(fw_decals_count(g->game->level) == marks + 1);
    for (int t = SMOKE; t <= FIRE; t++)
    {
+      marks = fw_decals_count(g->game->level);
       CHECK(drop_item(g, equip(t), v(-1, .3, 0), up(-3), 0, true));
       for (int j = 0; j < 122; j++)
          projectiles(g);
       CHECK(m->area[t - SMOKE].type == t);
+      CHECK(fw_decals_count(g->game->level) == marks + (t == FIRE ? 2 : 1));
    }
+   // The north porch post is closer than the logical muzzle. A blocked
+   // throw keeps both items, and a sighted shot must hit the near surface.
+   p->pos = v(2.05f, .9f, 17.08f);
+   p->pitch = p->yaw = p->cool = p->swipe = 0;
+   *c = (Cmd){.actions = DOWN};
+   *held(p) = equip(FRAG);
+   held(p)->n = 2;
+   hands_tick(g, false);
+   weapons(g, 0);
+   hands_tick(g, true);
+   CHECK(held(p)->n == 2 && !g->hands.release);
+   *held(p) = equip(PISTOL);
+   c->ads = 1;
+   marks = fw_decals_count(g->game->level);
+   weapons(g, 0);
+   CHECK(p->aim && fw_decals_count(g->game->level) == marks + 1);
+   p->pos = v(-1.8f, .9f, 2);
+   p->cool = 0;
+   *held(p) = equip(FRAG);
+   held(p)->n = 2;
+   hands_tick(g, false);
+   weapons(g, 0);
+   hands_tick(g, true);
+   CHECK(held(p)->n == 1 && g->hands.release > 0);
    printf("Host rules, all twelve weapons, axe, grenade fields and recovery passed\n");
 }
 
@@ -742,6 +878,8 @@ void test_tick(App *g)
       case 1:
       {
          CHECK(network_checks());
+         CHECK(weapon_motion_checks());
+         CHECK(check_sights());
          for (int library = 0; library < 2; library++)
          {
             FILE *f = fopen(library ? "assets/equipment.glb" : "assets/grenville.glb", "rb");
@@ -1001,7 +1139,7 @@ void continuity_check(App *g)
          }
          if (t > 70)
          {
-            CHECK(held(self(g))->type == PISTOL && m->bike.pos.x > 2.f);
+            CHECK(held(self(g))->type == (g->me == 1 ? EMPTY : PISTOL) && m->bike.pos.x > 2.f);
             fw_game_exit(g->game, 0);
          }
          return;
@@ -1021,7 +1159,13 @@ void continuity_check(App *g)
          CHECK(local->shots == (g->me == 1) && local->kills == (g->me == 1));
          CHECK(held(local)->ammo == (g->me == 1 ? 6 : 7));
          CHECK((local->gear[2].type == APPLE) == (g->me == 1));
-         if (g->me == 2)
+         if (g->me == 1)
+         {
+            face(g, m->player[0].pos);
+            event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_DOWN, .key = FW_KEY_G});
+            event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_UP, .key = FW_KEY_G});
+         }
+         else
          {
             face(g, m->bike.pos);
             g->local.actions = PUSH;
@@ -1101,14 +1245,30 @@ void continuity_check(App *g)
          if (!fresh->in)
             break;
          m->bike = (Quad){.pos = {1.28f, .60f, 2.0f}, .grounded = true};
+         // Make room for the returning guest's partially spent pistol.
+         m->player[0].gear[0] = equip(AXE);
          CHECK(fresh->hp == 6 && held(fresh)->ammo == 7 && !fresh->kills && !fresh->gear[2].type);
          printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
          g->testStart = g->now;
          g->coopSteps++;
          break;
+      case 8:
+         for (int i = 0; i < DROPS; i++)
+            if (m->loot[i].gear.type == PISTOL && m->loot[i].pos.y < .18f)
+            {
+               CHECK(!held(p)->type && m->loot[i].gear.ammo == 6);
+               face(g, m->loot[i].pos);
+               g->local.actions = USE;
+               g->coopSteps++;
+               break;
+            }
+         CHECK(g->now - g->testStart < 100);
+         break;
       default:
          if (g->now - g->testStart > 100)
          {
+            CHECK(held(self(g))->type == PISTOL && held(self(g))->ammo == 6);
+            printf("Host picked up the guest's six-round pistol\n");
             CHECK(m->bike.pos.x > 2 && held(fresh)->type == PISTOL);
             printf("Guest ATV shove preserved inventory\n");
             fw_game_exit(g->game, 0);
@@ -1338,12 +1498,16 @@ bool check_assets(const char *directory)
    fw_alloc_t *frame = fw_alloc_create("decode", 128u << 20, 0);
    bool ok = true;
    char path[4096];
-   for (int i = -1; i < ACTORS; i++)
+   for (int i = -2; i <= ACTORS; i++)
    {
       fw_alloc_reset(arena);
       fw_alloc_reset(frame);
       char name[32] = "grenville.glb";
-      if (i >= 0)
+      if (i == -2)
+         strcpy(name, "sights.glb");
+      else if (i == ACTORS)
+         strcpy(name, "arms.glb");
+      else if (i >= 0)
          snprintf(name, sizeof name, "actor%02d.glb", i);
       if (snprintf(path, sizeof path, "%s/%s", directory, name) >= (int)sizeof path)
       {
@@ -1369,10 +1533,10 @@ bool check_assets(const char *directory)
          const char *error = fw_part_decode_colliders(data, size, frame, &parts, &count);
          if (error)
             fprintf(stderr, "%s\n", error);
-         ok = !error && count == 59;
+         ok = !error && count == (i == -2 ? 5 : 59);
       }
       else if (ok)
-         ok = check_character(data, size, arena, frame, path);
+         ok = check_character(data, size, arena, frame, path, i == ACTORS);
       if (!ok)
          break;
    }

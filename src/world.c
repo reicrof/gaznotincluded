@@ -118,7 +118,7 @@ static V local(V p, const fw_shape_t *s)
 // One result per ray. Shooting never depends on what a display has culled.
 Hit cast(App *g, V o, V d, float range, int targets, int ignore)
 {
-   Hit answer = {MISS, -1, 0, range, add(o, mul(d, range))};
+   Hit answer = {MISS, -1, 0, range, add(o, mul(d, range)), ZERO};
    if (range <= 0 || !g->world)
       return answer;
    fw_box_part_t parts[ENEMIES][2];
@@ -172,7 +172,8 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
           (int)h.surface_tag,
           h.kind == FW_SCENE_BOX ? (int)h.surface.weights[0].part : 0,
           h.surface.distance,
-          h.surface.point};
+          h.surface.point,
+          h.surface.normal};
    for (int i = 0; i < PROPS; i++)
    {
       Furniture *f = &g->furn[i];
@@ -188,9 +189,9 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
          fw_surface_hit_t b;
          fw_instance_t pose = {.size = s->size};
          if (fabsf(p.x) < s->size.x / 2 && fabsf(p.y) < s->size.y / 2 && fabsf(p.z) < s->size.z / 2)
-            return (Hit){PROP, i, 0, 0, o};
+            return (Hit){PROP, i, 0, 0, o, ZERO};
          if (fw_pick_boxes(fw_unit_cube(), &pose, (fw_pick_ray_t){p, local(d, s), answer.dist}, &b))
-            answer = (Hit){PROP, i, 0, b.distance, add(o, mul(d, b.distance))};
+            answer = (Hit){PROP, i, 0, b.distance, add(o, mul(d, b.distance)), ZERO};
       }
    }
    return answer;

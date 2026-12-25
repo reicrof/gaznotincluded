@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bpy
 import numpy as np
-from mathutils import Matrix, Quaternion
+from mathutils import Matrix, Quaternion, Vector
 from PIL import Image
 
 source, output = [Path(arg).resolve() for arg in sys.argv[sys.argv.index("--") + 1 :]]
@@ -128,6 +128,22 @@ class Glb:
 @lru_cache(None)
 def palette(name):
     out = io.BytesIO()
+    if name == "WinterArms":
+        bands = [
+            (0.0, (85, 112, 136)),
+            (0.665, (54, 76, 94)),
+            (0.686, (102, 128, 146)),
+            (0.710, (229, 149, 75)),
+            (0.724, (46, 57, 66)),
+            (0.785, (144, 109, 81)),
+            (0.897, (174, 134, 96)),
+            (0.924, (110, 83, 65)),
+        ]
+        coat = Image.new("RGB", (512, 16))
+        for distance, color in bands:
+            coat.paste(color, (round(distance * coat.width / ARM_SPAN), 0, coat.width, coat.height))
+        coat.save(out, format="PNG")
+        return out.getvalue()
     with Image.open(path(name + ".png")) as im:
         rgb = im.convert("RGB")
         rgb.thumbnail((512, 512))
@@ -378,8 +394,8 @@ AVATARS = [
     ("SM_Gen_Chr_Robot_01", "M"),
 ]
 
-# Synty joint -> Kevin Iglesias joint. The second through fifth fingers
-# share a single articulated strip on the low-poly models.
+# Synty joint -> Kevin Iglesias joint. The middle, ring and little fingers
+# share a single articulated strip on the source models.
 MAPPING = {"Hips": "hips", "Spine_01": "spine", "Spine_02": "chest", "Neck": "neck", "Head": "head"}
 for side in "RL":
     limbs = {
@@ -519,7 +535,7 @@ def sample_clip(gender, clip, filename, points, parents):
     return times, tracks, hips
 
 
-def export_character(index, actor, points, parents, clips):
+def export_character(output_name, actor, points, parents, clips):
     name, triangles, texture, skin = actor
     glb = Glb()
     doc = glb.doc
@@ -564,7 +580,7 @@ def export_character(index, actor, points, parents, clips):
         channel("Hips", "translation", hips)
         for joint, values in tracks.items():
             channel(joint, "rotation", values)
-    glb.save(f"actor{index:02}.glb")
+    glb.save(output_name)
 
 
 # Accessories are separate, head-local FBXs sharing the body atlas. Merge
@@ -581,6 +597,175 @@ def attach_head(actor, accessory, points):
     influence[:, 0] = 1
     skin = np.concatenate((joints, ids)), np.concatenate((weights, influence))
     return name, np.concatenate((body, tri)), texture, skin
+
+
+ARM_SPAN = 1.05  # Metres from the centre of the rest pose to the texture edge.
+
+
+def glove_digits(tri, skin, points, parents):
+    """Replace the mitten strip with three individually skinned glove fingers."""
+    names = list(points)
+    joints, weights = skin
+    strip = [i for i, name in enumerate(names) if name.startswith(("Finger_02_", "Finger_03_"))]
+    remove = np.isin(joints[tri[:, :, 5].astype(int), 0], strip).any(axis=1)
+    # Close the palm along each exposed edge. Keep the seam on the hand so
+    # that spreading the fingers cannot pull a hole in the glove.
+    edges = {}
+    for face in tri[remove]:
+        for a, b in zip(face, face[[1, 2, 0]]):
+            key = tuple(sorted((int(a[5]), int(b[5]))))
+            if key in edges:
+                del edges[key]
+            else:
+                edges[key] = a, b
+    faces = list(tri[~remove])
+    ids, blend = list(joints), list(weights)
+
+    def vertex(p, shade, joint, previous, t):
+        ids.append([joint, previous, 0, 0])
+        blend.append([t, 1 - t, 0, 0])
+        return (*p, shade / ARM_SPAN, 0.5, len(ids) - 1)
+
+    # Measurements in millimetres from the wrist in the source bind pose.
+    for side, sign in [("L", -1), ("R", 1)]:
+        hand = "Hand_" + side
+        palm = names.index(hand)
+        rim = [(a, b) for a, b in edges.values() if a[0] * sign > 0]
+        if len(rim) != 7:
+            raise ValueError(f"Unexpected glove seam for {side}")
+        center = vertex(np.mean([a[:3] for a, b in rim], axis=0), .84, palm, palm, 1)
+        for a, b in rim:
+            ids[int(a[5])] = [palm, 0, 0, 0]
+            blend[int(a[5])] = [1, 0, 0, 0]
+            faces.append([a, b, center])
+        for digit, x, y, z, length, radius in [
+            ("Finger", 104, 3, 4, 119, 16),
+            ("Ring", 100, -2, 33, 110, 15),
+            ("Little", 92, -9, 58, 88, 13),
+        ]:
+            def axis(t):
+                return points[hand] + Vector((sign * (x + t * length), y - 18 * t * t, z + 6 * t)) * .001
+
+            chain = [palm]
+            parent = hand
+            for i, t in enumerate([0, .395, .72], 1):
+                joint = f"{digit}_0{i}_{side}"
+                points[joint], parents[joint] = axis(t), parent
+                chain.append(list(points).index(joint))
+                parent = joint
+            if digit == "Finger":
+                points[f"Finger_04_{side}"] = axis(1)
+            # Overlap the palm, bevel the tips and blend across each hinge.
+            rings = []
+            for t, size, bone, weight in [
+                (-.115, .72, 1, .04), (.05, 1, 1, .7), (.30, .95, 1, 1),
+                (.395, 1, 2, .5), (.49, .88, 2, 1), (.64, .86, 2, 1),
+                (.72, .9, 3, .5), (.81, .8, 3, 1), (.94, .75, 3, 1), (1, .46, 3, 1),
+            ]:
+                ring = []
+                for j in range(8):
+                    angle = sign * (j + .5) * math.pi / 4
+                    offset = Vector((0, math.cos(angle), math.sin(angle))) * (size * radius * .001)
+                    shade = .91 if offset.y > 0 and t < .72 else .84 if t < .72 else .97
+                    ring.append(vertex(axis(t) + offset, shade, chain[bone], chain[bone - 1], weight))
+                if rings:
+                    prev = rings[-1]
+                    for j in range(8):
+                        faces.extend([[prev[j - 1], prev[j], ring[j]], [prev[j - 1], ring[j], ring[j - 1]]])
+                rings.append(ring)
+            for ring in (rings[0][::-1], rings[-1]):
+                faces.extend([ring[0], ring[j - 1], ring[j]] for j in range(2, 8))
+    return np.array(faces), (np.array(ids), np.array(blend))
+
+
+def first_person_arms(points, parents, clips):
+    # Keep the source bind checks separate from the view-only glove joints.
+    points, parents = points.copy(), parents.copy()
+    objects = {ob.name: ob for ob in load("Character_FPSHands_01")}
+    ob = objects["Character_FPS_Arms_03"]
+    source_points, tree = skeleton(ob.find_armature())
+    for joint, point in source_points.items():
+        if tree[joint] != parents[joint] or (point - points[joint]).length > 0.001:
+            raise ValueError(f"First-person bind mismatch at {joint}")
+    tri = mesh(ob, skinned=True)
+    tri[:, :, :3] = tri[:, :, :3] @ np.array(AXES).T
+    # Interpolate the cuff bands across the long triangles of the forearm.
+    tri[:, :, 3] = np.abs(tri[:, :, 0]) / ARM_SPAN
+    tri[:, :, 4] = 0.5
+    tri, skin = glove_digits(tri, influences(ob, list(points)), points, parents)
+    # Inherit the source grip on non-firearm actions (axe, throws, etc.).
+    arm_clips = {}
+    for clip, (times, tracks, hips) in clips.items():
+        extra = {
+            name: tracks["Finger_" + name.split("_", 1)[1]]
+            for name in points
+            if name.startswith(("Ring_", "Little_"))
+        }
+        arm_clips[clip] = times, tracks | extra, hips
+    export_character("arms.glb", ("WinterArms", tri, "WinterArms", skin), points, parents, arm_clips)
+
+
+def sights():
+    # Local zero is the point of aim. A narrow front blade sits below it.
+    # Dimensions are metres. The rear reference is the notch lip or ring centre.
+    glb = Glb()
+    doc = glb.doc
+    triangles = []
+
+    def prism(outline, depth, z=0):
+        front = [(x, y, z + depth / 2, 0.5, 0.5) for x, y in outline]
+        back = [(x, y, z - depth / 2, 0.5, 0.5) for x, y in outline]
+        for i in range(1, len(front) - 1):
+            triangles.extend([[front[0], front[i], front[i + 1]], [back[0], back[i + 1], back[i]]])
+        for i in range(len(front)):
+            triangles.extend([[back[i - 1], back[i], front[i]], [back[i - 1], front[i], front[i - 1]]])
+
+    def bar(x, y, w, h, depth, z=0):
+        prism(
+            [(x - w / 2, y - h / 2), (x + w / 2, y - h / 2), (x + w / 2, y + h / 2), (x - w / 2, y + h / 2)],
+            depth,
+            z,
+        )
+
+    def part(number, color):
+        geom = primitive(glb, triangles, len(doc["materials"]))
+        doc["materials"].append(
+            {"pbrMetallicRoughness": {"baseColorFactor": [*color, 1], "roughnessFactor": 0.65}}
+        )
+        doc["scenes"][0]["nodes"].append(len(doc["nodes"]))
+        doc["nodes"].append({"name": f"part{number}", "mesh": len(doc["meshes"])})
+        doc["meshes"].append({"primitives": [geom]})
+        triangles.clear()
+
+    steel = (0.07, 0.085, 0.1)
+    bar(0, -0.020, 0.021, 0.029, 0.009)
+    for side in (-1, 1):
+        wing = [
+            (side * x, y)
+            for x, y in [(0.004, -0.0055), (0.0105, -0.0055), (0.0105, -0.002), (0.0085, 0), (0.004, 0)]
+        ]
+        prism(wing[::side], 0.009)
+    part(94, steel)
+    for i in range(24):
+        start, end = i * math.tau / 24, (i + 1) * math.tau / 24
+        prism(
+            [
+                (r * math.cos(t), r * math.sin(t))
+                for r, t in [(0.009, start), (0.011, start), (0.011, end), (0.009, end)]
+            ],
+            0.004,
+        )
+    bar(0, -0.022, 0.01, 0.025, 0.008)
+    part(95, steel)
+    bar(0, -0.021, 0.007, 0.028, 0.009)
+    bar(0, -0.0035, 0.004, 0.007, 0.005)
+    part(96, steel)
+    bar(0, -0.0018, 0.003, 0.0033, 0.0005, 0.0027)
+    part(97, (1.0, 0.37, 0.035))
+    for side in (-1, 1):
+        bar(0.0064 * side, -0.0017, 0.0016, 0.0024, 0.0005, 0.0047)
+    part(98, (0.86, 0.94, 0.95))
+    glb.save("sights.glb")
 
 
 def characters():
@@ -612,8 +797,11 @@ def characters():
         }
         for i, (_, sex) in enumerate(AVATARS):
             if gender == sex:
-                export_character(i, actors[i], reference, tree, clips)
+                export_character(f"actor{i:02}.glb", actors[i], reference, tree, clips)
+        if gender == "M":
+            first_person_arms(reference, tree, clips)
 
 
 static_parts()
+sights()
 characters()

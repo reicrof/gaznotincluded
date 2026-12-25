@@ -13,6 +13,23 @@ typedef struct
    fw_model_batch_t *batches;
    struct ActorBatch *actors[ACTORS];
 } Models;
+enum
+{
+   REAR_NOTCH = 94,
+   REAR_RING,
+   FRONT_BLADE,
+   FRONT_PAINT,
+   REAR_PAINT
+};
+typedef struct
+{
+   fw_ik_target_t wrists[2];
+   float reload, kick, swing, release;
+   float lift, reach, rack, draw;
+   bool cycle;
+   int item;
+} HandPose;
+void skin_arms(App *g, const fw_view_t *view, const HandPose *hands, fw_frame_overlay_t *out);
 V display_muzzle(App *g, V origin);
 void mesh(Models *m, int id, Pose3 pose);
 fw_parts_t grouped(Models *m);

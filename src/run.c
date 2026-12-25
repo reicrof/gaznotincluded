@@ -3,6 +3,7 @@
 void lobby(App *g)
 {
    release_world(g);
+   fw_decals_clear(g->game->level);
    Player old[MAXP];
    Match *m = &g->m;
    memcpy(old, m->player, sizeof old);
@@ -83,6 +84,7 @@ void start(App *g)
        .phase = PREP, .waves = m->waves, .debug = m->debug, .run = m->run + 1, .clock = 3600, .bike.pos = {0, .56, 21}};
    memset(g->round, 0, sizeof g->round);
    memset(g->fx, 0, sizeof g->fx);
+   fw_decals_clear(g->game->level);
    for (int i = 0; i < MAXP; i++)
       if (roster[i].in)
       {
@@ -251,6 +253,27 @@ void interact(App *g, int i)
                break;
             }
          }
+      return;
+   }
+   if (c->actions & DROP_WEAPON)
+   {
+      Gear *weapon = held(p);
+      if (p->hold || !weapon->type || weapon->type > AXE || (c->actions & CANCEL))
+         return;
+      // Release at waist height, shortening the reach beside a wall or prop.
+      // Transfer the exact loaded weapon only after a loot slot is secured.
+      V ahead = forward(p->yaw);
+      Hit stop = cast(g, p->pos, ahead, .94f, 0, -1);
+      V pos = add(p->pos, mul(ahead, fmaxf(0, stop.dist - .16f)));
+      if (drop_item(g, *weapon, pos, ZERO, -1, false))
+      {
+         *weapon = (Gear){0};
+         p->load = p->charge = p->throwTime = p->kick = 0;
+         p->aim = 0;
+         p->blocked = c->fire;
+         p->consumedToss = c->toss;
+         cue(g, pos, pos, 0, 7);
+      }
       return;
    }
    Hit h = cast(g, o, d, 2, 0, -1);
@@ -429,7 +452,8 @@ static void player_tick(App *g, int i)
          p->load = 0;
    }
    interact(g, i);
-   weapons(g, i);
+   if (!(c->actions & DROP_WEAPON))
+      weapons(g, i);
    if (p->seat)
       return;
    V speed = walk_velocity(p, c);

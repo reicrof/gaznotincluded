@@ -14,7 +14,10 @@ bool media(App *g)
 {
    const fw_part_library_t *lib = fw_renderer_load_parts(g->game->renderer, "assets/grenville.glb");
    const fw_part_library_t *equipment = fw_renderer_load_parts(g->game->renderer, "assets/equipment.glb");
-   if (!lib || !equipment || !load_characters(g) ||
+   const fw_part_library_t *sights = fw_renderer_load_parts(g->game->renderer, "assets/sights.glb");
+   g->mist = fw_renderer_load_volume_shader(g->game->renderer, "ground_mist.frag");
+   if (!lib || !equipment || !sights || !g->mist || !load_characters(g) ||
+       !fw_renderer_load_decal_atlas(g->game->renderer, "assets/impacts.png", 4, 2) ||
        !fw_renderer_load_particle_atlas(g->game->renderer, "assets/winter.png", 4, 2))
    {
       fprintf(stderr, "Could not load the lodge library\n");
@@ -24,8 +27,8 @@ bool media(App *g)
    {
       char name[48];
       snprintf(name, sizeof name, "part%d", i);
-      g->model[i] = fw_part_find(i >= 84 ? equipment : lib, name);
-      if ((i <= 34 || i == 49 || (i >= 80 && i <= 93)) && !g->model[i])
+      g->model[i] = fw_part_find(i >= REAR_NOTCH ? sights : i >= 84 ? equipment : lib, name);
+      if ((i <= 34 || i == 49 || (i >= 80 && i <= REAR_PAINT)) && !g->model[i])
       {
          fprintf(stderr, "Missing %s\n", name);
          return false;
@@ -76,6 +79,12 @@ void sound(App *g)
 }
 void effect(App *g, Effect e)
 {
+   if (e.kind >= FX_BULLET)
+   {
+      surface_mark(g, e);
+      e.kind = e.kind == FX_BULLET ? 2 : 4;
+      e.b = e.a;
+   }
    e.time = e.kind == 7 ? .38 : e.kind == 4 ? .65 : e.kind == 2 ? .21 : e.kind == 6 ? .12 : .085;
    if (e.kind == 5)
       e.a = display_muzzle(g, e.a);
@@ -115,7 +124,13 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
    if (!g->m.phase)
       return (fw_camera_t){
           .eye = {3, 6.6, 32}, .yaw = -.47 + .04 * sinf(g->time * .13), .pitch = .042, .vertical_fov = 1.055};
-   return (fw_camera_t){.eye = eye(p), .yaw = g->yaw, .pitch = g->pitch, .vertical_fov = view_fov(g)};
+   // Aim through the same angles used by weapons(), including guest input
+   // quantization and the limits on a passenger's firing arc.
+   return (fw_camera_t){
+       .eye = eye(p),
+       .yaw = p->aim ? p->yaw : g->yaw,
+       .pitch = p->aim ? p->pitch : g->pitch,
+       .vertical_fov = view_fov(g)};
 }
 
 void mesh(Models *m, int id, Pose3 pose)
@@ -196,6 +211,39 @@ static void beam(Stage *s, V a, V b, float r, V color)
        .yaw = atan2f(delta.x, delta.z),
        .tilt = -asinf(clamp(delta.y / length, -1, 1))};
 }
+
+// A powered searchlight under each porch crossbeam. The motor and its
+// lens follow match time so spectators see the same sweep as the host.
+static void searchlights(Stage *s, const App *g, bool lit, float flicker)
+{
+   float t = g->m.phase ? g->m.ticks * DT : g->time;
+   for (int j = 0; j < 2; j++)
+   {
+      int side = j ? 1 : -1;
+      float angle = .82f * sinf(t * .36f + j * 2.4f);
+      V aim = unit(v(sinf(angle), -.39f, side * cosf(angle)));
+      V pivot = v(0, 3.91f, side * 16.86f);
+      V lens = add(pivot, mul(aim, .29f));
+      V c = v(.77f, .88f, 1);
+      V metal = v(.021f, .025f, .034f);
+      beam(s, add(pivot, up(.33f)), pivot, .09f, metal);
+      beam(s, sub(pivot, mul(aim, .19f)), lens, .29f, metal);
+      beam(s, lens, add(lens, mul(aim, .022f)), .225f, lit ? mul(c, 3 * flicker) : metal);
+      if (lit)
+         s->lamp[s->l++] = (fw_light_t){
+             .type = FW_LIGHT_SPOT,
+             .position = add(lens, mul(aim, .06f)),
+             .direction = aim,
+             .radius = 21,
+             .inner_angle = .13f,
+             .outer_angle = .32f,
+             .intensity = 46.f * flicker,
+             .color = c,
+             .shadow_key = 30 + j,
+             .cast_shadows = true,
+             .volumetric = true};
+   }
+}
 static void particles(Stage *s, const App *g)
 {
    float t = g->time;
@@ -227,9 +275,7 @@ static void particles(Stage *s, const App *g)
 }
 static void loose(Models *m, Stage *s, int id, V p, float yaw, float scale)
 {
-   if (id <= AXE)
-      firearm(m, id, basis(p, size3(scale * (id == AXE ? .76f : item[id].length)), yaw), 0, 0);
-   else if (id == CORE)
+   if (id == CORE)
    {
       cube(s, p, mul(v(.17, .29, .17), scale), v(1.47, .34, 3.6), yaw);
       cube(s, add(p, up(.16 * scale)), size3(.09 * scale), v(1, 1, .9), yaw);
@@ -254,19 +300,19 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    bool lit = lighting_powered(g);
    const LightSettings *lights = lighting_current(g);
    fw_environment_t *env = fw_alloc_push_struct(f, fw_environment_t);
-   // Lose the reflected light from the lodge during both repair steps.
-   // Direct moonlight, fire and carried lights still pick out nearby shapes.
+   // Snow and mist catch as much moonlight as the walls. Dim the whole
+   // night palette together while preserving portable lights and fire.
    *env = (fw_environment_t){
-       .ambient = mul(lit ? v(.132, .172, .259) : v(.028, .058, .118), lights->ambient[lit]),
+       .ambient = mul(lit ? v(.132, .172, .259) : v(.018, .034, .067), lights->ambient[lit]),
        .sun =
            {.type = FW_LIGHT_SUN,
             .direction = {-.26, -.63, -.74},
             .color = {.54, .68, .95},
-            .intensity = lights->moon * (.39 + .072 * sinf(g->time * .19f) - .17f * gust(g->time)),
+            .intensity = lights->moon * (lit ? 1 : .31f) * (.39 + .072 * sinf(g->time * .19f) - .17f * gust(g->time)),
             .cast_shadows = true},
        .night = true,
-       .atmosphere_tint = {.56, .69, .89},
-       .fog_color = lights->fog[lit],
+       .atmosphere_tint = lit ? v(.56, .69, .89) : v(.24, .32, .48),
+       .fog_color = mul(lights->fog[lit], lit ? 1 : .53f),
        .clouds = true,
        .weather_seconds = g->time,
        .fog_start = 12,
@@ -337,9 +383,9 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
           ((int[]){18, 19, 20, 21, 23, 24, 25, 29})[o->kind],
           (Pose3){p.pos, axis(p, v(d.x, 0, 0)), axis(p, up(d.y)), axis(p, v(0, 0, d.z)), {0}});
    }
+   float flicker = 1;
    if (lit)
    {
-      float flicker = 1;
       if (!g->lighting.open && m->phase && m->ticks >= 252 && m->ticks < 300)
          flicker = .22f + .78f * noise(m->ticks / 5);
       for (int i = 0; i < LAMP_COUNT; i++)
@@ -351,6 +397,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       V control = m->power == 2 ? GENERATOR : BREAKER;
       lamp(s, add(control, v(0, .28, .85)), v(1, .108, .03), .29f + .23f * sinf(g->time * 4), 2.85);
    }
+   searchlights(s, g, lit, flicker);
    const Quad *q = &m->bike;
    V nose = add(mul(forward(q->yaw), cosf(q->pitch)), up(sinf(q->pitch)));
    V axle = right(q->yaw);
@@ -389,6 +436,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
                 .intensity = 2,
                 .shadow_key = 40 + i,
                 .color = {1, .94, .8},
+                .volumetric = true,
                 .cast_shadows = true};
          }
          if (i == g->me)
@@ -484,8 +532,25 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          }
       }
       for (int i = 0; i < DROPS; i++)
-         if (m->loot[i].gear.type)
-            loose(&models, s, m->loot[i].gear.type, add(m->loot[i].pos, up(.12)), g->time * .93 + i, .78);
+      {
+         const Drop *drop = &m->loot[i];
+         int id = drop->gear.type;
+         if (!id)
+            continue;
+         if (id <= AXE)
+         {
+            // Rest weapons on their side, centred on the shared pickup point.
+            float length = id == AXE ? .76f : item[id].length;
+            Pose3 gun = basis(add(drop->pos, up(-.038f)), size3(length), i * 2.4f + .84f);
+            V x = gun.x;
+            gun.x = gun.y;
+            gun.y = mul(x, -1);
+            gun.origin = add(gun.origin, mul(gun.z, .5f));
+            firearm(&models, id, gun, 0, 0);
+         }
+         else
+            loose(&models, s, id, add(drop->pos, up(.12)), g->time * .93 + i, .78);
+      }
    }
    atmosphere(ctx, scene);
    particles(s, g);
@@ -495,6 +560,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    for (int j = 0; j < l->nl; j++)
       lighting_glass(g, art + l->lights[j].box, l->lights[j].source);
    b[0] = fw_rigid_boxes(art, l->n);
+   b[0].flags |= FW_RIGID_STATIC;
    b[1] = fw_rigid_boxes(s->box, s->n);
    scene->parts = grouped(&models);
    scene->lights = s->lamp;

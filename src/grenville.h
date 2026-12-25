@@ -2,6 +2,7 @@
 #include <fieldwork/game.h>
 #include <fieldwork/animation.h>
 #include <fieldwork/particles.h>
+#include <fieldwork/decals.h>
 #include <fieldwork/network.h>
 #include <fieldwork/picking.h>
 #include <fieldwork/audio.h>
@@ -21,6 +22,7 @@ typedef fw_entity_id_t Id;
 #define ZERO ((V){0})
 #define PI 3.14159265f
 #define DT FW_TICK_DT
+#define ADS_ALIGNED .84f
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 static inline float len(V a)
 {
@@ -161,7 +163,8 @@ enum
    STOP = 1024,
    TOOL = 2048,
    CANCEL = 4096,
-   PUSH = 8192
+   PUSH = 8192,
+   DROP_WEAPON = 16384
 };
 enum
 {
@@ -280,7 +283,16 @@ typedef struct
    V pos, dir;
    float left;
    int gun, owner;
+   bool centered;
 } Round;
+// Surface effects carry the contact point in a and its normal in b.
+enum
+{
+   FX_BULLET = 8,
+   FX_FRAG,
+   FX_MOLOTOV,
+   FX_SMOKE
+};
 typedef struct
 {
    V a, b;
@@ -320,7 +332,7 @@ typedef struct
 {
    int what, index, part;
    float dist;
-   V point;
+   V point, normal;
 } Hit;
 enum
 {
@@ -444,11 +456,26 @@ typedef struct
 
 typedef struct
 {
+   V previous, offset, velocity, travel;
+   float yaw, pitch, kick, load;
+   bool feeding;
+} WeaponMotion;
+
+typedef struct
+{
    fw_game_t *game;
    Lighting lighting;
-   uint64_t particleTick;
+   uint64_t effectTick;
+   fw_volume_shader_t mist;
    Gait gait[MAXP + ENEMIES];
-   float swayX, swayY, lastYaw, lastPitch, drawTime;
+   float drawTime;
+   WeaponMotion weaponMotion;
+   struct
+   {
+      int slot, count;
+      float toss, release, swipe;
+      bool leftPunch;
+   } hands;
    int shown, seenHits, seenKills;
    unsigned seenRun, seenPurchases, seenDeposits, seenRefused;
    char receipt[96];
@@ -569,7 +596,7 @@ static inline float botHeight(int k)
 #define GENERATOR v(3, 1, -23)
 typedef struct
 {
-   float rise, back, aimRate;
+   float rise, back, aimRate, inertia;
 } Handling;
 extern const Handling handling[ITEMS];
 float view_fov(App *g);
@@ -593,6 +620,8 @@ void kick_drone(App *g, Robot *r);
 bool sightline(App *g, V from, V to);
 Hit sample(App *g, V o, V d, float range, float width, int target, int ignore);
 V spread(V d, float angle, unsigned seed);
+V aimed_shot(V forward, int gun, int pellet, unsigned seed);
+void hands_tick(App *g, bool sameRun);
 Hit cast(App *g, V origin, V dir, float range, int targets, int ignore);
 bool clear(App *g, V a, V b);
 void start(App *g);
@@ -612,8 +641,9 @@ void receive(App *g);
 void go(App *g, int menu);
 void message(App *g, const char *msg);
 void control(App *g);
+bool check_sights(void);
 bool check_assets(const char *directory);
-bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path);
+bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path, bool arms);
 bool load_characters(App *g);
 void character_tool(fw_game_t *game, fw_editor_tool_t *tool);
 bool select_character(fw_game_t *game, const fw_scene_hit_t *hit);
@@ -657,3 +687,4 @@ void playtest(App *g);
 
 void visuals_tick(App *g);
 void burst_fx(App *g, Effect e);
+void surface_mark(App *g, Effect e);
