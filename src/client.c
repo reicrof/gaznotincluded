@@ -20,16 +20,16 @@ static void smooth_others(App *g)
          continue;
       float t = 1.f / mp->lootBlend[page]--;
       for (int i = page * LOOT_PER_PAGE; i < (page + 1) * LOOT_PER_PAGE; i++)
-         if (g->m.loot[i].gear.type)
-            g->m.loot[i].pos = blend(g->m.loot[i].pos, mp->target.loot[i].pos, t);
+         if (g->sim->m.loot[i].gear.type)
+            g->sim->m.loot[i].pos = blend(g->sim->m.loot[i].pos, mp->target.loot[i].pos, t);
    }
    if (mp->blend)
    {
       float t = 1.f / mp->blend--;
       for (int i = 0; i < MAXP; i++)
       {
-         Player *a = &g->m.player[i], *b = &mp->target.player[i];
-         if (i == g->me || !a->in)
+         Player *a = &g->sim->m.player[i], *b = &mp->target.player[i];
+         if (i == g->sim->me || !a->in)
             continue;
          a->pos = blend(a->pos, b->pos, t);
          a->yaw = angle(a->yaw, b->yaw, t);
@@ -37,31 +37,31 @@ static void smooth_others(App *g)
       }
       for (int i = 0; i < ENEMIES; i++)
       {
-         Robot *a = &g->m.enemy[i], *b = &mp->target.enemy[i];
+         Robot *a = &g->sim->m.enemy[i], *b = &mp->target.enemy[i];
          if (!a->hp)
             continue;
          a->pos = blend(a->pos, b->pos, t);
          a->yaw = angle(a->yaw, b->yaw, t);
          // Smooth the visible attack between host frames without starting
          // a new attack or predicting damage, a beam or a detonation.
-         if (g->now > mp->arrived)
+         if (g->sim->now > mp->arrived)
          {
             if (a->timer > 0)
                a->timer = fmaxf(.001f, a->timer - DT);
             a->rest = fmaxf(0, a->rest - DT);
          }
       }
-      g->m.bike.pos = blend(g->m.bike.pos, mp->target.bike.pos, t);
-      g->m.bike.yaw = angle(g->m.bike.yaw, mp->target.bike.yaw, t);
-      g->m.bike.pitch = angle(g->m.bike.pitch, mp->target.bike.pitch, t);
-      g->m.bike.roll = angle(g->m.bike.roll, mp->target.bike.roll, t);
+      g->sim->m.bike.pos = blend(g->sim->m.bike.pos, mp->target.bike.pos, t);
+      g->sim->m.bike.yaw = angle(g->sim->m.bike.yaw, mp->target.bike.yaw, t);
+      g->sim->m.bike.pitch = angle(g->sim->m.bike.pitch, mp->target.bike.pitch, t);
+      g->sim->m.bike.roll = angle(g->sim->m.bike.roll, mp->target.bike.roll, t);
    }
    if (mp->propBlend)
    {
       float t = 1.f / mp->propBlend--;
       for (int i = 0; i < PROPS; i++)
       {
-         Pose *a = &g->m.prop[i], *b = &mp->target.prop[i];
+         Pose *a = &g->sim->m.prop[i], *b = &mp->target.prop[i];
          a->pos = blend(a->pos, b->pos, t);
          float same = 0, size = 0;
          for (int j = 0; j < 4; j++)
@@ -82,9 +82,9 @@ static void smooth_others(App *g)
 // against the static lodge, allowing the player to slide along a wall.
 static void stride(App *g, V *p, V step)
 {
-   for (int i = 0; i < g->lodge.ns; i++)
+   for (int i = 0; i < g->sim->lodge.ns; i++)
    {
-      Wall w = g->lodge.solid[i];
+      Wall w = g->sim->lodge.solid[i];
       V d = sub(*p, w.p);
       if (w.tilt || fabsf(d.y) >= .84f + w.sz.y * .5f)
          continue;
@@ -103,7 +103,7 @@ static Player replay(App *g)
 {
    Multiplayer *mp = &g->mp;
    Prediction *pr = &mp->prediction;
-   Player p = mp->target.player[g->me];
+   Player p = mp->target.player[g->sim->me];
    if (!p.hp || p.seat)
       return p;
    bool grounded = pr->grounded;
@@ -154,7 +154,7 @@ void reconcile(App *g, uint64_t ack, bool snap)
       Sample *sample = &pr->history[ack % INPUT_HISTORY];
       if (sample->sequence == ack)
       {
-         mp->ackMs += (g->now - sample->sent) * (1000.0 * DT);
+         mp->ackMs += (g->sim->now - sample->sent) * (1000.0 * DT);
          mp->ackSamples++;
       }
       pr->ack = ack;
@@ -185,7 +185,7 @@ void reconcile(App *g, uint64_t ack, bool snap)
       pr->shownShots = p->shots;
       pr->cooldown = p->cool;
    }
-   if (p->shots < pr->shownShots && g->now - pr->predictedAt > 30)
+   if (p->shots < pr->shownShots && g->sim->now - pr->predictedAt > 30)
       pr->shownShots = p->shots;
 }
 
@@ -198,7 +198,7 @@ void client_tick(App *g, Cmd c)
       return;
    Player predicted = replay(g);
    pr->error = mul(pr->error, .68f);
-   p->pos = p->seat ? seat_pos(&g->m.bike, p->seat - 1) : add(predicted.pos, pr->error);
+   p->pos = p->seat ? seat_pos(&g->sim->m.bike, p->seat - 1) : add(predicted.pos, pr->error);
    p->walk = predicted.walk;
    p->stamina = predicted.stamina;
    p->yaw = c.yaw;
@@ -220,7 +220,7 @@ void client_tick(App *g, Cmd c)
    {
       local_flash(g, p);
       pr->shownShots++;
-      pr->predictedAt = g->now;
+      pr->predictedAt = g->sim->now;
       pr->cooldown = item[gun].delay;
    }
    p->kick = pr->kick;

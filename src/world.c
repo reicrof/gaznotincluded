@@ -2,19 +2,27 @@
 
 void release_world(App *g)
 {
-   if (!g->world)
+   if (!g->sim || !g->sim->world)
       return;
    if (g->audio)
       fw_audio_configure_occlusion(g->audio, NULL, NULL);
-   fw_entity_registry_close(g->reg);
-   fw_entity_dispatch(g->reg, NULL, NULL);
+   // On shutdown the host already drained the registry. Between matches
+   // retire just this group before releasing its colliders and nav meshes.
+   if (fw_entity_group_request_destroy(g->reg, g->sim->group))
+      fw_game_drain_entities(g->game);
    for (int i = 0; i < 2; i++)
-      if (g->nav[i])
-         fw_nav_mesh_destroy(g->nav[i]);
-   fw_physics_destroy(g->world);
-   fw_alloc_release(g->arena);
-   g->world = NULL;
-   g->routes = NULL;
+      if (g->sim->nav[i])
+         fw_nav_mesh_destroy(g->sim->nav[i]);
+   fw_physics_destroy(g->sim->world);
+   g->sim->world = NULL;
+   g->sim->nav[0] = g->sim->nav[1] = NULL;
+   g->sim->group = (fw_entity_group_id_t){0};
+   if (g->matchScope.alloc)
+   {
+      fw_alloc_tmp_end(&g->matchScope);
+      g->matchScope = (fw_alloc_tmp_t){0};
+      g->sim->routes = NULL;
+   }
 }
 static void shape(Furniture *f, V c, V s)
 {
@@ -23,32 +31,38 @@ static void shape(Furniture *f, V c, V s)
 void reset_world(App *g)
 {
    release_world(g);
-   g->arena = fw_alloc_create("Grenville", 256u << 20, 0);
-   g->reg = fw_entity_registry_create(g->arena, 160);
-   g->world = fw_physics_create(g->arena);
+   // Managed levels recycle native blocks and own their allocation cursor.
+   // Live sessions can release all transient match storage at once.
+   if (!g->opts.offline)
+      g->matchScope = fw_alloc_tmp_begin(g->game->level);
+   g->sim->group = fw_entity_group_create(g->reg);
+   if (!g->sim->group.value)
+      abort();
+   g->sim->world = fw_physics_create(g->game->level);
    fw_nav_box_t boxes[680];
-   Lodge *l = &g->lodge;
+   Lodge *l = &g->sim->lodge;
    for (int i = 0; i < l->ns; i++)
    {
       Wall w = l->solid[i];
       boxes[i] = (fw_nav_box_t){w.p, w.sz, w.tilt};
-      if (!fw_physics_box(g->world, w.p, w.sz, w.tilt, false))
+      if (!fw_physics_box(g->sim->world, w.p, w.sz, w.tilt, false))
          abort();
    }
    for (int i = 0; i < 2; i++)
    {
-      g->nav[i] = fw_nav_mesh_build(g->arena, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});
-      if (!g->nav[i])
+      g->sim->nav[i] = fw_nav_mesh_build(g->game->level, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});
+      if (!g->sim->nav[i])
          abort();
    }
    for (int i = 0; i < ENEMIES; i++)
    {
-      g->botId[i] = fw_entity_register(g->reg, &g->m.enemy[i], 3);
-      g->agent[i] = fw_entity_attach_navigation(g->reg, g->botId[i]);
+      g->sim->botId[i] = fw_entity_register_in(g->reg, g->sim->group, &g->sim->m.enemy[i], 3);
+      if (!fw_entity_attach_navigation(g->reg, g->sim->botId[i]))
+         abort();
    }
    for (int i = 0; i < PROPS; i++)
    {
-      Furniture *f = &g->furn[i];
+      Furniture *f = &g->sim->furn[i];
       V s = f->size;
       f->count = 0;
       if (f->kind == TABLE || f->kind == CHAIR)
@@ -74,20 +88,21 @@ void reset_world(App *g)
       f->id = fw_entity_create(
           g->reg,
           (fw_entity_desc_t){
+              .group = g->sim->group,
               .object = f,
               .kind = 1,
-              .world = g->world,
+              .world = g->sim->world,
               .collider = {.dynamic = true, .center = f->pos, .rigid = &rigid}});
       if (!f->id.value)
          abort();
       for (int k = 0; k < 2; k++)
-         if (!fw_entity_attach_nav_obstacle(g->reg, f->id, g->nav[k]))
+         if (!fw_entity_attach_nav_obstacle(g->reg, f->id, g->sim->nav[k]))
             abort();
    }
-   memset(g->pawn, 0, sizeof(g->pawn));
+   memset(g->sim->pawn, 0, sizeof(g->sim->pawn));
    for (int i = 0; i < MAXP; i++)
    {
-      Player *p = &g->m.player[i];
+      Player *p = &g->sim->m.player[i];
       if (!p->in)
          continue;
       place_pawn(g, i);
@@ -95,21 +110,21 @@ void reset_world(App *g)
    sync_props(g);
    reset_routes(g);
    if (g->audio)
-      fw_audio_configure_occlusion(g->audio, g->world, NULL);
+      fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
 }
 void sync_props(App *g)
 {
    for (int i = 0; i < PROPS; i++)
    {
-      Furniture *f = &g->furn[i];
+      Furniture *f = &g->sim->furn[i];
       fw_body_pose_t p = fw_entity_pose(g->reg, f->id, 1);
-      g->m.prop[i].pos = p.position;
-      memcpy(g->m.prop[i].q, p.rotation, sizeof(p.rotation));
+      g->sim->m.prop[i].pos = p.position;
+      memcpy(g->sim->m.prop[i].q, p.rotation, sizeof(p.rotation));
       f->count = fw_body_shapes(body(g, f->id), 1, f->shape, SHAPES);
    }
    for (int i = 0; i < MAXP; i++)
-      if (g->pawn[i].value && g->m.player[i].hp > 0 && !g->m.player[i].seat)
-         g->m.player[i].pos = fw_entity_position(g->reg, g->pawn[i]);
+      if (g->sim->pawn[i].value && g->sim->m.player[i].hp > 0 && !g->sim->m.player[i].seat)
+         g->sim->m.player[i].pos = fw_entity_position(g->reg, g->sim->pawn[i]);
 }
 static V local(V p, const fw_shape_t *s)
 {
@@ -119,7 +134,7 @@ static V local(V p, const fw_shape_t *s)
 Hit cast(App *g, V o, V d, float range, int targets, int ignore)
 {
    Hit answer = {MISS, -1, 0, range, add(o, mul(d, range)), ZERO};
-   if (range <= 0 || !g->world)
+   if (range <= 0 || !g->sim->world)
       return answer;
    fw_box_part_t parts[ENEMIES][2];
    fw_rigid_batch_t batch[ENEMIES + MAXP];
@@ -129,14 +144,14 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
    if (targets == BOT)
       for (int i = 0; i < ENEMIES; i++)
       {
-         Robot *r = &g->m.enemy[i];
+         Robot *r = &g->sim->m.enemy[i];
          if (r->hp <= 0)
             continue;
          float h = botHeight(r->kind), w = r->kind == HEAVY ? 1.26 : r->kind == BOMB ? .58 : .78;
          parts[i][0] = (fw_box_part_t){.center = up(-.12 * h), .size = {w, .76 * h, w * .8f}};
          parts[i][1] = (fw_box_part_t){.center = up(.38 * h), .size = {w * .79f, .24 * h, w * .78f}, .tag = 1};
          poses[n] = (fw_instance_t){.center = r->pos, .size = {1, 1, 1}, .yaw = -r->yaw};
-         ids[n] = g->botId[i];
+         ids[n] = g->sim->botId[i];
          batch[n] = (fw_rigid_batch_t){
              .mesh = {parts[i], 2},
              .poses = &poses[n],
@@ -149,11 +164,11 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
    if (targets == HUMAN)
       for (int i = 0; i < MAXP; i++)
       {
-         Player *p = &g->m.player[i];
+         Player *p = &g->sim->m.player[i];
          if (i == ignore || !p->in || !p->hp)
             continue;
          poses[n] = (fw_instance_t){.center = p->pos, .size = {.67, 1.8, .67}};
-         ids[n] = g->pawn[i];
+         ids[n] = g->sim->pawn[i];
          batch[n] = (fw_rigid_batch_t){
              .mesh = fw_unit_cube(),
              .poses = &poses[n],
@@ -164,7 +179,7 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
          n++;
       }
    fw_scene_draw_t sc = {.rigid = batch, .rigid_count = n};
-   fw_scene_ray_query_t q = {&sc, g->world, g->game->frame, {o, d, range + 1e-5f}};
+   fw_scene_ray_query_t q = {&sc, g->sim->world, g->game->frame, {o, d, range + 1e-5f}};
    fw_scene_hit_t h;
    if (fw_scene_ray_next(&q, NULL, &h, NULL))
       answer = (Hit){
@@ -176,8 +191,8 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
           h.surface.normal};
    for (int i = 0; i < PROPS; i++)
    {
-      Furniture *f = &g->furn[i];
-      V delta = sub(g->m.prop[i].pos, o);
+      Furniture *f = &g->sim->furn[i];
+      V delta = sub(g->sim->m.prop[i].pos, o);
       float t = clamp(dot(delta, d), 0, answer.dist);
       V gap = sub(delta, mul(d, t));
       if (dot(gap, gap) > .28f * dot(f->size, f->size))
@@ -206,21 +221,22 @@ bool clear(App *g, V a, V b)
 // across transport outages without resetting the other players' bodies.
 void place_pawn(App *g, int i)
 {
-   Player *p = g->m.player + i;
+   Player *p = g->sim->m.player + i;
    V pos = p->hp ? p->pos : v(-48, -6, i);
-   if (g->pawn[i].value)
+   if (g->sim->pawn[i].value)
    {
-      fw_entity_teleport(g->reg, g->pawn[i], pos, &ZERO);
+      fw_entity_teleport(g->reg, g->sim->pawn[i], pos, &ZERO);
       return;
    }
-   g->pawn[i] = fw_entity_create(
+   g->sim->pawn[i] = fw_entity_create(
        g->reg,
        (fw_entity_desc_t){
+           .group = g->sim->group,
            .object = p,
            .kind = 2,
-           .world = g->world,
+           .world = g->sim->world,
            .collider = {
                .center = pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .normal_mask = ~0u}});
-   if (!g->pawn[i].value)
+   if (!g->sim->pawn[i].value)
       abort();
 }

@@ -1,4 +1,4 @@
-"""Local Grenville integration tests. Uses the pinned SDK's UDP impairment fixture."""
+"""Local Grenville integration tests. Uses Fieldwork's UDP impairment fixture."""
 import argparse
 from contextlib import ExitStack
 import os

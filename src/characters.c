@@ -45,6 +45,7 @@ static const char *const names[ClipCount] = {
 
 typedef struct CharacterRig
 {
+   fw_model_request_t *request;
    fw_animated_model_t *model;
    const fw_rig_t *rig;
    const fw_motion_t *motion;
@@ -103,22 +104,51 @@ static bool bind_actor(fw_alloc_t *arena, CharacterRig *a, const char *path, boo
           !fw_ik_bind_two_bone(a->rig, "UpperLeg_L", "LowerLeg_L", "Ankle_L", &a->chain[3]);
 }
 
-bool load_characters(App *g)
+static void actor_path(int index, char path[64])
 {
-   g->actors = fw_alloc_push_struct_array(g->game->engine, CharacterRig, ACTORS + 1);
-   for (int i = 0; i <= ACTORS; i++)
+   if (index == ACTORS)
+      strcpy(path, "assets/arms.glb");
+   else
+      snprintf(path, 64, "assets/actor%02d.glb", index);
+}
+
+// Keep a bounded number of decoded models alive. The renderer owns outstanding
+// requests and retires them even when the player quits or changes sessions.
+bool load_characters(App *g, bool wait)
+{
+   if (!g->actors)
+      g->actors = fw_alloc_push_struct_array(g->game->engine, CharacterRig, CHARACTER_COUNT);
+   int limit = wait ? CHARACTER_COUNT : g->charactersReady + 1;
+   while (g->charactersReady < CHARACTER_COUNT)
    {
-      char path[64] = "assets/arms.glb";
-      if (i < ACTORS)
-         snprintf(path, sizeof path, "assets/actor%02d.glb", i);
+      char path[64];
+      while (g->charactersQueued < CHARACTER_COUNT && g->charactersQueued - g->charactersReady < 3)
+      {
+         int i = g->charactersQueued;
+         actor_path(i, path);
+         g->actors[i].request = fw_renderer_request_rigged_model(g->game->renderer, path);
+         if (!g->actors[i].request)
+         {
+            fprintf(stderr, "Cannot queue character %s\n", path);
+            return false;
+         }
+         g->charactersQueued++;
+      }
+      int i = g->charactersReady;
       CharacterRig *a = g->actors + i;
-      a->model = fw_renderer_load_rigged_model(g->game->renderer, path, &a->rig, &a->pick);
+      // Refill the queue immediately, but upload at most one model per menu frame.
+      if (i == limit || (!wait && !fw_model_request_ready(a->request)))
+         break;
+      actor_path(i, path);
+      a->model = fw_renderer_finish_rigged_model(a->request, &a->rig, &a->pick);
+      a->request = NULL;
       if (!a->model || !a->pick || !(a->motion = fw_model_motion(a->model)) ||
           !bind_actor(g->game->engine, a, path, i == ACTORS))
       {
          fprintf(stderr, "Cannot bind character %s\n", path);
          return false;
       }
+      g->charactersReady++;
    }
    return true;
 }
@@ -255,9 +285,9 @@ static V fit_grips(Models *m, const Character *c, const CharacterRig *a, const f
 void skin_character(Models *m, const Character *c, RobotPose *mounts)
 {
    const CharacterRig *a = m->g->actors + c->avatar;
-   Gait gait = c->player || c->robot ? m->g->gait[c->index] : (Gait){0};
-   fw_layers_t *layers = locomotion(a, c, &gait, m->g->time, m->frame);
-   action(a, layers, c, &gait, m->g->time);
+   Gait gait = c->player || c->robot ? m->g->sim->gait[c->index] : (Gait){0};
+   fw_layers_t *layers = locomotion(a, c, &gait, m->g->sim->time, m->frame);
+   action(a, layers, c, &gait, m->g->sim->time);
    fw_joint_pose_t hips;
    if (dot(c->hipOffset, c->hipOffset) > 0 && fw_layers_joint(layers, a->hips, &hips))
    {
@@ -384,13 +414,13 @@ void skin_arms(App *g, const fw_view_t *view, const HandPose *h, fw_frame_overla
    int id = h->item;
    bool gun = id >= PISTOL && id <= FIELD;
    enum Clip grip = Grip;
-   fw_clip_sample_t base = {a->clip[Idle], g->time, 1, true};
+   fw_clip_sample_t base = {a->clip[Idle], g->sim->time, 1, true};
    fw_layers_t *layers = fw_layers_sample(a->motion, &base, 1, frame);
    if (gun)
    {
       enum Clip aim = id <= SNUB ? PistolAim : id <= SAW ? AutoAim : LongAim;
       grip = id <= SNUB ? Grip : id <= SAW ? AutoGrip : LongGrip;
-      fw_layers_override(layers, (fw_clip_sample_t){a->clip[aim], g->time, .45f, true}, a->upper);
+      fw_layers_override(layers, (fw_clip_sample_t){a->clip[aim], g->sim->time, .45f, true}, a->upper);
       if (h->reload > 0)
          fw_layers_override(layers, phase(a, aim + 2, h->reload, .58f * sinf(PI * h->reload)), a->upper);
       else if (h->kick > 0)
@@ -459,7 +489,7 @@ static fw_pose_t *preview_pose(const App *g, fw_alloc_t *frame)
 {
    const CharacterRig *a = g->actors + g->inspected;
    const fw_editor_animation_t *edit = &g->preview;
-   fw_clip_sample_t sample = {a->clip[Idle], g->time, 1, true};
+   fw_clip_sample_t sample = {a->clip[Idle], g->sim->time, 1, true};
    if (edit->active)
       sample = (fw_clip_sample_t){fw_rig_clip_at(a->rig, edit->clip), edit->time, 1, false};
    fw_layers_t *layers = fw_layers_sample(a->motion, &sample, 1, frame);

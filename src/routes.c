@@ -23,6 +23,16 @@ typedef struct Routes
    int searches, cursor;
    bool waiting[ENEMIES], granted[ENEMIES];
 } Routes;
+
+uint64_t route_digest(const Simulation *s, uint64_t hash)
+{
+   // Only the scheduling queue survives into the next pathfinding pass.
+   if (!s->world || !s->routes)
+      return hash;
+   hash = fw_replay_hash_value(hash, s->routes->cursor);
+   return fw_replay_hash_value(hash, s->routes->waiting);
+}
+
 static V absolute(V a)
 {
    return v(fabsf(a.x), fabsf(a.y), fabsf(a.z));
@@ -105,13 +115,13 @@ static Stop trace(Routes *nav, V a, V step, V extent)
 // and replicated furniture to avoid aiming at enemies through walls.
 bool sightline(App *g, V from, V to)
 {
-   if (g->world)
+   if (g->sim->world)
       return clear(g, from, to);
    Stop hit = {1, ZERO, -1};
-   for (int j = 0; j < g->lodge.ns; j++)
-      clip(&hit, from, sub(to, from), ZERO, wall_box(g->lodge.solid[j]));
+   for (int j = 0; j < g->sim->lodge.ns; j++)
+      clip(&hit, from, sub(to, from), ZERO, wall_box(g->sim->lodge.solid[j]));
    for (int j = 0; j < PROPS; j++)
-      clip(&hit, from, sub(to, from), ZERO, (Obstacle){g->m.prop[j].pos, mul(g->furn[j].size, .5f), j});
+      clip(&hit, from, sub(to, from), ZERO, (Obstacle){g->sim->m.prop[j].pos, mul(g->sim->furn[j].size, .5f), j});
    return hit.fraction == 1;
 }
 
@@ -149,11 +159,13 @@ static void block(Routes *nav, Obstacle b, bool bake, V extent, float floorY)
 
 void reset_routes(App *g)
 {
-   Routes *nav = g->routes = fw_alloc_push_struct(g->arena, Routes);
+   if (!g->sim->routes)
+      g->sim->routes = fw_world_new(g->game->level, Routes);
+   Routes *nav = g->sim->routes;
    memset(nav, 0, sizeof *nav);
-   for (int i = 0; i < g->lodge.ns; i++)
+   for (int i = 0; i < g->sim->lodge.ns; i++)
    {
-      Obstacle b = wall_box(g->lodge.solid[i]);
+      Obstacle b = wall_box(g->sim->lodge.solid[i]);
       nav->box[nav->fixed++] = b;
       block(nav, b, true, v(.325, .325, .325), 0);
    }
@@ -163,8 +175,8 @@ void reset_routes(App *g)
 void paths(App *g)
 {
    for (int i = 0; i < 2; i++)
-      fw_nav_begin_tick(g->nav[i], 24);
-   Routes *nav = g->routes;
+      fw_nav_begin_tick(g->sim->nav[i], 24);
+   Routes *nav = g->sim->routes;
    nav->count = nav->fixed;
    nav->searches = 2;
    // Reserve next tick's slots for waiters in circular order. Combat
@@ -177,15 +189,15 @@ void paths(App *g)
       if (!nav->waiting[i])
          continue;
       nav->waiting[i] = false;
-      if (!g->m.enemy[i].hp)
+      if (!g->sim->m.enemy[i].hp)
          continue;
       nav->granted[i] = true;
       nav->searches--;
    }
    for (int i = 0; i < PROPS; i++)
-      for (unsigned j = 0; j < g->furn[i].count; j++)
+      for (unsigned j = 0; j < g->sim->furn[i].count; j++)
       {
-         fw_shape_t *s = &g->furn[i].shape[j];
+         fw_shape_t *s = &g->sim->furn[i].shape[j];
          V e =
              add(add(mul(absolute(s->axes[0]), s->size.x), mul(absolute(s->axes[1]), s->size.y)),
                  mul(absolute(s->axes[2]), s->size.z));
@@ -269,7 +281,7 @@ static V grid_route(Routes *nav, V from, V goal, V extent, bool flying, bool bre
 void kick_drone(App *g, Robot *r)
 {
    V delta = mul(r->recoil, 50 * DT);
-   Stop hit = trace(g->routes, r->pos, delta, v(.32, .32, .32));
+   Stop hit = trace(g->sim->routes, r->pos, delta, v(.32, .32, .32));
    r->pos = add(r->pos, mul(delta, hit.fraction));
    if (hit.fraction < 1)
       r->recoil = ZERO;
@@ -277,8 +289,8 @@ void kick_drone(App *g, Robot *r)
 
 static bool reserve_search(App *g, Robot *r)
 {
-   Routes *nav = g->routes;
-   int i = r - g->m.enemy;
+   Routes *nav = g->sim->routes;
+   int i = r - g->sim->m.enemy;
    if (nav->granted[i])
       nav->granted[i] = false;
    else if (nav->searches)
@@ -293,7 +305,7 @@ static bool reserve_search(App *g, Robot *r)
 
 static V flight(App *g, Robot *r, V target)
 {
-   Routes *nav = g->routes;
+   Routes *nav = g->sim->routes;
    target.y = height(0);
    if (trace(nav, r->pos, sub(target, r->pos), v(.32, .32, .32)).fraction == 1)
    {
@@ -307,15 +319,15 @@ static V flight(App *g, Robot *r, V target)
       r->waypoint = ZERO;
       r->retry = 0;
    }
-   if ((!r->waypoint.y || g->m.ticks >= r->repath) && g->m.ticks >= r->retry && reserve_search(g, r))
+   if ((!r->waypoint.y || g->sim->m.ticks >= r->repath) && g->sim->m.ticks >= r->retry && reserve_search(g, r))
    {
       r->goal = target;
       r->waypoint = grid_route(nav, r->pos, target, v(.32, .32, .32), true, false);
-      r->repath = g->m.ticks + 48;
+      r->repath = g->sim->m.ticks + 48;
       if (len(sub(r->pos, r->waypoint)) < .002f)
       {
          r->waypoint = ZERO;
-         r->retry = g->m.ticks + 24;
+         r->retry = g->sim->m.ticks + 24;
       }
    }
    return r->waypoint.y ? r->waypoint : r->pos;
@@ -323,10 +335,10 @@ static V flight(App *g, Robot *r, V target)
 
 static V ground(App *g, Robot *r, V target, V extent)
 {
-   fw_nav_agent_t *agent = g->agent[r - g->m.enemy];
+   fw_nav_agent_t *agent = bot_agent(g, r - g->sim->m.enemy);
    fw_nav_status_t status = fw_nav_status(agent);
    target.y = r->pos.y;
-   if (trace(g->routes, r->pos, sub(target, r->pos), extent).fraction == 1)
+   if (trace(g->sim->routes, r->pos, sub(target, r->pos), extent).fraction == 1)
    {
       r->navigating = false;
       r->waypoint = ZERO;
@@ -343,11 +355,11 @@ static V ground(App *g, Robot *r, V target, V extent)
       r->waypoint = ZERO;
       r->navigating = false;
    }
-   if (r->waypoint.y && len(sub(r->waypoint, r->pos)) > .12f && g->m.ticks < r->repath &&
-       trace_boxes(g->routes, r->pos, sub(r->waypoint, r->pos), extent, breach ? g->routes->fixed : g->routes->count)
+   if (r->waypoint.y && len(sub(r->waypoint, r->pos)) > .12f && g->sim->m.ticks < r->repath &&
+       trace_boxes(g->sim->routes, r->pos, sub(r->waypoint, r->pos), extent, breach ? g->sim->routes->fixed : g->sim->routes->count)
                .fraction == 1)
       return r->waypoint;
-   bool continueDetour = r->waypoint.y && g->m.ticks < r->repath;
+   bool continueDetour = r->waypoint.y && g->sim->m.ticks < r->repath;
    if (continueDetour && !reserve_search(g, r))
       return r->pos;
    if (r->waypoint.y)
@@ -358,33 +370,33 @@ static V ground(App *g, Robot *r, V target, V extent)
    if (!r->navigating || len(sub(r->anchor, r->pos)) > .36f)
    {
       r->anchor = r->pos;
-      r->progress = g->m.ticks;
+      r->progress = g->sim->m.ticks;
    }
-   if ((continueDetour || (breach && r->navigating && g->m.ticks >= r->repath) || g->m.ticks - r->progress >= 48 ||
+   if ((continueDetour || (breach && r->navigating && g->sim->m.ticks >= r->repath) || g->sim->m.ticks - r->progress >= 48 ||
         (r->navigating && status == FW_NAV_BLOCKED)) &&
        (continueDetour || reserve_search(g, r)))
    {
       r->goal = target;
-      r->progress = g->m.ticks;
-      V detour = grid_route(g->routes, r->pos, target, extent, false, breach);
+      r->progress = g->sim->m.ticks;
+      V detour = grid_route(g->sim->routes, r->pos, target, extent, false, breach);
       if (len(sub(detour, r->pos)) > .15f)
       {
          r->waypoint = detour;
          if (!continueDetour)
-            r->repath = g->m.ticks + (breach ? 48 : 480);
+            r->repath = g->sim->m.ticks + (breach ? 48 : 480);
          return detour;
       }
    }
    if (!r->navigating || status == FW_NAV_BLOCKED ||
-       (g->m.ticks >= r->repath && (len(sub(target, r->goal)) > .65f || status != FW_NAV_FOLLOWING)))
+       (g->sim->m.ticks >= r->repath && (len(sub(target, r->goal)) > .65f || status != FW_NAV_FOLLOWING)))
    {
       r->navigating = true;
       r->goal = target;
-      r->repath = g->m.ticks + 18;
+      r->repath = g->sim->m.ticks + 18;
       fw_nav_set_goal(agent, flat(target));
    }
    V next;
-   status = fw_nav_waypoint(g->nav[r->kind == HEAVY], agent, flat(r->pos), &next);
+   status = fw_nav_waypoint(g->sim->nav[r->kind == HEAVY], agent, flat(r->pos), &next);
    if (status == FW_NAV_PENDING)
       return r->pos;
    if (status == FW_NAV_FOLLOWING)
@@ -403,7 +415,7 @@ void pursue(App *g, Robot *r, V target, float speed)
    V avoid = ZERO;
    for (int i = 0; i < ENEMIES; i++)
    {
-      Robot *other = g->m.enemy + i;
+      Robot *other = g->sim->m.enemy + i;
       if (other == r || !other->hp || (other->kind == DRONE) != flying)
          continue;
       V diff = sub(r->pos, other->pos);
@@ -417,7 +429,7 @@ void pursue(App *g, Robot *r, V target, float speed)
    V step = add(request, mul(avoid, speed * DT * fminf(1.4f, .8f / fmaxf(.01f, len(avoid)))));
    if (len(step) > speed * DT)
       step = mul(unit(step), speed * DT);
-   Stop hit = trace(g->routes, r->pos, step, extent);
+   Stop hit = trace(g->sim->routes, r->pos, step, extent);
    V actual = mul(step, hit.fraction);
    if (hit.fraction < 1)
    {
@@ -430,15 +442,15 @@ void pursue(App *g, Robot *r, V target, float speed)
       else if (!flying)
          slide = mul(unit(slide), speed * DT);
       slide = mul(slide, 1 - hit.fraction);
-      Stop side = trace(g->routes, add(r->pos, actual), slide, extent);
+      Stop side = trace(g->sim->routes, add(r->pos, actual), slide, extent);
       actual = add(actual, mul(slide, side.fraction));
       // Give a moving barricade time to settle and the mesh time to reroute.
       // If no passage opens, spaced impulses replace continuous pushing.
       if (!flying && hit.prop >= 0 && ++r->stalled >= 36)
       {
-         fw_body_t *b = body(g, g->furn[hit.prop].id);
+         fw_body_t *b = body(g, g->sim->furn[hit.prop].id);
          float impulse = r->kind == HEAVY ? 2.25f : .68f;
-         V center = g->m.prop[hit.prop].pos;
+         V center = g->sim->m.prop[hit.prop].pos;
          if (fw_body_push(b, mul(hit.normal, -impulse * fw_body_mass(b)), center))
          {
             V contact = sub(r->pos, mul(hit.normal, radius));
@@ -451,6 +463,6 @@ void pursue(App *g, Robot *r, V target, float speed)
    else
       r->stalled = 0;
    if (!flying)
-      fw_nav_record_motion(g->agent[r - g->m.enemy], request, actual);
+      fw_nav_record_motion(bot_agent(g, r - g->sim->m.enemy), request, actual);
    r->pos = add(r->pos, actual);
 }

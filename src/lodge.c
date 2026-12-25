@@ -320,24 +320,36 @@ bool lighting_check_map(const char *path)
    return true;
 }
 
-bool lodge_load(App *g)
+const char *lodge_file(void)
 {
    char path[4096];
    struct stat info;
    // Both paths are relative to this executable, even when a package is run from the source checkout.
    bool author = fw_game_asset_path("map-source", path, sizeof path) && !stat(path, &info) && S_ISDIR(info.st_mode);
-   if (!fw_game_asset_path(author ? "map-source/grenville.glb" : "maps/grenville.glb", path, sizeof path))
+   return author ? "map-source/grenville.glb" : "maps/grenville.glb";
+}
+
+bool lodge_load(App *g, const void *bytes, size_t length)
+{
+   const char *fileName = lodge_file();
+   char path[4096];
+   if (!fw_game_asset_path(fileName, path, sizeof path))
       return false;
    LodgeMap *map = fw_alloc_push_struct(g->game->engine, LodgeMap);
    MapLighting lights = {0};
    EditorFile file;
    if (!stage(&file, path, NULL, map, &lights))
       return false;
+   if (bytes && (length != file.document->length || memcmp(bytes, file.document->bytes, length)))
+   {
+      editor_file_close(&file);
+      return false;
+   }
    g->map = map;
    g->lighting.map = lights.defaults;
    g->lighting.rig = lights.rig;
    g->lighting.mapHash = lights.hash;
-   if (author)
+   if (!strncmp(fileName, "map-source/", 11))
       strcpy(g->lighting.source, path);
    editor_file_close(&file);
    return true;
@@ -424,16 +436,16 @@ bool lighting_save_map(Lighting *l)
 
 void build_lodge(App *g, int count)
 {
-   Lodge *l = &g->lodge;
+   Lodge *l = &g->sim->lodge;
    *l = g->map->layouts[count <= 3 ? 0 : count <= 6 ? 1 : 2];
-   memcpy(g->furn, g->map->props, sizeof g->furn);
+   memcpy(g->sim->furn, g->map->props, sizeof g->sim->furn);
    for (int i = 0; i < PROPS; ++i)
    {
-      const Furniture *f = &g->furn[i];
-      g->m.prop[i] = (Pose){f->pos, {0, sinf(f->yaw / 2), 0, cosf(f->yaw / 2)}};
+      const Furniture *f = &g->sim->furn[i];
+      g->sim->m.prop[i] = (Pose){f->pos, {0, sinf(f->yaw / 2), 0, cosf(f->yaw / 2)}};
    }
    // Test racks appear only in the debug equipment room.
-   if (g->m.debug)
+   if (g->sim->m.debug)
       for (int j = 0; j < 3; j++)
          for (int piece = 0; piece < 3; piece++)
          {

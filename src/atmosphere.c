@@ -24,8 +24,8 @@ static fw_volume_t bank(const App *g, V center, V size, float strength)
 void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
-   const Match *m = &g->m;
-   float t = (g->now + ctx->alpha) * DT, wind = gust(t);
+   const Match *m = &g->sim->m;
+   float t = (g->sim->now + ctx->alpha) * DT, wind = gust(t);
    // The renderer takes the first FW_MAX_VISIBLE_VOLUMES in view.
    // Give the closest grenade fields priority. Particles remain on every field.
    fw_volume_t *list = fw_alloc_push_struct_array(ctx->frame, fw_volume_t, FIELDS + 18);
@@ -104,17 +104,16 @@ void guest_acoustics(App *g, bool active)
    {
       fw_audio_configure_occlusion(g->audio, NULL, NULL);
       fw_physics_destroy(g->acousticWorld);
-      fw_alloc_release(g->acousticArena);
+      fw_alloc_tmp_end(&g->acousticScope);
       g->acousticWorld = NULL;
-      g->acousticArena = NULL;
    }
    if (!active || !g->audio)
       return;
-   g->acousticArena = fw_alloc_create("Lodge audio", 32u << 20, 0);
-   g->acousticWorld = fw_physics_create(g->acousticArena);
-   for (int i = 0; i < g->lodge.ns; i++)
+   g->acousticScope = fw_alloc_tmp_begin(g->game->level);
+   g->acousticWorld = fw_physics_create(g->game->level);
+   for (int i = 0; i < g->sim->lodge.ns; i++)
    {
-      Wall w = g->lodge.solid[i];
+      Wall w = g->sim->lodge.solid[i];
       fw_physics_box(g->acousticWorld, w.p, w.sz, w.tilt, false);
    }
    fw_audio_configure_occlusion(g->audio, g->acousticWorld, NULL);
@@ -169,7 +168,7 @@ static int sound_room(V p)
 
 static void motor_sound(App *g)
 {
-   const Quad *q = &g->m.bike;
+   const Quad *q = &g->sim->m.bike;
    bool active = playing(g) && (q->seats[0] || fabsf(q->speed) > .5f);
    float rpm = clamp((fabsf(q->speed) - 1.f) / 10.f, 0, 1);
    float gain = (q->seats[0] ? .29f : .08f) + .27f * rpm;
@@ -194,19 +193,19 @@ void landscape_sound(App *g, V listener)
 {
    motor_sound(g);
    int room = sound_room(listener);
-   float wind = (room ? .18f : .49f) * (.59f + gust(g->time) * .41f);
+   float wind = (room ? .18f : .49f) * (.59f + gust(g->sim->time) * .41f);
    fw_audio_voice_gain(g->audio, g->wind, .78f * wind, 420);
    layer(g, &g->hearth, 12, v(-6, .98f, 0), 1, true, room == 1 ? .47f : .27f, 260, 0);
 
    // The front of the generator is a fixed collider. Emit just in front
    // of it so the casing doesn't occlude the motor from the entrance.
-   bool powered = g->m.power == 0 || g->m.power == 3;
+   bool powered = g->sim->m.power == 0 || g->sim->m.power == 3;
    layer(g, &g->generator, 31, add(GENERATOR, v(0, .25f, .75f)), 4, playing(g),
          powered ? (room ? .28f : .52f) : 0, powered ? 900 : 850, powered ? 1.f : .5f);
 
    for (int i = 0; i < FIELDS; i++)
    {
-      const Field *fire = &g->m.area[i];
+      const Field *fire = &g->sim->m.area[i];
       bool burning = playing(g) && fire->type == FIRE;
       float level = sound_room(fire->pos) == room ? .5f : .32f;
       // Burn down over the final two seconds. A despawn or state change
@@ -218,7 +217,7 @@ void landscape_sound(App *g, V listener)
       return;
    for (int i = 0; i < MAXP + ENEMIES; i++)
    {
-      Gait *stride = g->gait + i;
+      Gait *stride = g->sim->gait + i;
       int phase = stride->stride >= PI;
       if (phase == stride->foot)
          continue;
@@ -227,17 +226,17 @@ void landscape_sound(App *g, V listener)
          continue;
       if (i < MAXP)
       {
-         Player *p = g->m.player + i;
+         Player *p = g->sim->m.player + i;
          if (!p->in || !p->hp || p->seat)
             continue;
-         if (i == g->me && g->sounds[18 + phase])
+         if (i == g->sim->me && g->sounds[18 + phase])
             fw_audio_play(g->audio, 0, g->sounds[18 + phase], .19f, false);
          else
             footfall(g, 18 + phase, add(p->pos, up(-.73f)), .37f, 2.2f);
       }
       else
       {
-         Robot *r = g->m.enemy + i - MAXP;
+         Robot *r = g->sim->m.enemy + i - MAXP;
          if (!r->hp || r->kind == DRONE || len(sub(r->pos, listener)) > 22)
             continue;
          bool heavy = r->kind == HEAVY;

@@ -4,6 +4,8 @@ Internal Fieldwork playtest for Linux x86-64. From the source checkout, run `zig
 
 ## First run
 
+The home menu appears before the characters load. You can open Settings or Play solo immediately. The ready room and wardrobe show each survivor as it becomes available. If you select **Start run** early, the game waits for the remaining characters and starts automatically. Leave the room to cancel.
+
 Pick **Play solo** and choose a survivor and class. Start with one wave for a short run. Support carries the M1911, Assault starts with an axe, and Engineer has a shotgun and lights. Debug gear in the lobby places an equipment selection inside the hall and allows free purchases with B. Choose **AI crew** to add up to nine computer teammates. The debug host can use Escape to hold the timer, start a wave, grant cores, heal the team or enable invincibility.
 
 Face north at spawn. After five seconds, reset the breaker beside the far door and restart the generator in the shed beyond that door for two shared cores. Look at each control from close range and press E. The red button by the purple dispenser starts a wave early. Survive the wave, collect cores from defeated robots and throw them into the purple intake. Press E at the counter to purchase gear and team upgrades. Winning or losing brings up results. The host can return everyone to the lobby for a new run.
@@ -21,6 +23,7 @@ Face north at spawn. After five seconds, reset the breaker beside the far door a
 | Tap Q while aiming at the ATV | Shove it from the ground. The item stays in your hand. |
 | WASD and Space on ATV | Drive, steer and brake |
 | Escape | Local menu. The simulation keeps running. |
+| F5, F6 | Save or load the solo game |
 | F12 | Open the lighting editor or return to play |
 
 ## Tune the lodge lighting
@@ -132,9 +135,41 @@ The Support host walks to the breaker and generator, attempts a core pickup and 
 
 In a solo five-wave trial the Support player needed 37 shots for 30 kills. The starting 35 rounds would have run out. The player deposited three cores and bought one refill. In a two-player direct trial the team used 65 shots for 40 kills and deposited four cores. This supports keeping the two-core refill for now. Both runs collected too few cores to judge the late upgrades. A team that prioritizes salvage should test the upgrade prices next.
 
+## Solo replay and crash recovery
+
+Start with **Play solo** or `zig build solo`. Press the grave key (below Esc on a US keyboard) to open the Fieldwork console.
+
+1. Enter `replay record` and play. The console closes automatically.
+2. Enter `replay stop` to save the latest recording. The console prints the full path.
+3. Enter `replay play` from solo or the main menu. This replaces the current game with the starting checkpoint and replays the recorded inputs. Press Esc to take over early. Use `replay` to check the result.
+
+On Linux the files live in `${XDG_DATA_HOME:-$HOME/.local/share}/Grenville/GazNotIncluded/`. Keep a copy of any recording you want to retain. Each file has one slot.
+
+| File | Contents |
+| --- | --- |
+| `quicksave.bin` | One resumable game state saved with F5 and restored with F6 |
+| `quicksave.bin.replay` | Last completed disk recording, including its starting state and per-tick checks |
+| `quicksave.bin.crash.replay` | Last successful capture from the crash buffer |
+
+These are private simulation files. Playback needs the same executable and map revision. Publishing a changed GLB with F12 can invalidate older recordings. Entering F12 ends a manual recording at the last complete tick.
+
+**To investigate a crash**, enter `replay memory` before reproducing it or launch with `FW_REPLAY_MIB=256 zig build solo`. This arms a separate, bounded RAM recorder. Only one recorder can run at a time. Use `replay stop` to switch modes. Normal exit or stopping the RAM recorder discards its contents. A manual disk recording alone does not arm crash capture.
+
+After a fatal signal, relaunch the same build without automatic recording and enter `replay crash`. Fieldwork verifies completed ticks and may retry one interrupted input. The retry can trigger the same crash. Use `timescale 0` before playback and `step` to inspect one interval at a time. Resume with `timescale 1`. A power loss or SIGKILL prevents the handler from saving.
+
+**Co-op** sends each guest a tailored snapshot every three ticks. Furniture, loot and effects travel separately. Guests briefly retain unacknowledged inputs to correct movement. No complete session is saved, and local replay and quickload are disabled while hosting or joining.
+
 ## Source checkout
 
-Use **Zig 0.16.0** on Linux x86-64. Install Git, Bash, tar and patch, then keep a Fieldwork checkout at `../Fieldwork`. Set `FIELDWORK=/absolute/path` or pass `-Dfieldwork=/absolute/path` to use a different checkout.
+Use **Zig 0.16.0** on Linux x86-64. Keep a Fieldwork checkout at `../Fieldwork` or point `FIELDWORK` or `-Dfieldwork` at its root. Grenville uses `glslc` from your PATH or Fieldwork’s `.sdk/bin` for its ground mist shader. Packaging also uses Bash and tar.
+
+Use a Fieldwork checkout with `fw_renderer_request_rigged_model` in `src/fieldwork/renderer.h`. Build the SDK once and whenever you change Fieldwork. From the Grenville checkout, run
+
+```sh
+(cd ../Fieldwork && zig build fieldwork)
+```
+
+Fieldwork’s `fieldwork` and `all` targets install the SDK into `zig-out/`. Building the Fieldwork launcher alone can leave an older SDK in place. To build or launch Grenville, use any of these commands.
 
 ```sh
 zig build
@@ -144,18 +179,21 @@ zig build solo
 
 The first command builds `zig-out/bin/grenville`. The second opens the menu. The third starts solo play. Pass game options after `--`, for example `zig build run -- --preview 24`. To launch an existing build, change into `zig-out/bin` and run `./grenville` or `./grenville --solo`.
 
-Grenville archives the revision pinned in `build.zig`, applies `engine/fieldwork.patch` inside its own Zig cache and runs Fieldwork’s Zig SDK build there. The shared engine checkout stays untouched. Zig fetches SDL3, Mbed TLS and the GLSL compiler on the first build if they are missing from its cache. The engine compiles Grenville’s ground mist alongside its own shaders. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
+Grenville links the static libraries in Fieldwork’s `zig-out/lib` and stages the SDK’s shaders and runtime assets. A missing SDK stops the build. After rebuilding Fieldwork, run `zig build`, `zig build run` or `zig build solo` in Grenville to pick up the changes. Running an existing executable directly keeps the engine it was linked with.
 
-- `zig build fieldwork` prepares the isolated SDK. `zig build assets` stages the shaders and runtime assets.
+Keep the checkout and its SDK together. F12 and map editing use private editor headers from that checkout, and ground mist includes `shaders/volume_noise.glsl`. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
+
+- In Grenville, `zig build fieldwork` checks for the prebuilt SDK. `zig build assets` stages the shaders and runtime assets.
 - `zig build playtest` runs a complete five-wave solo game headlessly.
 - `zig build test-network` runs a host and one guest. Use `zig build test-network -- 2 --continuity --threaded` to exercise reconnects. The co-op and editor scripts use Python 3. The networking tests use OpenSSL to create temporary loopback certificates.
 - `zig build reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
 - `zig build test` validates every rig, runs deterministic game checks with both physics modes and completes the five-wave defense.
-- `zig build test-editor` uses offscreen Vulkan rendering and simulated input. It needs a Vulkan device but leaves the desktop and mouse free. It checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, lighting controls, local saves, map publishing, upgrades, fresh installs and invalid files. Run it after changing the Fieldwork pin.
+- `zig build test-replay` runs the console and worker physics offscreen. It uses a temporary profile and map, checks playback in a fresh process, rejects damaged or incompatible recordings and recovers an interrupted update after a deliberate abort in a child process.
+- `zig build test-editor` uses offscreen Vulkan rendering and simulated input. It needs a Vulkan device but leaves the desktop and mouse free. It checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, lighting controls, local saves, map publishing, upgrades, fresh installs and invalid files. Run it after rebuilding Fieldwork.
 - `zig build run -- --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
 - `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
 - `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
-- `python3 -B tests/coop.py 9 --impaired --threaded` runs nine guests through the pinned Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering.
+- `python3 -B tests/coop.py 9 --impaired --threaded` runs nine guests through the Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering.
 - `python3 -B tests/coop.py 9 --relay` launches the existing Rust binary on loopback with a temporary certificate and configuration. It checks the actual relay path at both ends. The default binary is `../RoomDirectory/target/release/room-directory`. Set `ROOM_DIRECTORY` to override the path. This test requires OpenSSL and does not contact the public service.
 - `python3 -B tests/coop.py 2 --continuity --threaded` admits a guest during combat, interrupts the connection twice and admits a second guest during intermission. It checks revives, retained stats and ammunition, a fresh loadout, a guest dropping a partially loaded pistol for the host and a remote ATV shove.
 - `SDL_AUDIODRIVER=dummy zig build run -- --test --threaded` also loads the 35 clips, tests the stereo and headphone modes, runs the ATV mix and binds a guest acoustic world.
@@ -177,7 +215,7 @@ Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaura
 
 Near the generator, listen for the motor to drop an octave as it fades out during a power cut. It spins back up after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
 
-Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with the SDK's `glslc`. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
+Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with `glslc`. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
 
 ## Playtest scope
 

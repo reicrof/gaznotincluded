@@ -1,6 +1,6 @@
 # Grenville asset import
 
-Grenville uses the Fieldwork revision pinned in `build.zig`. The import reads the art in the original project's Assets folder. Blender runs offline. The game loads embedded GLBs and has no dependency on Blender, FBX, Unity or the original project.
+Grenville uses the prebuilt Fieldwork SDK selected by `build.zig`. The import reads the art in the original project's Assets folder. Blender runs offline. The game loads embedded GLBs and has no dependency on Blender, FBX, Unity or the original project.
 
 ## Rebuild the 3D assets
 
@@ -23,7 +23,7 @@ For a different Blender executable, run `zig build reimport -Dblender=/path/to/b
 
 - `zig build reimport` stages the fourteen generated GLBs in a temporary directory under build. It calls Grenville's headless validator on the entire set before replacing changed files, then refreshes the game build.
 - `zig build check-import` repeats conversion and validation and fails on byte differences. It leaves the installed game assets alone. Use matching Blender and Python package versions for byte comparisons.
-- `zig build test-rigs` checks the installed assets with the pinned Fieldwork library. It works without the original project, Blender or a GPU.
+- `zig build test-rigs` checks the installed assets with the installed Fieldwork library. It works without the original project, Blender or a GPU.
 - `zig build test-editor` uses offscreen Vulkan rendering, simulated input and temporary settings to exercise the model picker, animation inspector, actual game rendering and lighting workflows.
 
 ## What gets converted
@@ -61,7 +61,7 @@ Use `zig build run -- --preview 9` to check two moving teammates with actual wea
 
 ## Could Fieldwork automate FBX import?
 
-Yes. The repeatable part works in this checkout today. The pinned SDK already provides GLB decoding, animation layers, IK, skin rendering, picking and an F12 skeleton inspector. It has no direct FBX loader. The SDK describes its input in `docs/character-animation.md`.
+Yes. The repeatable part works in this checkout today. The SDK already provides GLB decoding, animation layers, IK, skin rendering, picking and an F12 skeleton inspector. It has no direct FBX loader. The SDK describes its input in `docs/character-animation.md`.
 
 A good first engine addition would be an **offline import command** shared by the editor and continuous integration.
 

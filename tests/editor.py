@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     path = home / "Grenville/GazNotIncluded/lighting.txt"
 
     def run(mode, app=checkout, profile=home):
-        env = dict(os.environ, XDG_DATA_HOME=str(profile), SDL_AUDIO_DRIVER="dummy", SDL_VIDEO_DRIVER="offscreen",
+        env = dict(os.environ, XDG_DATA_HOME=str(profile), SDL_AUDIO_DRIVER="dummy", SDL_VIDEO_DRIVER="offscreen", FW_TEST_OFFSCREEN="1",
                    GREN_EDITOR_TEST=mode, GREN_EDITOR_ROOT=str(root))
         args = {"characters": ["--characters"], "survivors": ["--preview", "9"],
                 "robots": ["--preview", "26"]}.get(mode, ["--solo"])

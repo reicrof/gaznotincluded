@@ -173,7 +173,7 @@ const char *offer_error(Match *m, Player *p, int t)
 }
 bool buy(App *g, Player *p, int t)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player next = *p;
    if (!playing(g) || order(m, &next, t))
       return false;

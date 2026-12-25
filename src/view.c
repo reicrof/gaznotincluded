@@ -16,7 +16,9 @@ bool media(App *g)
    const fw_part_library_t *equipment = fw_renderer_load_parts(g->game->renderer, "assets/equipment.glb");
    const fw_part_library_t *sights = fw_renderer_load_parts(g->game->renderer, "assets/sights.glb");
    g->mist = fw_renderer_load_volume_shader(g->game->renderer, "ground_mist.frag");
-   if (!lib || !equipment || !sights || !g->mist || !load_characters(g) ||
+   // Only the normal offline home screen can start without any character data.
+   bool home = g->opts.offline && !g->opts.solo;
+   if (!lib || !equipment || !sights || !g->mist || (!home && !load_characters(g, true)) ||
        !fw_renderer_load_decal_atlas(g->game->renderer, "assets/impacts.png", 4, 2) ||
        !fw_renderer_load_particle_atlas(g->game->renderer, "assets/winter.png", 4, 2))
    {
@@ -90,7 +92,7 @@ void effect(App *g, Effect e)
       e.a = display_muzzle(g, e.a);
    burst_fx(g, e);
    if (e.kind)
-      g->fx[g->nextFx++ % COUNT(g->fx)] = e;
+      g->sim->fx[g->sim->nextFx++ % COUNT(g->sim->fx)] = e;
    if (g->audio && e.sound >= 0 && e.sound < COUNT(g->sounds) && g->sounds[e.sound])
       fw_audio_play_at(
           g->audio, 0, g->sounds[e.sound], (fw_audio_source_t){.position = e.a, .gain = .8, .min_distance = 3});
@@ -105,7 +107,7 @@ float view_fov(App *g)
 {
    int gun = held(self(g))->type;
    float zoom = gun == SNIPER ? 42 : gun == HUNT ? 32 : gun >= BENELLI ? 15 : 20;
-   return (75 - zoom * g->ads) * PI / 180;
+   return (75 - zoom * g->sim->ads) * PI / 180;
 }
 fw_camera_t camera(const fw_game_t *game, float alpha)
 {
@@ -114,22 +116,22 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
    Player *p = self(g);
    if (g->opts.characters)
       return (fw_camera_t){.eye = {0, 1.15, 3.1}, .pitch = -.08, .vertical_fov = .84};
-   if (g->menu == WARDROBE && !g->lighting.open)
+   if (g->sim->menu == WARDROBE && !g->lighting.open)
    {
       float aspect = fw_game_viewport(game).aspect;
       return (fw_camera_t){.eye = {0, 50, 8}, .ortho_height = fmaxf(5.4, 8.85f / fmaxf(.5, aspect))};
    }
-   if (!g->m.phase && g->menu == ROOM)
+   if (!g->sim->m.phase && g->sim->menu == ROOM)
       return (fw_camera_t){.eye = {-1.25, 1.39, 2.7}, .yaw = -1.09, .pitch = -.108, .vertical_fov = 1.06};
-   if (!g->m.phase)
+   if (!g->sim->m.phase)
       return (fw_camera_t){
-          .eye = {3, 6.6, 32}, .yaw = -.47 + .04 * sinf(g->time * .13), .pitch = .042, .vertical_fov = 1.055};
+          .eye = {3, 6.6, 32}, .yaw = -.47 + .04 * sinf(g->sim->time * .13), .pitch = .042, .vertical_fov = 1.055};
    // Aim through the same angles used by weapons(), including guest input
    // quantization and the limits on a passenger's firing arc.
    return (fw_camera_t){
        .eye = eye(p),
-       .yaw = p->aim ? p->yaw : g->yaw,
-       .pitch = p->aim ? p->pitch : g->pitch,
+       .yaw = p->aim ? p->yaw : g->sim->yaw,
+       .pitch = p->aim ? p->pitch : g->sim->pitch,
        .vertical_fov = view_fov(g)};
 }
 
@@ -216,7 +218,7 @@ static void beam(Stage *s, V a, V b, float r, V color)
 // lens follow match time so spectators see the same sweep as the host.
 static void searchlights(Stage *s, const App *g, bool lit, float flicker)
 {
-   float t = g->m.phase ? g->m.ticks * DT : g->time;
+   float t = g->sim->m.phase ? g->sim->m.ticks * DT : g->sim->time;
    for (int j = 0; j < 2; j++)
    {
       int side = j ? 1 : -1;
@@ -246,18 +248,18 @@ static void searchlights(Stage *s, const App *g, bool lit, float flicker)
 }
 static void particles(Stage *s, const App *g)
 {
-   float t = g->time;
+   float t = g->sim->time;
    float flux = 2.34 + .24 * sinf(11 * t) + .18 * cosf(17 * t) + .14 * sinf(27 * t);
    lamp(s, v(-5.47, 1.14 + .06 * sinf(13 * t), .08 * cosf(9 * t)), v(1, .315, .053), flux, 7);
    s->lamp[s->l - 1].cast_shadows = true;
    s->lamp[s->l - 1].shadow_key = 20;
    lamp(s, v(13, .83, 25), v(1, .34, .073), flux, 8);
    for (int i = 0; i < FIELDS; i++)
-      if (g->m.area[i].type == FIRE)
-         lamp(s, add(g->m.area[i].pos, up(.7)), v(1, .27, .031), flux, 6);
-   for (int i = 0; i < COUNT(g->fx); i++)
+      if (g->sim->m.area[i].type == FIRE)
+         lamp(s, add(g->sim->m.area[i].pos, up(.7)), v(1, .27, .031), flux, 6);
+   for (int i = 0; i < COUNT(g->sim->fx); i++)
    {
-      Effect e = g->fx[i];
+      Effect e = g->sim->fx[i];
       if (e.time <= 0)
          continue;
       if (e.kind == 1)
@@ -288,9 +290,9 @@ static void loose(Models *m, Stage *s, int id, V p, float yaw, float scale)
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
-   const Match *m = &g->m;
+   const Match *m = &g->sim->m;
    fw_alloc_t *f = ctx->frame;
-   const Lodge *l = &g->lodge;
+   const Lodge *l = &g->sim->lodge;
    Models models = {
        .g = g, .scene = scene, .frame = f, .capacity = 2200, .poses = fw_alloc_push_struct_array(f, Pose3, 2200)};
    Stage stage = {
@@ -308,22 +310,22 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
            {.type = FW_LIGHT_SUN,
             .direction = g->lighting.rig.moonDirection,
             .color = g->lighting.rig.moonColor,
-            .intensity = lights->moon * (lit ? 1 : .31f) * (.39 + .072 * sinf(g->time * .19f) - .17f * gust(g->time)),
+            .intensity = lights->moon * (lit ? 1 : .31f) * (.39 + .072 * sinf(g->sim->time * .19f) - .17f * gust(g->sim->time)),
             .cast_shadows = true},
        .night = true,
        .atmosphere_tint = lit ? v(.56, .69, .89) : v(.24, .32, .48),
        .fog_color = mul(lights->fog[lit], lit ? 1 : .53f),
        .clouds = true,
-       .weather_seconds = g->time,
+       .weather_seconds = g->sim->time,
        .fog_start = 12,
-       .fog_end = 12 + (39 - 9 * gust(g->time)) / fmaxf(1, lights->density),
+       .fog_end = 12 + (39 - 9 * gust(g->sim->time)) / fmaxf(1, lights->density),
        .fog_strength = fminf(1, .89f * lights->density)};
    scene->environment = env;
    scene->sun_resolution = 2048;
    scene->local_shadow_resolution = 256;
    scene->local_shadow_interval = 2;
    scene->shadow_distance = 35;
-   if (g->opts.characters || (g->menu == WARDROBE && !g->lighting.open))
+   if (g->opts.characters || (g->sim->menu == WARDROBE && !g->lighting.open))
    {
       env->ambient = v(.57, .61, .68);
       env->atmosphere_tint = v(.14, .28, .31);
@@ -334,10 +336,10 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          inspect_character(&models);
          return;
       }
-      for (int i = 0; i < AVATARS; i++)
+      for (int i = 0; i < AVATARS && i < g->charactersReady; i++)
       {
          V p = v(1.76 * (i % 5 - 2), i < 5 ? 50.23 : 47.93, 0);
-         survivor(&models, i, p, PI + .21f * sinf(g->time + i), 1.7f, NULL, i);
+         survivor(&models, i, p, PI + .21f * sinf(g->sim->time + i), 1.7f, NULL, i);
       }
       return;
    }
@@ -360,12 +362,12 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          dim = v(2, 1, 1);
       Pose3 pose = basis(l->xyz[i], dim, a);
       if (id <= 16)
-         pose.y.x += .071f * sinf(g->time * 1.3f + i);
+         pose.y.x += .071f * sinf(g->sim->time * 1.3f + i);
       mesh(&models, id, pose);
    }
    for (int i = 0; i < PROPS; i++)
    {
-      const Furniture *o = g->furn + i;
+      const Furniture *o = g->sim->furn + i;
       Pose p = m->prop[i];
       V d = o->size;
       if (o->kind == LOG)
@@ -392,7 +394,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    if (!lit)
    {
       V control = m->power == 2 ? GENERATOR : BREAKER;
-      lamp(s, add(control, v(0, .28, .85)), v(1, .108, .03), .29f + .23f * sinf(g->time * 4), 2.85);
+      lamp(s, add(control, v(0, .28, .85)), v(1, .108, .03), .29f + .23f * sinf(g->sim->time * 4), 2.85);
    }
    searchlights(s, g, lit, flicker);
    const Quad *q = &m->bike;
@@ -407,9 +409,10 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
            .x = mul(across, -1.25f),
            .y = mul(cross(across, nose), 1.2f),
            .z = mul(nose, 2.25f)});
-   if (!m->phase && g->menu == ROOM)
+   if (!m->phase && g->sim->menu == ROOM)
    {
-      survivor(&models, 0, v(-4.38, .012, 2.59), 1.60f + .045f * sinf(g->time * .7), 1.95, NULL, g->local.avatar);
+      if (g->sim->local.avatar < g->charactersReady)
+         survivor(&models, 0, v(-4.38, .012, 2.59), 1.60f + .045f * sinf(g->sim->time * .7), 1.95, NULL, g->sim->local.avatar);
       lamp(s, v(-2.7, 2, 1.3), v(1, .8, .6), 1.75, 4);
    }
    if (m->phase)
@@ -436,7 +439,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
                 .volumetric = true,
                 .cast_shadows = true};
          }
-         if (i == g->me)
+         if (i == g->sim->me)
             continue;
          survivor(&models, i, add(p->pos, up(-.90)), p->yaw, 1.8, p, p->avatar);
       }
@@ -519,13 +522,13 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          if (r->timer > 0 || r->flash > 0)
             lamp(s, face, c, .52f + .72f * charge, 3);
       }
-      for (int i = 0; i < COUNT(g->fx); i++)
+      for (int i = 0; i < COUNT(g->sim->fx); i++)
       {
-         Effect e = g->fx[i];
+         Effect e = g->sim->fx[i];
          if (e.kind == 7 && e.time > 0)
          {
             float f = clamp(e.time / .38f, 0, 1);
-            loose(&models, s, CORE, fw_lerp(e.b, e.a, f * f), g->time * 9, .78f * f);
+            loose(&models, s, CORE, fw_lerp(e.b, e.a, f * f), g->sim->time * 9, .78f * f);
          }
       }
       for (int i = 0; i < DROPS; i++)
@@ -546,7 +549,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
             firearm(&models, id, gun, 0, 0);
          }
          else
-            loose(&models, s, id, add(drop->pos, up(.12)), g->time * .93 + i, .78);
+            loose(&models, s, id, add(drop->pos, up(.12)), g->sim->time * .93 + i, .78);
       }
    }
    atmosphere(ctx, scene);

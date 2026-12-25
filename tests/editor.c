@@ -15,9 +15,10 @@
    } while (0)
 static const char *mode;
 static int step;
-static unsigned tick, actors;
+static unsigned tick, actors, editorFrames;
 static float ambient, density, intensity;
 
+static void presented(fw_game_t *game, fw_frame_info_t info);
 static void preview_editor(fw_game_t *game);
 static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
@@ -36,7 +37,7 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    }
    // Offline F12 suspends the game's presented callback. Dispatch controls
    // between builds so the editor has one full frame to apply each click.
-   if (!g->opts.characters && g->menu != WARDROBE)
+   if (!g->opts.characters && g->sim->menu != WARDROBE)
    {
       intensity = 0;
       unsigned lamps = 0, banks = 0;
@@ -77,6 +78,9 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       preview_editor(g->game);
    ambient = scene->environment->ambient.x;
    density = scene->environment->fog_strength;
+   EditorSession *session = &game_runtime(g->game)->editor;
+   if (g->opts.offline && session->open && session->workspace->ui.scale > 0 && ++editorFrames % 2 == 0)
+      presented(g->game, (fw_frame_info_t){0});
 }
 
 static void key(SDL_Scancode code, SDL_Keymod mod)
@@ -191,7 +195,7 @@ static void hands_update(fw_game_t *game, bool paused)
 {
    game_update(game, paused);
    App *g = game->state;
-   if (g->now < 8)
+   if (g->sim->now < 8)
       return;
    Player *p = self(g);
    int extra = step - GUN_FRAMES;
@@ -200,7 +204,7 @@ static void hands_update(fw_game_t *game, bool paused)
    p->gear[0] = equip(id);
    p->sel = 0;
    p->aim = step >= FIELD && step < 3 * FIELD;
-   g->ads = p->aim;
+   g->sim->ads = p->aim;
    p->kick = step >= 2 * FIELD && step < 3 * FIELD ? .15f : 0;
    p->load = extra == 7 ? 1 : 0;
    if (step < GUN_FRAMES)
@@ -215,25 +219,25 @@ static void hands_update(fw_game_t *game, bool paused)
       }
       hands_tick(g, false);
       if (p->kick)
-         REQUIRE(g->weaponMotion.offset.z > 0);
+         REQUIRE(g->sim->weaponMotion.offset.z > 0);
    }
    p->charge = extra == 1 ? .7f : 0;
    p->swipe = extra == 2 || extra == 11 ? .16f : 0;
    p->cool = extra == 2 ? 1.04f : 0;
-   g->hands.toss = extra == 9 ? .4f : 0;
-   g->hands.release = extra == 12 ? .27f : 0;
-   g->drawTime = extra == 13 ? .14f : 0;
-   g->pitch = extra == 14 ? 1.25f : 0;
+   g->sim->hands.toss = extra == 9 ? .4f : 0;
+   g->sim->hands.release = extra == 12 ? .27f : 0;
+   g->sim->drawTime = extra == 13 ? .14f : 0;
+   g->sim->pitch = extra == 14 ? 1.25f : 0;
 }
 static void hands_overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)
 {
    App *g = game->state;
-   checkingHands = g->now >= 8 && step < GUN_FRAMES;
+   checkingHands = g->sim->now >= 8 && step < GUN_FRAMES;
    wrists = 0;
    overlay(game, view, scene, out);
    REQUIRE(!checkingHands || wrists == 2);
    checkingHands = false;
-   if (g->now < 8)
+   if (g->sim->now < 8)
       return;
    REQUIRE(out->first_person && out->model_batch_count == 1);
    REQUIRE(out->models->count == 1 && out->models->solved && out->models->solved[0]);
@@ -285,7 +289,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    App *g = game->state;
    Lighting *l = &g->lighting;
    LevelEditor *e = game_runtime(game)->editor.workspace;
-   if (g->now < 8)
+   if (g->sim->now < 8)
       return;
    if (!strcmp(mode, "hands"))
    {
@@ -385,7 +389,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 2:
             REQUIRE(l->mapHash && l->saved.ambient[1] == 3 && l->map.moon == 2);
-            REQUIRE(!lighting_powered(g) && g->m.power == 0);
+            REQUIRE(!lighting_powered(g) && g->sim->m.power == 0);
             click(e, 50, 146);
             click(e, 157.5f, 315);
             click(e, 100, 215);
@@ -420,13 +424,13 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    }
    REQUIRE(!strcmp(mode, "edit"));
    if (step > 0 && step < 14)
-      REQUIRE(e && l->open && g->now == tick && g->m.power == 0);
+      REQUIRE(e && l->open && g->sim->now == tick && g->sim->m.power == 0);
    float mid = 157.5f;  // Center of a slider in the default 288-unit dock.
    switch (step++)
    {
       case 0:
          REQUIRE(!l->open && ambient == .132f && playing(g));
-         tick = g->now;
+         tick = g->sim->now;
          key(SDL_SCANCODE_F12, 0);
          break;
       case 1:
@@ -515,11 +519,14 @@ bool __wrap_fw_window_capture(fw_game_window_t *window, bool enabled)
    return !enabled && __real_fw_window_capture(window, false);
 }
 
-int __real_fw_game_run(const fw_game_config_t *, const fw_game_module_t *, const void *);
-int __wrap_fw_game_run(const fw_game_config_t *config, const fw_game_module_t *module, const void *launch)
+void replay_test_setup(fw_game_module_t *module, const char *scenario);
+int __real_fw_game_run_on_display(fw_game_display_t *, const fw_game_config_t *, const fw_game_module_t *, const void *);
+int __wrap_fw_game_run_on_display(fw_game_display_t *display, const fw_game_config_t *config, const fw_game_module_t *module, const void *launch)
 {
    mode = getenv("GREN_EDITOR_TEST");
-   REQUIRE(mode && getenv("XDG_DATA_HOME") && getenv("GREN_EDITOR_ROOT"));
+   const char *replay = getenv("GREN_REPLAY_TEST");
+   REQUIRE(getenv("XDG_DATA_HOME") && getenv("FW_TEST_OFFSCREEN"));
+   REQUIRE(replay || (mode && getenv("GREN_EDITOR_ROOT")));
    fw_game_module_t test = *module;
    test.presented = presented;
    test.build_scene = scene;
@@ -527,11 +534,16 @@ int __wrap_fw_game_run(const fw_game_config_t *config, const fw_game_module_t *m
    options.offscreen = true;
    // Offscreen presentation has no vsync. Advance one tick per scripted frame.
    options.fixed_frame = true;
-   if (!strcmp(mode, "hands"))
+   if (replay)
+   {
+      test = *module;
+      replay_test_setup(&test, replay);
+   }
+   else if (!strcmp(mode, "hands"))
    {
       game_update = module->fixed_update;
       test.fixed_update = hands_update;
       test.overlay = hands_overlay;
    }
-   return __real_fw_game_run(&options, &test, launch);
+   return __real_fw_game_run_on_display(display, &options, &test, launch);
 }

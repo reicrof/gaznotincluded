@@ -74,6 +74,7 @@ enum
    MAXP = 10,
    AVATARS = 10,
    ACTORS = AVATARS + 1,
+   CHARACTER_COUNT = ACTORS + 1,  // The first-person arms have their own rig.
    ENEMIES = 40,
    PROPS = 44,
    DROPS = 128,
@@ -355,6 +356,7 @@ typedef struct
    bool characters, playtest, defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest,
        continuity;
    int frames, style;
+   bool offline, joinMenu;
    const char *connect, *code, *cert, *key, *roots;
    int port, directoryPort;
 } Launch;
@@ -476,6 +478,7 @@ typedef struct
    bool open, inspector, hasLocal;
    int page, preview, selected, drag;
    float previewTime;
+   uint64_t previewStart;
    const char *status;
 } Lighting;
 
@@ -486,12 +489,10 @@ typedef struct
    bool feeding;
 } WeaponMotion;
 
+// The complete local timeline lives in the level. Only its native pointers need relocation.
 typedef struct
 {
-   fw_game_t *game;
-   Lighting lighting;
    uint64_t effectTick;
-   fw_volume_shader_t mist;
    Gait gait[MAXP + ENEMIES];
    float drawTime;
    WeaponMotion weaponMotion;
@@ -507,12 +508,11 @@ typedef struct
    float receiptTime;
    float hitTime, killTime;
 
-   Launch opts;
+   fw_entity_group_id_t group;
    fw_physics_t *world;
    Id pawn[MAXP];
    Furniture furn[PROPS];
    V grip[MAXP];
-   const LodgeMap *map;
    Lodge lodge;
    Match m;
    Cmd cmd[MAXP], local;
@@ -523,23 +523,38 @@ typedef struct
    struct Routes *routes;
    fw_nav_mesh_t *nav[2];
    Id botId[ENEMIES];
-   fw_nav_agent_t *agent[ENEMIES];
-   fw_alloc_t *arena;
-   fw_entity_registry_t *reg;
-   int menu, back, me, tab, focus, hover, palette, oldphase, style, debugCmd;
+   int menu, back, me, tab, focus, hover, oldphase, style, debugCmd;
    bool keys[256], mouse[4], click, enter;
-   float x, y, sens, vol, yaw, pitch, time, ads;
+   float x, y, sens, yaw, pitch, time, ads;
+   bool toggle, aiming, leave;
+   int lastSeat;
+} Simulation;
+
+typedef struct
+{
+   fw_game_t *game;
+   Simulation *sim;
+   bool watching, menuInput, liveToggle;
+   float liveSens;
+   fw_entity_registry_t *reg;
+   const LodgeMap *map;
+   Launch opts;
+   Lighting lighting;
+   fw_volume_shader_t mist;
    char code[26], notice[128];
-   int ttl;
+   int ttl, palette;
+   float vol;
    fw_ui_canvas_t ui;
    const fw_part_t *model[240];
    struct CharacterRig *actors;
+   int charactersReady, charactersQueued;
+   bool startWhenReady;
    fw_editor_animation_t preview;
    int inspected;
    float previewAngle;
    fw_audio_t *audio;
    const fw_audio_clip_t *sounds[SOUNDS];
-   fw_alloc_t *acousticArena;
+   fw_alloc_tmp_t acousticScope, matchScope;
    fw_physics_t *acousticWorld;
    fw_audio_playback_t wind, hearth, generator;
    fw_audio_playback_t motor[MOTOR_LAYERS], flames[FIELDS];
@@ -548,9 +563,6 @@ typedef struct
    fw_peer_t peers[MAXP];
    bool guest, connected;
    Multiplayer mp;
-   bool toggle, aiming;
-   bool leave;
-   int lastSeat;
    float sfx, uiVol, nameSize;
    char prefs[1024];
    int checks, coopSteps;
@@ -562,7 +574,20 @@ typedef struct
    unsigned readyRun;
    unsigned testStart;
 } App;
-bool lodge_load(App *g);
+enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME };
+App *test_app(void);
+bool replay_init(App *g);
+void replay_restored(fw_game_t *game, void *root);
+uint64_t replay_digest(const fw_game_t *game, uint64_t hash);
+void replay_controls(App *g);
+void replay_presented(fw_game_t *game, fw_frame_info_t info);
+void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t size);
+const char *lodge_file(void);
+bool lodge_load(App *g, const void *bytes, size_t length);
+static inline fw_nav_agent_t *bot_agent(App *g, int i)
+{
+   return fw_entity_lookup(g->reg, g->sim->botId[i]).navigation;
+}
 uint64_t lighting_hash(const LightSettings *s, const LightRig *rig);
 extern const char *const lamp_names[LAMP_COUNT];
 void lighting_init(Lighting *lighting, const char *path);
@@ -576,11 +601,11 @@ void lighting_glass(const App *g, fw_instance_t *glass, int source);
 void clear_controls(App *g, bool cancel);
 static inline bool playing(App *g)
 {
-   return g->m.phase >= PREP && g->m.phase <= BREAK;
+   return g->sim->m.phase >= PREP && g->sim->m.phase <= BREAK;
 }
 static inline Player *self(App *g)
 {
-   return &g->m.player[g->me];
+   return &g->sim->m.player[g->sim->me];
 }
 static inline int slots(Player *p)
 {
@@ -610,7 +635,7 @@ static inline int left(App *g)
 {
    int n = 0;
    for (int i = 0; i < ENEMIES; i++)
-      n += g->m.enemy[i].hp > 0;
+      n += g->sim->m.enemy[i].hp > 0;
    return n;
 }
 static inline float botHeight(int k)
@@ -642,6 +667,7 @@ void release_world(App *g);
 void sync_props(App *g);
 void paths(App *g);
 void reset_routes(App *g);
+uint64_t route_digest(const Simulation *s, uint64_t hash);
 void pursue(App *g, Robot *r, V target, float speed);
 void kick_drone(App *g, Robot *r);
 bool sightline(App *g, V from, V to);
@@ -671,7 +697,7 @@ void control(App *g);
 bool check_sights(void);
 bool check_assets(const char *directory);
 bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path, bool arms);
-bool load_characters(App *g);
+bool load_characters(App *g, bool wait);
 void character_tool(fw_game_t *game, fw_editor_tool_t *tool);
 bool select_character(fw_game_t *game, const fw_scene_hit_t *hit);
 void event(fw_game_t *game, const fw_game_event_t *e);

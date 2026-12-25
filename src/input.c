@@ -6,21 +6,27 @@ void message(App *g, const char *msg)
 }
 void clear_controls(App *g, bool cancel)
 {
-   g->click = g->enter = false;
-   g->aiming = false;
-   g->focus = 0;
-   g->hover = -1;
-   memset(g->keys, 0, sizeof g->keys);
-   memset(g->mouse, 0, sizeof g->mouse);
+   g->sim->click = g->sim->enter = false;
+   g->sim->aiming = false;
+   g->sim->focus = 0;
+   g->sim->hover = -1;
+   memset(g->sim->keys, 0, sizeof g->sim->keys);
+   memset(g->sim->mouse, 0, sizeof g->sim->mouse);
    if (cancel)
    {
-      g->local.actions = CANCEL;
-      g->local.buy = g->local.slot = 0;
+      g->sim->local.actions = CANCEL;
+      g->sim->local.buy = g->sim->local.slot = 0;
    }
 }
 void go(App *g, int menu)
 {
-   g->menu = menu;
+   if (menu == HOME && (g->opts.host || g->opts.joinMenu || g->opts.code || g->opts.connect) && !g->opts.headless)
+   {
+      fw_game_exit(g->game, OPEN_HOME);
+      return;
+   }
+   g->sim->menu = menu;
+   g->startWhenReady = false;
    clear_controls(g, menu != GAME);
    if (g->audio && g->sounds[7])
       fw_audio_play(g->audio, 1, g->sounds[7], .23, false);
@@ -29,25 +35,26 @@ void go(App *g, int menu)
 }
 void control(App *g)
 {
-   Cmd c = g->local;
-   c.yaw = g->yaw;
-   c.pitch = g->pitch;
-   if (g->menu == GAME)
+   Cmd c = g->sim->local;
+   c.yaw = g->sim->yaw;
+   c.pitch = g->sim->pitch;
+   if (g->sim->menu == GAME)
    {
-      c.move = g->keys[FW_KEY_W] - g->keys[FW_KEY_S];
-      c.strafe = g->keys[FW_KEY_D] - g->keys[FW_KEY_A];
-      c.run = g->keys[225] || g->keys[229];
-      c.fire = g->mouse[1];
-      c.ads = g->toggle ? g->aiming : g->mouse[3];
-      c.use = g->keys[FW_KEY_E];
-      c.toss = g->keys[FW_KEY_Q];
+      c.move = g->sim->keys[FW_KEY_W] - g->sim->keys[FW_KEY_S];
+      c.strafe = g->sim->keys[FW_KEY_D] - g->sim->keys[FW_KEY_A];
+      c.run = g->sim->keys[225] || g->sim->keys[229];
+      c.fire = g->sim->mouse[1];
+      c.ads = g->sim->toggle ? g->sim->aiming : g->sim->mouse[3];
+      c.use = g->sim->keys[FW_KEY_E];
+      c.toss = g->sim->keys[FW_KEY_Q];
    }
    send_cmd(g, c);
-   g->local.buy = g->local.actions = g->local.slot = 0;
+   g->sim->local.buy = g->sim->local.actions = g->sim->local.slot = 0;
 }
 void event(fw_game_t *game, const fw_game_event_t *e)
 {
    App *g = game->state;
+   replay_controls(g);
    int k = e->key;
    bool down = e->type == FW_GAME_KEY_DOWN;
    if (e->type == FW_GAME_CLOSE)
@@ -65,24 +72,24 @@ void event(fw_game_t *game, const fw_game_event_t *e)
    }
    if (e->type == FW_GAME_FOCUS_LOST)
    {
-      if (g->menu == GAME && !g->opts.style)
+      if (g->sim->menu == GAME && !g->opts.style)
          go(g, PAUSE);
       return;
    }
    if (e->repeat)
       return;
    if ((down || e->type == FW_GAME_KEY_UP) && k >= 0 && k < 256)
-      g->keys[k] = down;
+      g->sim->keys[k] = down;
    if (e->type == FW_GAME_POINTER_DOWN || e->type == FW_GAME_POINTER_UP || e->type == FW_GAME_POINTER_MOVE)
    {
-      g->x = e->x;
-      g->y = e->y;
+      g->sim->x = e->x;
+      g->sim->y = e->y;
       if (e->button < 4 && e->type != FW_GAME_POINTER_MOVE)
-         g->mouse[e->button] = e->type == FW_GAME_POINTER_DOWN;
+         g->sim->mouse[e->button] = e->type == FW_GAME_POINTER_DOWN;
    }
    if (down && k == FW_KEY_ESCAPE)
    {
-      switch (g->menu)
+      switch (g->sim->menu)
       {
          case GAME:
             go(g, PAUSE);
@@ -96,10 +103,10 @@ void event(fw_game_t *game, const fw_game_event_t *e)
             go(g, ROOM);
             break;
          case OPTIONS:
-            go(g, g->back);
+            go(g, g->sim->back);
             break;
          case ROOM:
-            g->leave = true;
+            g->sim->leave = true;
             break;
          case JOIN:
             go(g, HOME);
@@ -107,24 +114,24 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       }
       return;
    }
-   if (g->menu != GAME)
+   if (g->sim->menu != GAME)
    {
       if (e->type == FW_GAME_POINTER_DOWN && e->button == 1)
-         g->click = true;
+         g->sim->click = true;
       if (down && k == FW_KEY_RETURN)
-         g->enter = true;
-      if (down && g->menu == HOME && (k == FW_KEY_UP || k == FW_KEY_DOWN))
+         g->sim->enter = true;
+      if (down && g->sim->menu == HOME && (k == FW_KEY_UP || k == FW_KEY_DOWN))
       {
-         g->focus = (g->focus + (k == FW_KEY_UP ? 4 : 1)) % 5;
-         g->hover = g->focus;
+         g->sim->focus = (g->sim->focus + (k == FW_KEY_UP ? 4 : 1)) % 5;
+         g->sim->hover = g->sim->focus;
       }
       if (e->type == FW_GAME_POINTER_MOVE)
-         g->hover = -1;
-      if (down && g->menu == RESULTS && k == FW_KEY_RETURN && !g->guest)
-         g->local.actions |= STOP;
-      if (down && g->menu == PAUSE && k == FW_KEY_RETURN)
+         g->sim->hover = -1;
+      if (down && g->sim->menu == RESULTS && k == FW_KEY_RETURN && !g->guest)
+         g->sim->local.actions |= STOP;
+      if (down && g->sim->menu == PAUSE && k == FW_KEY_RETURN)
          go(g, GAME);
-      if (down && g->menu == JOIN)
+      if (down && g->sim->menu == JOIN)
       {
          int n = strlen(g->code);
          if (n && k == FW_KEY_BACKSPACE)
@@ -137,12 +144,12 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       }
       return;
    }
-   Cmd *c = &g->local;
+   Cmd *c = &g->sim->local;
    if (e->type == FW_GAME_POINTER_MOVE)
    {
-      float s = g->sens * (tanf(view_fov(g) * .5f) / tanf(37.5f * PI / 180));
-      g->yaw = remainderf(g->yaw + s * e->dx, 2 * PI);
-      g->pitch = clamp(g->pitch - s * e->dy, -1.51, 1.51);
+      float s = g->sim->sens * (tanf(view_fov(g) * .5f) / tanf(37.5f * PI / 180));
+      g->sim->yaw = remainderf(g->sim->yaw + s * e->dx, 2 * PI);
+      g->sim->pitch = clamp(g->sim->pitch - s * e->dy, -1.51, 1.51);
    }
    if (e->type == FW_GAME_POINTER_DOWN)
    {
@@ -151,7 +158,7 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       if (e->button == 2)
          c->actions |= BASH;
       if (e->button == 3)
-         g->aiming = !g->aiming;
+         g->sim->aiming = !g->sim->aiming;
    }
    if (e->type == FW_GAME_POINTER_UP && e->button == 1)
       c->actions |= UP;
@@ -171,12 +178,12 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       if (k == FW_KEY_G)
       {
          c->actions |= DROP_WEAPON;
-         g->aiming = false;
+         g->sim->aiming = false;
       }
       if (k == FW_KEY_R)
       {
          c->actions |= RELOAD;
-         g->aiming = false;
+         g->sim->aiming = false;
       }
       if (k == FW_KEY_SPACE)
          c->actions |= JUMP;
@@ -187,7 +194,7 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          else
             c->actions |= USE;
       }
-      if (k == FW_KEY_B && g->m.debug)
+      if (k == FW_KEY_B && g->sim->m.debug)
          go(g, SHOP);
    }
 }

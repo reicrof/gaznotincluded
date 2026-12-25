@@ -5,7 +5,7 @@ static bool smoke(App *g, V a, V b)
    V dir = unit(sub(b, a));
    for (int i = 0; i < FIELDS; i++)
    {
-      Field *f = &g->m.area[i];
+      Field *f = &g->sim->m.area[i];
       if (f->type != SMOKE)
          continue;
       V gap = sub(f->pos, a);
@@ -52,7 +52,7 @@ static int choose(App *g, Robot *r)
    int pick = -1;
    for (int i = 0; i < MAXP; i++)
    {
-      Player *p = &g->m.player[i];
+      Player *p = &g->sim->m.player[i];
       if (!p->in || !p->hp)
          continue;
       float range = len(sub(p->pos, r->pos));
@@ -73,7 +73,7 @@ static bool sees_survivor(App *g, Robot *r)
    V eyes = add(r->pos, up(.62f));
    for (int i = 0; i < MAXP; i++)
    {
-      Player *p = g->m.player + i;
+      Player *p = g->sim->m.player + i;
       if (p->in && p->hp && clear(g, eyes, eye(p)) && !smoke(g, eyes, eye(p)))
          return true;
    }
@@ -86,7 +86,7 @@ static void strike(App *g, Robot *r)
    V origin = r->pos;
    for (int i = 0; i < MAXP; i++)
    {
-      Player *p = g->m.player + i;
+      Player *p = g->sim->m.player + i;
       V diff = sub(p->pos, origin);
       if (!p->in || !p->hp || len(diff) > (bomb ? 3 : 2.2f))
          continue;
@@ -98,7 +98,7 @@ static void strike(App *g, Robot *r)
    if (bomb)
    {
       // One core, no player credit and only one explosion.
-      damage_bot(g, r - g->m.enemy, 99, -1);
+      damage_bot(g, r - g->sim->m.enemy, 99, -1);
    }
    else
    {
@@ -106,7 +106,7 @@ static void strike(App *g, Robot *r)
       Hit h = cast(g, origin, forward(r->yaw), 2.2f, 0, -1);
       if (h.what == PROP)
       {
-         fw_body_t *b = body(g, g->furn[h.index].id);
+         fw_body_t *b = body(g, g->sim->furn[h.index].id);
          fw_body_push(b, mul(forward(r->yaw), 2.25f * fw_body_mass(b)), h.point);
       }
       cue(g, h.what ? h.point : add(flat(end), up(.12f)), origin, 2, 6);
@@ -119,7 +119,7 @@ static void volley(App *g, Robot *r, V dir)
    int dealt[MAXP] = {0};
    for (int t = 0; t < (drone ? 9 : 1); t++)
    {
-      V shot = drone ? spread(dir, 10, (r - g->m.enemy) * 359 + g->m.ticks + t) : dir;
+      V shot = drone ? spread(dir, 10, (r - g->sim->m.enemy) * 359 + g->sim->m.ticks + t) : dir;
       Hit h = sample(g, r->pos, shot, drone ? 10 : 16, drone ? .012f : .08f, HUMAN, -1);
       if (h.what == HUMAN)
          dealt[h.index]++;
@@ -155,7 +155,7 @@ static bool think(App *g, Robot *r)
       V dir = ZERO;
       if (!committed)
       {
-         Player *p = g->m.player + r->target;
+         Player *p = g->sim->m.player + r->target;
          V d = sub(p->pos, r->pos);
          if (!p->in || !p->hp || len(d) > attack->reach || !visible(g, r, p))
          {
@@ -188,7 +188,7 @@ static bool think(App *g, Robot *r)
       r->retry = r->stalled = 0;
    }
    r->target = who;
-   Player *p = g->m.player + who;
+   Player *p = g->sim->m.player + who;
    V delta = sub(p->pos, r->pos);
    float distance = len(delta);
    bool seen = visible(g, r, p);
@@ -222,10 +222,10 @@ void enemies(App *g)
    paths(g);
    for (int i = 0; i < ENEMIES; i++)
    {
-      Robot *r = &g->m.enemy[i];
+      Robot *r = &g->sim->m.enemy[i];
       if (!r->hp)
          continue;
       if (!think(g, r) && r->kind != DRONE)
-         fw_nav_record_motion(g->agent[i], ZERO, ZERO);
+         fw_nav_record_motion(bot_agent(g, i), ZERO, ZERO);
    }
 }
