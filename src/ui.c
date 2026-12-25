@@ -343,25 +343,30 @@ static void room(App *g)
       if (button(g, x + 190, 478, 170, 41, bots, false) && !g->guest)
          g->sim->local.actions |= TOOL;
    }
-   if (button(
-           g,
-           x,
-           536,
-           360,
-           57,
-           g->guest ? (self(g)->ready ? "Cancel ready" : "Ready")
-           : ready  ? "Start run"
-                    : "Waiting for crew",
-           true) ||
-       g->sim->enter)
+   char loading[48];
+   if (g->startWhenReady)
+      snprintf(loading, sizeof loading, "Preparing characters  %d / %d", g->charactersReady, CHARACTER_COUNT);
+   const char *action = g->guest ? (self(g)->ready ? "Cancel ready" : "Ready")
+                        : g->startWhenReady ? loading
+                        : ready ? "Start run" : "Waiting for crew";
+   if (button(g, x, 536, 360, 57, action, true) || g->sim->enter || g->startWhenReady)
    {
       if (g->guest)
       {
          if (g->connected)
             g->sim->local.actions |= READY;
       }
-      else if (ready && (!g->net || fw_net_stats(g->net, 0).state == FW_NET_ONLINE))
-         g->sim->local.actions |= GO;
+      else if (ready && g->sim->menu == ROOM && !g->sim->leave &&
+               (!g->net || fw_net_stats(g->net, 0).state == FW_NET_ONLINE))
+      {
+         g->startWhenReady = g->charactersReady < CHARACTER_COUNT;
+         if (!g->startWhenReady)
+         {
+            g->sim->local.actions |= GO;
+            // Record the command when it takes effect, even if Enter was several frames ago.
+            g->menuInput = g->opts.offline;
+         }
+      }
    }
    if (button(g, x, 603, 360, 49, "Leave", false))
    {
@@ -371,7 +376,8 @@ static void room(App *g)
    {
       rect(g, 37, h - 119, 268, 78, 8, CARD);
       label(g, 58, h - 104, accent(g), "SURVIVOR   /   %02d", g->sim->local.avatar + 1);
-      title(g, 57, h - 83, 25, PAPER, "%s", faces[g->sim->local.avatar]);
+      const char *name = g->sim->local.avatar < g->charactersReady ? faces[g->sim->local.avatar] : "Loading...";
+      title(g, 57, h - 83, 25, PAPER, "%s", name);
    }
 }
 static void wardrobe(App *g)
@@ -390,6 +396,8 @@ static void wardrobe(App *g)
    {
       float x = w * .5 + (i % 5 - 2) * dx, y = h * .5 + (i < 5 ? -.23 : 2.07) * dy;
       bool selected = i == g->sim->local.avatar, hover = over(g, x - dx * .45, y - 1.69 * dy, dx * .9, 1.98 * dy);
+      if (i >= g->charactersReady)
+         center(g, x, y - dy, 15, MUTE, "Loading...");
       if (i % 5 != 4)
          rect(g, x + dx * .5, y - 1.58 * dy, 1, 1.56 * dy, 0, 0xd3e5f31a);
       if (selected || hover)

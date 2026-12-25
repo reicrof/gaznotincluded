@@ -16,7 +16,9 @@ bool media(App *g)
    const fw_part_library_t *equipment = fw_renderer_load_parts(g->game->renderer, "assets/equipment.glb");
    const fw_part_library_t *sights = fw_renderer_load_parts(g->game->renderer, "assets/sights.glb");
    g->mist = fw_renderer_load_volume_shader(g->game->renderer, "ground_mist.frag");
-   if (!lib || !equipment || !sights || !g->mist || !load_characters(g) ||
+   // Only the normal offline home screen can start without any character data.
+   bool home = g->opts.offline && !g->opts.solo;
+   if (!lib || !equipment || !sights || !g->mist || (!home && !load_characters(g, true)) ||
        !fw_renderer_load_decal_atlas(g->game->renderer, "assets/impacts.png", 4, 2) ||
        !fw_renderer_load_particle_atlas(g->game->renderer, "assets/winter.png", 4, 2))
    {
@@ -334,7 +336,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          inspect_character(&models);
          return;
       }
-      for (int i = 0; i < AVATARS; i++)
+      for (int i = 0; i < AVATARS && i < g->charactersReady; i++)
       {
          V p = v(1.76 * (i % 5 - 2), i < 5 ? 50.23 : 47.93, 0);
          survivor(&models, i, p, PI + .21f * sinf(g->sim->time + i), 1.7f, NULL, i);
@@ -409,7 +411,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
            .z = mul(nose, 2.25f)});
    if (!m->phase && g->sim->menu == ROOM)
    {
-      survivor(&models, 0, v(-4.38, .012, 2.59), 1.60f + .045f * sinf(g->sim->time * .7), 1.95, NULL, g->sim->local.avatar);
+      if (g->sim->local.avatar < g->charactersReady)
+         survivor(&models, 0, v(-4.38, .012, 2.59), 1.60f + .045f * sinf(g->sim->time * .7), 1.95, NULL, g->sim->local.avatar);
       lamp(s, v(-2.7, 2, 1.3), v(1, .8, .6), 1.75, 4);
    }
    if (m->phase)

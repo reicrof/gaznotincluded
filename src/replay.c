@@ -22,7 +22,14 @@ void replay_restored(fw_game_t *game, void *root)
    g->reg = game->entities;
    g->ttl = 0;
    g->menuInput = false;
+   g->startWhenReady = false;
    g->watching = fw_game_replay_info(game).state == FW_REPLAY_PLAYING;
+   // A quickload or replay can bypass the ready room on the very first frame.
+   if (game->renderer && g->charactersReady < CHARACTER_COUNT && !load_characters(g, true))
+   {
+      fw_game_exit(game, 1);
+      return;
+   }
    if (!g->watching)
    {
       clear_controls(g, true);

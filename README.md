@@ -4,6 +4,8 @@ Internal Fieldwork playtest for Linux x86-64. From the source checkout, run `zig
 
 ## First run
 
+The home menu appears before the characters load. You can open Settings or Play solo immediately. The ready room and wardrobe show each survivor as it becomes available. If you select **Start run** early, the game waits for the remaining characters and starts automatically. Leave the room to cancel.
+
 Pick **Play solo** and choose a survivor and class. Start with one wave for a short run. Support carries the M1911, Assault starts with an axe, and Engineer has a shotgun and lights. Debug gear in the lobby places an equipment selection inside the hall and allows free purchases with B. Choose **AI crew** to add up to nine computer teammates. The debug host can use Escape to hold the timer, start a wave, grant cores, heal the team or enable invincibility.
 
 Face north at spawn. After five seconds, reset the breaker beside the far door and restart the generator in the shed beyond that door for two shared cores. Look at each control from close range and press E. The red button by the purple dispenser starts a wave early. Survive the wave, collect cores from defeated robots and throw them into the purple intake. Press E at the counter to purchase gear and team upgrades. Winning or losing brings up results. The host can return everyone to the lobby for a new run.
@@ -161,7 +163,7 @@ After a fatal signal, relaunch the same build without automatic recording and en
 
 Use **Zig 0.16.0** on Linux x86-64. Keep a Fieldwork checkout at `../Fieldwork` or point `FIELDWORK` or `-Dfieldwork` at its root. Grenville uses `glslc` from your PATH or Fieldwork’s `.sdk/bin` for its ground mist shader. Packaging also uses Bash and tar.
 
-Build the SDK once and whenever you change Fieldwork. From the Grenville checkout, run
+Use a Fieldwork checkout with `fw_renderer_request_rigged_model` in `src/fieldwork/renderer.h`. Build the SDK once and whenever you change Fieldwork. From the Grenville checkout, run
 
 ```sh
 (cd ../Fieldwork && zig build fieldwork)

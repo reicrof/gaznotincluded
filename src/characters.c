@@ -45,6 +45,7 @@ static const char *const names[ClipCount] = {
 
 typedef struct CharacterRig
 {
+   fw_model_request_t *request;
    fw_animated_model_t *model;
    const fw_rig_t *rig;
    const fw_motion_t *motion;
@@ -103,22 +104,51 @@ static bool bind_actor(fw_alloc_t *arena, CharacterRig *a, const char *path, boo
           !fw_ik_bind_two_bone(a->rig, "UpperLeg_L", "LowerLeg_L", "Ankle_L", &a->chain[3]);
 }
 
-bool load_characters(App *g)
+static void actor_path(int index, char path[64])
 {
-   g->actors = fw_alloc_push_struct_array(g->game->engine, CharacterRig, ACTORS + 1);
-   for (int i = 0; i <= ACTORS; i++)
+   if (index == ACTORS)
+      strcpy(path, "assets/arms.glb");
+   else
+      snprintf(path, 64, "assets/actor%02d.glb", index);
+}
+
+// Keep a bounded number of decoded models alive. The renderer owns outstanding
+// requests and retires them even when the player quits or changes sessions.
+bool load_characters(App *g, bool wait)
+{
+   if (!g->actors)
+      g->actors = fw_alloc_push_struct_array(g->game->engine, CharacterRig, CHARACTER_COUNT);
+   int limit = wait ? CHARACTER_COUNT : g->charactersReady + 1;
+   while (g->charactersReady < CHARACTER_COUNT)
    {
-      char path[64] = "assets/arms.glb";
-      if (i < ACTORS)
-         snprintf(path, sizeof path, "assets/actor%02d.glb", i);
+      char path[64];
+      while (g->charactersQueued < CHARACTER_COUNT && g->charactersQueued - g->charactersReady < 3)
+      {
+         int i = g->charactersQueued;
+         actor_path(i, path);
+         g->actors[i].request = fw_renderer_request_rigged_model(g->game->renderer, path);
+         if (!g->actors[i].request)
+         {
+            fprintf(stderr, "Cannot queue character %s\n", path);
+            return false;
+         }
+         g->charactersQueued++;
+      }
+      int i = g->charactersReady;
       CharacterRig *a = g->actors + i;
-      a->model = fw_renderer_load_rigged_model(g->game->renderer, path, &a->rig, &a->pick);
+      // Refill the queue immediately, but upload at most one model per menu frame.
+      if (i == limit || (!wait && !fw_model_request_ready(a->request)))
+         break;
+      actor_path(i, path);
+      a->model = fw_renderer_finish_rigged_model(a->request, &a->rig, &a->pick);
+      a->request = NULL;
       if (!a->model || !a->pick || !(a->motion = fw_model_motion(a->model)) ||
           !bind_actor(g->game->engine, a, path, i == ACTORS))
       {
          fprintf(stderr, "Cannot bind character %s\n", path);
          return false;
       }
+      g->charactersReady++;
    }
    return true;
 }

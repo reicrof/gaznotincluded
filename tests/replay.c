@@ -17,6 +17,7 @@
 static const char *mode;
 static int frame, transitions;
 static void (*update_game)(fw_game_t *, bool);
+static void (*present_game)(fw_game_t *, fw_frame_info_t);
 
 static void key(SDL_Scancode code, bool down)
 {
@@ -38,10 +39,10 @@ static void command(const char *line)
    tap(SDL_SCANCODE_RETURN);
 }
 
-static void click(void)
+static void click_at(float x, float y)
 {
    SDL_Event e = {
-       .button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT, .down = true, .x = 640, .y = 345}};
+       .button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT, .down = true, .x = x, .y = y}};
    REQUIRE(SDL_PushEvent(&e));
    e.type = SDL_EVENT_MOUSE_BUTTON_UP;
    e.button.down = false;
@@ -50,18 +51,26 @@ static void click(void)
 
 static void update(fw_game_t *game, bool paused)
 {
-   if (!strcmp(mode, "crash") && fw_game_replay_info(game).ticks == 17)
+   // The number of menu ticks depends on worker completion. Interrupt the
+   // same gameplay tick regardless of when the queued start was published.
+   App *g = game->state;
+   if (!strcmp(mode, "crash") && playing(g) && g->sim->m.ticks == 12)
       raise(SIGABRT);
    update_game(game, paused);
 }
 
 static void presented(fw_game_t *game, fw_frame_info_t info)
 {
-   replay_presented(game, info);
    App *g = game->state;
+   int before = g->charactersReady;
+   if (!frame && g->opts.offline && !g->opts.solo)
+      REQUIRE(!before && !g->charactersQueued && info.draws && !info.skinned_visible);
+   present_game(game, info);
+   REQUIRE(g->charactersReady - before <= 1);
+   REQUIRE(g->charactersQueued - g->charactersReady <= 3);
    Simulation *s = g->sim;
    fw_game_replay_info_t r = fw_game_replay_info(game);
-   REQUIRE(++frame < 130);
+   REQUIRE(++frame < 1200);
    if (!strcmp(mode, "switch"))
    {
       // Open the join screen without connecting, then return to a new
@@ -86,14 +95,36 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             tap(SDL_SCANCODE_RETURN);
          }
       }
-      if (frame == 7)
+      if (frame == 5)
       {
          REQUIRE(s->menu == ROOM);
          tap(SDL_SCANCODE_RETURN);
       }
-      if (frame == 12)
+      if (frame == 6)
       {
-         REQUIRE(playing(g) && s->menu == GAME);
+         REQUIRE(g->startWhenReady && !playing(g));
+         tap(SDL_SCANCODE_ESCAPE);
+      }
+      if (frame == 7)
+      {
+         REQUIRE(s->menu == HOME && !g->startWhenReady);
+         tap(SDL_SCANCODE_RETURN);
+      }
+      if (frame == 8)
+         click_at(900, 300);
+      if (frame == 10)
+      {
+         REQUIRE(s->menu == WARDROBE && g->charactersReady < CHARACTER_COUNT);
+         tap(SDL_SCANCODE_ESCAPE);
+      }
+      if (frame == 11)
+      {
+         REQUIRE(s->menu == ROOM);
+         tap(SDL_SCANCODE_RETURN);
+      }
+      if (playing(g))
+      {
+         REQUIRE(s->menu == GAME && g->charactersReady == CHARACTER_COUNT && !g->startWhenReady);
          fw_game_exit(game, 0);
       }
       return;
@@ -103,10 +134,10 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(r.state == FW_REPLAY_RECORDING && r.memory_limit);
       if (frame == 2 || frame == 5)
          tap(SDL_SCANCODE_RETURN);
-      if (frame == 9)
+      if (playing(g) && s->m.ticks == 3)
       {
-         REQUIRE(playing(g) && s->menu == GAME);
-         click();
+         REQUIRE(s->menu == GAME && g->charactersReady == CHARACTER_COUNT);
+         click_at(640, 345);
       }
       return;
    }
@@ -150,7 +181,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       if (frame == 10)
          key(SDL_SCANCODE_W, true);
       if (frame == 12)
-         click();
+         click_at(640, 345);
       if (frame == 16)
          key(SDL_SCANCODE_W, false);
       if (frame == 18)
@@ -158,7 +189,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       if (frame == 21)
       {
          REQUIRE(s->menu == PAUSE);
-         click();
+         click_at(640, 345);
       }
       if (frame == 24)
       {
@@ -178,7 +209,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    {
       REQUIRE(playing(g) && s->menu == GAME && self(g)->shots == 1);
       if (!strcmp(mode, "recover"))
-         REQUIRE(r.state == FW_REPLAY_RETRIED && r.ticks == 18);
+         REQUIRE(r.state == FW_REPLAY_RETRIED && r.ticks == s->now && s->m.ticks == 13);
       else
          REQUIRE(r.state == FW_REPLAY_FINISHED && r.ticks > 25 && s->m.phase == WAVE);
       fw_game_exit(game, 0);
@@ -191,6 +222,7 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
    frame = 0;
    mode = scenario;
    update_game = module->fixed_update;
+   present_game = module->presented;
    module->fixed_update = update;
    module->presented = presented;
 }

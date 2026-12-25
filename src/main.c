@@ -332,6 +332,13 @@ static void published(fw_game_t *game)
    sync_props(g);
    transmit(g);
 }
+static void presented(fw_game_t *game, fw_frame_info_t info)
+{
+   App *g = game->state;
+   replay_presented(game, info);
+   if (info.draws && g->charactersReady < CHARACTER_COUNT && !load_characters(g, false))
+      fw_game_exit(game, 1);
+}
 static void shutdown_game(fw_game_t *game)
 {
    App *g = game->state;
@@ -485,7 +492,7 @@ int main(int argc, char **argv)
        .checkpoint_restored = replay_restored,
        .replay_hash = replay_digest,
        .external_event = replay_menu_event,
-       .presented = replay_presented,
+       .presented = presented,
        .event = event,
        .fixed_update = update,
        .physics_tick = physics,

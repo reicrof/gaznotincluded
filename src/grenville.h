@@ -74,6 +74,7 @@ enum
    MAXP = 10,
    AVATARS = 10,
    ACTORS = AVATARS + 1,
+   CHARACTER_COUNT = ACTORS + 1,  // The first-person arms have their own rig.
    ENEMIES = 40,
    PROPS = 44,
    DROPS = 128,
@@ -546,6 +547,8 @@ typedef struct
    fw_ui_canvas_t ui;
    const fw_part_t *model[240];
    struct CharacterRig *actors;
+   int charactersReady, charactersQueued;
+   bool startWhenReady;
    fw_editor_animation_t preview;
    int inspected;
    float previewAngle;
@@ -694,7 +697,7 @@ void control(App *g);
 bool check_sights(void);
 bool check_assets(const char *directory);
 bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path, bool arms);
-bool load_characters(App *g);
+bool load_characters(App *g, bool wait);
 void character_tool(fw_game_t *game, fw_editor_tool_t *tool);
 bool select_character(fw_game_t *game, const fw_scene_hit_t *hit);
 void event(fw_game_t *game, const fw_game_event_t *e);

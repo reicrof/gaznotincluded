@@ -26,6 +26,7 @@ void go(App *g, int menu)
       return;
    }
    g->sim->menu = menu;
+   g->startWhenReady = false;
    clear_controls(g, menu != GAME);
    if (g->audio && g->sounds[7])
       fw_audio_play(g->audio, 1, g->sounds[7], .23, false);
