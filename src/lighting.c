@@ -26,7 +26,7 @@ bool lighting_powered(const App *g)
 {
    if (g->lighting.open && g->lighting.preview != GRID_AUTO)
       return g->lighting.preview == GRID_ON;
-   return g->sim->m.power == 0 || g->sim->m.power == 3;
+   return grid_powered(g->sim->m.power);
 }
 
 const LightSettings *lighting_current(const App *g)
@@ -37,7 +37,7 @@ const LightSettings *lighting_current(const App *g)
 bool lighting_sync(App *g)
 {
    Simulation *s = g->sim;
-   bool powered = s->m.power == 0 || s->m.power == 3;
+   bool powered = grid_powered(s->m.power);
    if (s->powered == powered)
       return true;
    fw_state_result_t result = fw_entities_set_state(g->reg, (fw_placement_id_t){0}, s->grid,

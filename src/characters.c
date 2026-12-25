@@ -158,6 +158,7 @@ typedef struct ActorBatch
 {
    fw_model_batch_t *draw;
    fw_model_instance_t *instances;
+   Id *owners;
    const fw_skin_pose_t **solved;
 } ActorBatch;
 
@@ -170,15 +171,18 @@ static void submit(Models *m, int avatar, fw_model_instance_t body, fw_pose_t *p
       int capacity = avatar == AVATARS ? ENEMIES : MAXP;
       batch = m->actors[avatar] = fw_alloc_push_struct(m->frame, ActorBatch);
       batch->instances = fw_alloc_push_struct_array(m->frame, fw_model_instance_t, capacity);
+      batch->owners = fw_alloc_push_struct_array(m->frame, Id, capacity);
       batch->solved = fw_alloc_push_struct_array(m->frame, const fw_skin_pose_t *, capacity);
       if (!m->batches)
          m->scene->models = m->batches = fw_alloc_push_struct_array(m->frame, fw_model_batch_t, ACTORS);
       batch->draw = m->batches + m->scene->model_batch_count++;
       *batch->draw = (fw_model_batch_t){
-          .model = a->model, .instances = batch->instances, .pick_skin = a->pick, .solved = batch->solved};
+          .model = a->model, .instances = batch->instances, .pick_entities = batch->owners,
+          .pick_skin = a->pick, .solved = batch->solved};
    }
    unsigned slot = batch->draw->count++;
    batch->instances[slot] = body;
+   batch->owners[slot] = m->owner;
    batch->solved[slot] = fw_pose_finish(pose, m->frame);
    assert(batch->solved[slot]);
 }

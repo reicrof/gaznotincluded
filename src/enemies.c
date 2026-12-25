@@ -9,7 +9,8 @@ static bool smoke(App *g, V a, V b)
       if (f->type != SMOKE)
          continue;
       V gap = sub(f->pos, a);
-      if (len(sub(gap, mul(dir, clamp(dot(dir, gap), 0, len(sub(b, a)))))) < 4)
+      float radius = interaction_radius(g, g->sim->zoneId[i]);
+      if (len(sub(gap, mul(dir, clamp(dot(dir, gap), 0, len(sub(b, a)))))) < radius)
          return true;
    }
    return false;
@@ -225,7 +226,9 @@ void enemies(App *g)
       Robot *r = &g->sim->m.enemy[i];
       if (!r->hp)
          continue;
-      if (!think(g, r) && r->kind != DRONE)
+      lodge_robot(g, i);
+      const RobotBrain *brain = fw_component_read(g->reg, g->sim->botId[i], g->sim->brainType);
+      if (brain->enabled && !think(g, r) && r->kind != DRONE)
          fw_nav_record_motion(bot_agent(g, i), ZERO, ZERO);
    }
 }

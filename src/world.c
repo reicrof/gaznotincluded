@@ -2,7 +2,7 @@
 
 void release_world(App *g)
 {
-   if (!g->sim || !g->sim->world)
+   if (!g->sim || !g->sim->group.value)
       return;
    if (g->audio)
       fw_audio_configure_occlusion(g->audio, NULL, NULL);
@@ -13,10 +13,20 @@ void release_world(App *g)
    for (int i = 0; i < 2; i++)
       if (g->sim->nav[i])
          fw_nav_mesh_destroy(g->sim->nav[i]);
-   fw_physics_destroy(g->sim->world);
+   if (g->sim->world)
+      fw_physics_destroy(g->sim->world);
    g->sim->world = NULL;
    g->sim->nav[0] = g->sim->nav[1] = NULL;
    g->sim->group = (fw_entity_group_id_t){0};
+   Simulation *s = g->sim;
+   memset(s->pawn, 0, sizeof s->pawn);
+   memset(s->botId, 0, sizeof s->botId);
+   memset(s->dropId, 0, sizeof s->dropId);
+   memset(s->zoneId, 0, sizeof s->zoneId);
+   memset(s->roundId, 0, sizeof s->roundId);
+   for (int i = 0; i < PROPS; ++i)
+      s->furn[i].id = (Id){0};
+   s->atv = (Id){0};
    if (g->matchScope.alloc)
    {
       fw_alloc_tmp_end(&g->matchScope);
@@ -54,12 +64,6 @@ void reset_world(App *g)
       if (!g->sim->nav[i])
          abort();
    }
-   for (int i = 0; i < ENEMIES; i++)
-   {
-      g->sim->botId[i] = fw_entity_register_in(g->reg, g->sim->group, &g->sim->m.enemy[i], 3);
-      if (!fw_entity_attach_navigation(g->reg, g->sim->botId[i]))
-         abort();
-   }
    for (int i = 0; i < PROPS; i++)
    {
       Furniture *f = &g->sim->furn[i];
@@ -90,23 +94,17 @@ void reset_world(App *g)
           (fw_entity_desc_t){
               .group = g->sim->group,
               .object = f,
-              .kind = 1,
+              .kind = LODGE_PROP,
               .world = g->sim->world,
               .collider = {.dynamic = true, .center = f->pos, .rigid = &rigid}});
       if (!f->id.value)
          abort();
+      lodge_prop(g, i);
       for (int k = 0; k < 2; k++)
          if (!fw_entity_attach_nav_obstacle(g->reg, f->id, g->sim->nav[k]))
             abort();
    }
-   memset(g->sim->pawn, 0, sizeof(g->sim->pawn));
-   for (int i = 0; i < MAXP; i++)
-   {
-      Player *p = &g->sim->m.player[i];
-      if (!p->in)
-         continue;
-      place_pawn(g, i);
-   }
+   lodge_sync(g);
    sync_props(g);
    reset_routes(g);
    if (g->audio)
@@ -233,10 +231,11 @@ void place_pawn(App *g, int i)
        (fw_entity_desc_t){
            .group = g->sim->group,
            .object = p,
-           .kind = 2,
+           .kind = LODGE_PLAYER,
            .world = g->sim->world,
            .collider = {
                .center = pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .normal_mask = ~0u}});
    if (!g->sim->pawn[i].value)
       abort();
+   lodge_player(g, i);
 }

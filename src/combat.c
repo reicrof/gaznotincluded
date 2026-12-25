@@ -117,6 +117,15 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee)
       cue(g, h.point, h.point, 2, -1);
    return h.what == BOT;
 }
+// A pending entity can still resolve. Finish its cleanup before writing
+// another object into the same address, even twice within one update.
+static void reuse_slot(App *g, Id *id)
+{
+   if (!id->value)
+      return;
+   lodge_retire(g, id);
+   fw_game_drain_entities(g->game);
+}
 bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
 {
    int pick = -1, oldest = -1, active = 0;
@@ -136,8 +145,9 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
       pick = oldest;
    if (pick >= 0)
    {
+      reuse_slot(g, &g->sim->dropId[pick]);
       g->sim->m.loot[pick] = (Drop){
-          .born = g->sim->m.ticks,
+          .born = ++g->sim->m.nextObject,
           .pos = pos,
           .vel = vel,
           .gear = gear,
@@ -145,6 +155,7 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
           .armed = armed,
           .owner = owner < 0 ? 255 : owner,
           .thrown = owner >= 0};
+      lodge_drop(g, pick);
       return true;
    }
    return false;
@@ -172,7 +183,10 @@ static void blast(App *g, Drop *d, const Hit *contact)
       for (int i = 0; i < FIELDS; i++)
          if (!g->sim->m.area[i].type)
          {
-            g->sim->m.area[i] = (Field){c, t == SMOKE ? 10 : 8, t, d->owner < MAXP ? d->owner : -1};
+            reuse_slot(g, &g->sim->zoneId[i]);
+            g->sim->m.area[i] = (Field){c, t == SMOKE ? 10 : 8, t, d->owner < MAXP ? d->owner : -1,
+                                          ++g->sim->m.nextObject};
+            lodge_zone(g, i);
             break;
          }
    // A bottle can break on a wall. Timed charges leave soot only when
@@ -212,7 +226,8 @@ void projectiles(App *g)
       Round *r = &g->sim->round[i];
       if (r->left <= 0)
          continue;
-      float ds = fminf(r->left, item[r->gun].speed * DT);
+      const Ballistics *shot = fw_component_read(g->reg, g->sim->roundId[i], g->sim->ballisticsType);
+      float ds = fminf(r->left, shot->speed * DT);
       Hit hit = r->centered ? cast(g, r->pos, r->dir, ds, BOT, -1) : sample(g, r->pos, r->dir, ds, .012f, BOT, -1);
       if (hit.what)
       {
@@ -272,11 +287,12 @@ void projectiles(App *g)
          f->type = 0;
          continue;
       }
-      if (f->type == FIRE && g->sim->m.ticks % 60 == 0)
+      float radius = interaction_radius(g, g->sim->zoneId[i]);
+      if (f->type == FIRE && radius > 0 && g->sim->m.ticks % 60 == 0)
          for (int j = 0; j < ENEMIES; j++)
          {
             Robot *r = &g->sim->m.enemy[j];
-            if (!burned[j] && r->hp && len(sub(r->pos, f->pos)) <= 2.5f && clear(g, f->pos, r->pos))
+            if (!burned[j] && r->hp && len(sub(r->pos, f->pos)) <= radius && clear(g, f->pos, r->pos))
             {
                damage_bot(g, j, 1, f->owner);
                burned[j] = true;
@@ -425,7 +441,9 @@ void weapons(App *g, int i)
          for (int k = 0; k < BULLETS; k++)
             if (g->sim->round[k].left <= 0)
             {
+               reuse_slot(g, &g->sim->roundId[k]);
                g->sim->round[k] = (Round){muzzle, dir, s->range, gun, i, p->aim};
+               lodge_round(g, k);
                break;
             }
       }

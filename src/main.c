@@ -292,6 +292,7 @@ static void update(fw_game_t *game, bool paused)
    control(g);
    if (!g->guest)
       simulate(g);
+   lodge_sync(g);
    if (!lighting_sync(g))
       fw_game_exit(game, 1);
    int phase = g->sim->m.phase;
@@ -490,6 +491,7 @@ int main(int argc, char **argv)
    fw_game_module_t module = {
        .state_size = sizeof(App),
        .components = lodge_components(),
+       .timeline = &lodge_hierarchy,
        .init = init,
        .load_data = load_lodge,
        .checkpoint_restored = replay_restored,

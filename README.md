@@ -60,7 +60,7 @@ The single scene in `maps/grenville.glb` uses seven untransformed groups. Keep g
 | Lighting | Each of the 18 lamps has a `fieldwork.light` and a `grenville.fixture`. Fixture slots connect the glass, shadows and personal settings. |
 | Environment | `Lodge_sky` holds the moon, `fieldwork.environment` and `grenville.weather`. The grid's `powered` and `blackout` profiles select ambient light, fog, moon gain and switched lamps together. |
 
-The host sends the power stage and last grid transition tick on every snapshot. The breaker changes the repair objective while lights stay off. The generator restores them. All peers need the same protocol (`0x474e490b`). Offline saves use `grenville-solo-v2`. Keep earlier saves with the corresponding build and map.
+The host sends the power stage and last grid transition tick on every snapshot. The breaker changes the repair objective while lights stay off. The generator restores them. All peers need the same protocol (`0x474e490c`). Offline saves use `grenville-solo-v2`. Keep earlier saves with the corresponding build and map.
 
 Keep player starts and movable prop centers within ±44 m on X and Z and 0–15 m on Y. Each movable prop dimension must be between 0.05 and 10 m.
 

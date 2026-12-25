@@ -160,6 +160,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(m->clock);
    MIX(m->power);
    MIX(m->powerTick);
+   MIX(m->nextObject);
    MIX(s->powered);
    MIX(m->balance);
    MIX(m->upgrades);
@@ -279,6 +280,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
       MIX(f->pos);
       MIX(f->time);
       MIX(f->owner);
+      MIX(f->born);
    }
    for (int i = 0; i < BULLETS; ++i)
    {

@@ -129,6 +129,126 @@ static void audio_checks(App *g)
    printf("All %d audio assets, HRTF, ambience layers and guest occlusion passed\n", SOUNDS);
 }
 
+static unsigned tagged(const App *g, fw_tag_t tag)
+{
+   fw_query_t query = fw_entities_tagged(g->reg, (fw_placement_id_t){0}, tag);
+   unsigned n = 0;
+   Id id;
+   while (fw_query_next(&query, &id))
+      ++n;
+   return n;
+}
+
+static int compare_times(const void *a, const void *b)
+{
+   uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+   return (x > y) - (x < y);
+}
+
+static void query_cost(App *g)
+{
+   enum { SAMPLES = 61, LOOPS = 1024 };
+   Simulation *s = g->sim;
+   Id ids[PROPS];
+   for (int i = 0; i < PROPS; ++i)
+      ids[i] = s->furn[(17 * i) % PROPS].id;
+   uint64_t reads[SAMPLES], edits[SAMPLES], sum = 0;
+   unsigned chairs = tagged(g, s->chairs);
+   uint64_t mark = fw_alloc_pos(g->game->level);
+   for (int sample = -8; sample < SAMPLES; ++sample)
+   {
+      uint64_t start = fw_monotonic_ns();
+      for (int j = 0; j < LOOPS; ++j)
+         for (int i = 0; i < PROPS; ++i)
+         {
+            const Carryable *prop = fw_component_read(g->reg, ids[i], s->carryType);
+            sum += prop->slot;
+         }
+      uint64_t mid = fw_monotonic_ns();
+      for (int j = 0; j < LOOPS; ++j)
+      {
+         fw_query_t q = fw_entities_tagged_with(g->reg, (fw_placement_id_t){0}, s->chairs, s->carryType);
+         Id id;
+         while (fw_query_next(&q, &id))
+         {
+            Carryable *prop = fw_component_edit(g->reg, id, s->carryType);
+            prop->grabbable = !prop->grabbable;
+            sum += prop->grabbable;
+         }
+      }
+      uint64_t end = fw_monotonic_ns();
+      if (sample >= 0)
+      {
+         reads[sample] = mid - start;
+         edits[sample] = end - mid;
+      }
+   }
+   CHECK(chairs && sum == (uint64_t)(SAMPLES + 8) * LOOPS * (PROPS * (PROPS - 1) + chairs) / 2);
+   CHECK(fw_alloc_pos(g->game->level) == mark);
+   qsort(reads, SAMPLES, sizeof(*reads), compare_times);
+   qsort(edits, SAMPLES, sizeof(*edits), compare_times);
+   double count = LOOPS * PROPS;
+   printf("Lodge median/p95, ID read %.2f/%.2f ns, edit %u chairs by tag %.2f/%.2f ns, level growth 0\n",
+          reads[30] / count, reads[57] / count, chairs, (double)edits[30] / LOOPS, (double)edits[57] / LOOPS);
+}
+
+static void lodge_checks(App *g)
+{
+   Simulation *s = g->sim;
+   CHECK(tagged(g, s->grid) == LAMP_COUNT + 1 && tagged(g, s->lamps) == LAMP_COUNT);
+   CHECK(tagged(g, s->tags[LODGE_PROP]) == PROPS && tagged(g, s->tags[LODGE_PLAYER]) == 1);
+   CHECK(tagged(g, s->tags[LODGE_ATV]) == 1 && !tagged(g, s->tags[LODGE_ROBOT]));
+   for (int i = 0; i < PROPS; ++i)
+   {
+      const Carryable *c = carryable(g, i);
+      Id source = fw_entity_find_authored(g->reg, (fw_placement_id_t){0}, g->map->furniture[i]);
+      CHECK(c && c->slot == (unsigned)i && c->definition.value == source.value && c->grabbable);
+      CHECK(fw_has_tag(g->reg, s->furn[i].id, s->chairs) == (s->furn[i].kind == CHAIR));
+   }
+   for (int i = 0; i < CONTROL_COUNT; ++i)
+      CHECK(lodge_point(g, s->controls[i])->radius > 0 && len(sub(control_position(g, i), g->map->locations[i])) == 0);
+   for (int i = 1; i < LODGE_KINDS; ++i)
+      CHECK(s->tags[i].value && lodge_hierarchy.name(i));
+
+   // Fill the bounded transient pools together. Exercise same-kind reuse
+   // without an intervening empty snapshot or an entity leaking into the map.
+   unsigned available = fw_entity_registry_available(g->reg);
+   Match original = s->m;
+   for (int i = 0; i < ENEMIES; ++i)
+      s->m.enemy[i] = (Robot){.hp = 3, .pos = {0, .9f, 15}};
+   for (int i = 0; i < DROPS; ++i)
+      s->m.loot[i] = (Drop){.gear = equip(CORE), .born = ++s->m.nextObject};
+   for (int i = 0; i < FIELDS; ++i)
+      s->m.area[i] = (Field){.type = SMOKE, .time = 4, .born = ++s->m.nextObject};
+   for (int i = 0; i < BULLETS; ++i)
+   {
+      s->round[i] = (Round){.left = 1, .gun = PISTOL};
+      lodge_round(g, i);
+   }
+   lodge_sync(g);
+   CHECK(tagged(g, s->tags[LODGE_DROP]) == DROPS && tagged(g, s->tags[LODGE_ZONE]) == FIELDS);
+   CHECK(tagged(g, s->tags[LODGE_ROUND]) == BULLETS && tagged(g, s->tags[LODGE_ROBOT]) == ENEMIES);
+   CHECK(fw_entity_registry_available(g->reg) == available - DROPS - FIELDS - BULLETS - ENEMIES);
+   CHECK(interaction_radius(g, s->zoneId[0]) == 4 && fw_entity_lookup(g->reg, s->botId[0]).navigation);
+   const Ballistics *shot = fw_component_read(g->reg, s->roundId[0], s->ballisticsType);
+   CHECK(shot && shot->speed == item[PISTOL].speed);
+   Id old = s->dropId[0], bot = s->botId[0];
+   Interaction *action = fw_component_edit(g->reg, old, s->interactionType);
+   action->enabled = false;
+   CHECK(!interaction_radius(g, old));
+   CHECK(drop_item(g, equip(CORE), ZERO, ZERO, -1, false));
+   CHECK(!fw_entity_lookup(g->reg, old).object && !fw_has_tag(g->reg, old, s->tags[LODGE_DROP]));
+   CHECK(s->dropId[0].value != old.value && interaction_radius(g, s->dropId[0]) > 0);
+   CHECK(tagged(g, s->tags[LODGE_DROP]) == DROPS && s->botId[0].value == bot.value);
+   if (getenv("GREN_ENTITY_BENCH"))
+      query_cost(g);
+   s->m = original;
+   memset(s->round, 0, sizeof s->round);
+   lodge_sync(g);
+   fw_game_drain_entities(g->game);
+   CHECK(!fw_entity_lookup(g->reg, bot).object && fw_entity_registry_available(g->reg) == available);
+}
+
 static void furniture_checks(App *g)
 {
    Match *m = &g->sim->m, original = *m;
@@ -577,10 +697,12 @@ static void enemy_checks(App *g)
    mate->pos = v(0, .9, -3);
    advance_enemies(g, 1);
    CHECK(r->timer > 0);
-   m->area[0] = (Field){v(-2, .9, -3), 10, SMOKE, 0};
+   m->area[0] = (Field){v(-2, .9, -3), 10, SMOKE, 0, 0};
+   lodge_sync(g);
    advance_enemies(g, 18);
    CHECK(!r->timer && mate->hp == 5);
    m->area[0] = (Field){0};
+   lodge_sync(g);
    advance_enemies(g, 18);
    CHECK(r->timer > 0 && mate->hp == 5);
    advance_enemies(g, 1);
@@ -626,10 +748,12 @@ static void enemy_checks(App *g)
    advance_enemies(g, 1);
    CHECK(r->timer > 0);
    p->pos = v(-1.4, .9, 16.68);
-   m->area[0] = (Field){p->pos, 10, SMOKE, 0};
+   m->area[0] = (Field){p->pos, 10, SMOKE, 0, 0};
+   lodge_sync(g);
    advance_enemies(g, 39);
    CHECK(!r->hp && p->hp == 4 && mate->hp == 2 && p->kills == 1 && m->loot[1].gear.type == CORE);
    m->area[0] = (Field){0};
+   lodge_sync(g);
 
    // Nine pellets share one damage cap. Recoil takes 15 ticks along
    // the complete shot vector, truncating against wood even at 50 m/s.
@@ -929,6 +1053,7 @@ void test_tick(App *g)
       }
       case 2:
          CHECK(g->sim->world && m->phase == PREP && p->hp == 6 && held(p)->type == PISTOL);
+         lodge_checks(g);
          const char *driver = getenv("SDL_AUDIODRIVER");
          if (driver && !strcmp(driver, "dummy"))
             audio_checks(g);
@@ -994,14 +1119,14 @@ void test_tick(App *g)
          damage_bot(g, 1, 12, 0);
          break;
       case 206:
-         CHECK(m->phase == BREAK);
+         CHECK(m->phase == BREAK && !tagged(g, g->sim->tags[LODGE_ROBOT]));
          m->clock = 1;
          break;
       case 207:
          CHECK(m->wave == 2 && left(g) == 4);
          break;
       case 310:
-         CHECK(m->power == 1);
+         CHECK(m->power == 1 && !g->sim->powered && m->powerTick == 300);
          for (int i = 0; i < 4; i++)
             damage_bot(g, i, 12, 0);
          break;

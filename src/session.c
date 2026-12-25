@@ -266,6 +266,7 @@ static void objects(Wire *b, Match *m, int page)
          if (f->type)
          {
             VALID(f->type == FIRE || f->type == SMOKE);
+            f->born = number(b, f->born, 4);
             F(f->time);
             location(b, &f->pos);
          }
@@ -316,7 +317,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e490b,
+       .protocol = 0x474e490c,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -426,17 +427,32 @@ static void receive_objects(App *g, fw_net_message_t *e)
       g->mp.propBlend = SEND_INTERVAL;
    }
    else if (page == 1)
+   {
+      for (int i = 0; i < FIELDS; ++i)
+      {
+         Field *old = &g->sim->m.area[i];
+         if (old->type != next.area[i].type || old->born != next.area[i].born)
+            lodge_retire(g, &g->sim->zoneId[i]);
+      }
+      if (g->reg && fw_entity_cleanup_pending(g->reg))
+         fw_game_drain_entities(g->game);
       memcpy(g->sim->m.area, next.area, sizeof next.area);
+   }
    else
    {
       int offset = (page - 2) * LOOT_PER_PAGE;
       for (int i = offset; i < offset + LOOT_PER_PAGE; i++)
       {
          Drop old = g->sim->m.loot[i];
-         g->mp.target.loot[i] = g->sim->m.loot[i] = next.loot[i];
+         g->mp.target.loot[i] = next.loot[i];
          if (old.gear.type == next.loot[i].gear.type && old.born == next.loot[i].born)
-            g->sim->m.loot[i].pos = old.pos;
+            next.loot[i].pos = old.pos;
+         else
+            lodge_retire(g, &g->sim->dropId[i]);
       }
+      if (g->reg && fw_entity_cleanup_pending(g->reg))
+         fw_game_drain_entities(g->game);
+      memcpy(g->sim->m.loot + offset, next.loot + offset, sizeof(*next.loot) * LOOT_PER_PAGE);
       g->mp.lootBlend[page - 2] = SEND_INTERVAL;
    }
 }
@@ -505,6 +521,7 @@ static void snapshot(App *g, fw_net_message_t *e)
          if (next.phase >= PREP && next.phase < WIN)
             go(g, GAME);
       }
+      release_world(g);
       g->sim->m.debug = next.debug;
       build_lodge(g, next.count);
       guest_acoustics(g, next.phase != LOBBY);
@@ -563,6 +580,11 @@ static void snapshot(App *g, fw_net_message_t *e)
    }
    bool resetPose = change || !playing(g) || next.phase >= WIN || !next.player[seat].hp || !g->sim->m.player[seat].hp ||
                     g->sim->m.player[seat].seat != next.player[seat].seat;
+   if (!change && next.wave != g->sim->m.wave)
+      for (int i = 0; i < ENEMIES; ++i)
+         lodge_retire(g, &g->sim->botId[i]);
+   if (g->reg && fw_entity_cleanup_pending(g->reg))
+      fw_game_drain_entities(g->game);
    g->sim->m = next;
    g->sim->me = seat;
    g->connected = true;
@@ -711,15 +733,19 @@ static void drop_peer(App *g, int i, bool left)
       g->sim->m.bike.seats[p->seat - 1] = 0;
       p->seat = 0;
    }
-   if (playing(g) && g->sim->pawn[i].value)
+   if (g->sim->world && playing(g) && g->sim->pawn[i].value)
    {
       p->hp = 0;
       fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48, -6, i), &ZERO);
    }
-   if (left && g->sim->m.phase == LOBBY)
-      *p = (Player){0};
    if (left)
+   {
+      lodge_retire(g, &g->sim->pawn[i]);
+      fw_game_drain_entities(g->game);
+      if (g->sim->m.phase == LOBBY)
+         *p = (Player){0};
       update_lock(g);
+   }
 }
 
 static void observe(App *g, int i)
@@ -961,7 +987,7 @@ static bool check_wire(App *g)
    for (int i = 0; i < DROPS; i++)
       m.loot[i] = (Drop){.pos = {i * .25f, .4, 0}, .gear = equip(SAW)};
    for (int i = 0; i < FIELDS; i++)
-      m.area[i] = (Field){.type = FIRE, .time = 3};
+      m.area[i] = (Field){.type = FIRE, .time = 3, .born = i + 1};
    m.bike = (Quad){.pitch = .234f, .roll = -.147f, .slip = .75f, .powering = true};
    m.deposits = 371;
    m.purchases = 12;
@@ -1000,7 +1026,8 @@ static bool check_wire(App *g)
       receive_objects(g, &msg);
       VERIFY(g->mp.pages[i].tick == 101);
    }
-   VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
+   VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].born == 24 &&
+          g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
    msg.data[8] = 100;  // older page
    g->sim->m.loot[127].gear.type = EMPTY;
    receive_objects(g, &msg);

@@ -24,6 +24,55 @@ static float ambient, density, intensity;
 
 static void presented(fw_game_t *game, fw_frame_info_t info);
 static void preview_editor(fw_game_t *game);
+static void verify_layout(const App *g, const fw_scene_draw_t *scene)
+{
+   bool found[PROPS] = {0}, atv = false;
+   int bodies = 0, actors = 0;
+   for (unsigned i = 0; i < scene->parts.count + scene->rigid_count; ++i)
+   {
+      const Id *ids;
+      unsigned n;
+      if (i < scene->parts.count)
+      {
+         const fw_part_batch_t *batch = &scene->parts.batches[i];
+         ids = batch->entities;
+         n = batch->count;
+      }
+      else
+      {
+         const fw_rigid_batch_t *batch = &scene->rigid[i - scene->parts.count];
+         ids = batch->entities;
+         n = batch->count;
+      }
+      for (unsigned j = 0; ids && j < n; ++j)
+      {
+         if (!ids[j].value)
+            continue;
+         fw_entity_ref_t ref = fw_entity_lookup(g->reg, ids[j]);
+         REQUIRE(ref.object);
+         if (ref.kind == LODGE_ATV)
+            atv = true;
+         if (ref.kind != LODGE_PROP)
+            continue;
+         const Carryable *c = fw_component_read(g->reg, ids[j], g->sim->carryType);
+         REQUIRE(c && c->slot < PROPS && !found[c->slot] && ref.body);
+         REQUIRE(g->sim->furn[c->slot].id.value == ids[j].value);
+         found[c->slot] = true;
+         ++bodies;
+      }
+   }
+   for (unsigned i = 0; i < scene->model_batch_count; ++i)
+   {
+      const fw_model_batch_t *batch = scene->models + i;
+      for (unsigned j = 0; j < batch->count; ++j)
+      {
+         REQUIRE(batch->pick_entities && fw_entity_lookup(g->reg, batch->pick_entities[j]).kind == LODGE_PLAYER);
+         ++actors;
+      }
+   }
+   REQUIRE(bodies == PROPS && atv && actors == g->sim->m.count - 1);
+}
+
 static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
@@ -32,6 +81,7 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    draw(ctx, scene);
    if (!strcmp(mode, "layout") && g->sim->now >= 8 && g->sim->now <= 11)
    {
+      verify_layout(g, scene);
       const fw_environment_t *env = scene->environment;
       printf(
           "lodge %d %d time %a alpha %a eye %a %a %a sky %a %a %a %a %a %a %a %a %a %a %a\n",

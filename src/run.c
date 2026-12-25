@@ -8,7 +8,7 @@ void lobby(App *g)
    Match *m = &g->sim->m;
    memcpy(old, m->player, sizeof old);
    unsigned id = m->run;
-   *m = (Match){.waves = g->sim->local.waves, .run = id, .debug = m->debug};
+   *m = (Match){.waves = g->sim->local.waves, .run = id, .debug = m->debug, .bike.pos = {0, .56, 21}};
    for (int i = 0; i < MAXP; i++)
       if (!i || (old[i].in && !old[i].bot))
          m->player[i] = (Player){
@@ -19,6 +19,7 @@ void lobby(App *g)
    if (g->net && !g->guest)
       fw_net_lock(g->net, false);
    build_lodge(g, 1);
+   lodge_sync(g);
 }
 static Player starter(int role, int avatar, int bot)
 {
@@ -67,6 +68,7 @@ void arrive(App *g, int i, bool returning)
 }
 void start(App *g)
 {
+   release_world(g);
    Match *m = &g->sim->m;
    Player roster[MAXP];
    memcpy(roster, m->player, sizeof roster);
@@ -107,6 +109,9 @@ void begin_wave(App *g)
    m->phase = WAVE;
    m->clock = 0;
    m->wave++;
+   for (int i = 0; i < ENEMIES; ++i)
+      lodge_retire(g, &g->sim->botId[i]);
+   fw_game_drain_entities(g->game);
    memset(m->bike.contact, 0, sizeof m->bike.contact);
    memset(m->bike.cooldown, 0, sizeof m->bike.cooldown);
    const char *types =
@@ -123,6 +128,7 @@ void begin_wave(App *g)
                             : 3,
           .pos = {36 * sinf(a), k == DRONE ? 1.65f : botHeight(k) * .5f, 36 * cosf(a)},
           .yaw = -a};
+      lodge_robot(g, i);
    }
    V button = control_position(g, WAVE_BUTTON);
    cue(g, button, button, 0, 7);
@@ -134,7 +140,7 @@ static void offer(App *g, Player *p, V pt, float radius, int action, int target,
    float along = dot(d, look(p));
    float err = len(sub(d, mul(look(p), along)));
    float reach = action == ACT_GEN ? 2.63f : action == ACT_SHOP ? 2.23f : 2.01f;
-   if (along <= 0 || len(d) > reach || err > radius || err / radius >= *best)
+   if (radius <= 0 || along <= 0 || len(d) > reach || err > radius || err / radius >= *best)
       return;
    if (cast(g, eye(p), unit(d), len(d) - (action == ACT_RIDE ? .05f : radius), 0, -1).what)
       return;
@@ -189,10 +195,11 @@ static void carry(App *g, int i, Hit h)
    fw_body_t *b = body(g, f->id);
    V grip = add(pose.pos, twist(g->sim->grip[i], pose.q));
    V delta = sub(add(eye(p), mul(look(p), 1.68)), grip);
-   bool large = f->kind == TABLE || f->kind == COUCH || f->kind == SHELF || f->kind == CANOE || f->kind == WOODPILE;
+   const Carryable *rules = carryable(g, j);
+   bool large = rules->heavy;
    V reach = sub(grip, eye(p));
    Hit cover = cast(g, eye(p), unit(reach), len(reach) - .05f, 0, -1);
-   if (len(delta) > 2.45 || (cover.what && !(cover.what == PROP && cover.index == j)))
+   if (!rules->grabbable || len(delta) > 2.45 || (cover.what && !(cover.what == PROP && cover.index == j)))
    {
       p->throwTime = p->gripTime = p->hold = 0;
       return;
@@ -280,7 +287,7 @@ void interact(App *g, int i)
       return;
    }
    Hit h = cast(g, o, d, 2, 0, -1);
-   if (h.what == PROP)
+   if (h.what == PROP && carryable(g, h.index)->grabbable)
    {
       p->action = ACT_PROP;
       p->target = h.index;
@@ -293,14 +300,15 @@ void interact(App *g, int i)
    if (m->power == 2)
       offer_control(g, p, GENERATOR_SWITCH, ACT_GEN, &best);
    offer_control(g, p, DISPENSER, ACT_SHOP, &best);
+   float seatRadius = interaction_radius(g, g->sim->atv);
    for (int k = 0; k < 2; k++)
-      offer(g, p, add(seat_pos(q, k), up(-.66f)), .64f, ACT_RIDE, k, &best);
+      offer(g, p, add(seat_pos(q, k), up(-.66f)), seatRadius, ACT_RIDE, k, &best);
    for (int j = 0; j < MAXP; j++)
       if (m->player[j].in && !m->player[j].hp)
-         offer(g, p, add(m->player[j].pos, up(-.49)), .53, ACT_REVIVE, j, &best);
+         offer(g, p, add(m->player[j].pos, up(-.49)), interaction_radius(g, g->sim->pawn[j]), ACT_REVIVE, j, &best);
    for (int j = 0; j < DROPS; j++)
       if (m->loot[j].gear.type && !m->loot[j].armed)
-         offer(g, p, m->loot[j].pos, .33, ACT_GET, j, &best);
+         offer(g, p, m->loot[j].pos, interaction_radius(g, g->sim->dropId[j]), ACT_GET, j, &best);
    // Q edges are ordered, but the continuous sample can arrive later.
    // Keep a shove consumed until release, even through a missing sample.
    if (c->actions & PUSH)

@@ -252,6 +252,7 @@ typedef struct
    V pos;
    float time;
    int8_t type, owner;
+   unsigned born;
 } Field;
 typedef struct
 {
@@ -268,7 +269,7 @@ typedef struct
 } Quad;
 typedef struct
 {
-   unsigned run, ticks, powerTick;
+   unsigned run, ticks, powerTick, nextObject;
    int phase, wave, waves, count, level, clock, power, balance, upgrades, debug, bots, invulnerable, freeze;
    uint16_t deposits, purchases;
    uint8_t lastBuyer, lastItem;
@@ -352,6 +353,30 @@ typedef struct
    float brightness, density;
 } Weather;
 enum { FIXTURE, WEATHER, POINT, FURNISHING };
+enum { LODGE_PROP = 1, LODGE_PLAYER, LODGE_ROBOT, LODGE_ATV, LODGE_DROP, LODGE_ZONE, LODGE_ROUND, LODGE_KINDS };
+typedef struct
+{
+   Id definition;
+   uint32_t slot;
+   bool heavy, grabbable;
+} Carryable;
+typedef struct
+{
+   uint32_t slot;
+   float radius;
+   bool enabled;
+} Interaction;
+typedef struct
+{
+   uint32_t slot;
+   bool enabled;
+} RobotBrain;
+typedef struct
+{
+   uint32_t slot;
+   float speed;
+} Ballistics;
+extern const fw_game_timeline_ops_t lodge_hierarchy;
 extern const fw_component_schema_t lodge_schemas[];
 fw_component_catalog_t lodge_components(void);
 
@@ -539,7 +564,9 @@ typedef struct
    fw_entity_group_id_t group;
    Id starts[MAXP], controls[CONTROL_COUNT], sky;
    fw_component_type_t pointType, fixtureType, weatherType;
-   fw_tag_t grid, lamps;
+   fw_tag_t grid, lamps, tags[LODGE_KINDS], chairs;
+   fw_component_type_t carryType, interactionType, brainType, ballisticsType;
+   Id atv, dropId[DROPS], zoneId[FIELDS], roundId[BULLETS];
    bool powered;
    fw_physics_t *world;
    Id pawn[MAXP];
@@ -629,6 +656,16 @@ bool lighting_check_map(const char *path);
 const LightSettings *lighting_current(const App *g);
 bool lighting_powered(const App *g);
 bool lodge_bind(App *g);
+void lodge_prop(App *g, int i);
+void lodge_player(App *g, int i);
+void lodge_robot(App *g, int i);
+void lodge_drop(App *g, int i);
+void lodge_zone(App *g, int i);
+void lodge_round(App *g, int i);
+void lodge_retire(App *g, Id *id);
+void lodge_sync(App *g);
+const Carryable *carryable(const App *g, int i);
+float interaction_radius(const App *g, Id id);
 bool lighting_sync(App *g);
 const LodgePoint *lodge_point(const App *g, Id id);
 typedef struct
@@ -687,10 +724,14 @@ static inline V control_position(const App *g, int which)
 {
    return lodge_point(g, g->sim->controls[which])->position;
 }
+static inline bool grid_powered(int stage)
+{
+   return stage == 0 || stage == 3;
+}
 // Retain the host tick of the last grid edge through the intermediate breaker step.
 static inline void set_power(Match *m, int stage)
 {
-   if ((m->power == 0 || m->power == 3) != (stage == 0 || stage == 3))
+   if (grid_powered(m->power) != grid_powered(stage))
       m->powerTick = m->ticks;
    m->power = stage;
 }

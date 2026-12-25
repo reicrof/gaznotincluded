@@ -198,7 +198,7 @@ void landscape_sound(App *g, V listener)
 
    // The front of the generator is a fixed collider. Emit just in front
    // of it so the casing doesn't occlude the motor from the entrance.
-   bool powered = g->sim->m.power == 0 || g->sim->m.power == 3;
+   bool powered = grid_powered(g->sim->m.power);
    layer(g, &g->generator, 31, add(control_position(g, GENERATOR_SWITCH), v(0, .25f, .75f)), 4, playing(g),
          powered ? (room ? .28f : .52f) : 0, powered ? 900 : 850, powered ? 1.f : .5f);
 
