@@ -1,7 +1,11 @@
 // Only the test executable installs this presented callback. Route synthetic
 // input through SDL and inspect what the game actually hands to the renderer.
 #include <fieldwork/game_internal.h>
-#include <fieldwork/editor_internal.h>
+#define RELOAD EDITOR_RELOAD
+#define GRID EDITOR_GRID
+#include <fieldwork/editor_controls.h>
+#undef GRID
+#undef RELOAD
 #include "poses.h"
 
 #define REQUIRE(cond)                                                   \
@@ -20,12 +24,102 @@ static float ambient, density, intensity;
 
 static void presented(fw_game_t *game, fw_frame_info_t info);
 static void preview_editor(fw_game_t *game);
+// Collect identities from the submitted batches after sorting by mesh.
+// Unowned scenery and purely visual effects deliberately carry zero.
+static void check_owners(const App *g, const fw_scene_draw_t *scene)
+{
+   const Simulation *s = g->sim;
+   REQUIRE(s->lodge.doors == 2 + (step - 1) / 4 && s->m.power == (step - 1) % 4);
+   REQUIRE(!scene->rigid[0].entities);
+   bool props[PROPS] = {0}, players[MAXP] = {0}, robots[ENEMIES] = {0};
+   bool atv = false, gun = false, core = false, drone = false;
+   fw_component_type_t furniture = fw_component_find(g->reg, "grenville.furniture");
+   for (unsigned i = 0; i < scene->model_batch_count; ++i)
+   {
+      const fw_model_batch_t *batch = scene->models + i;
+      REQUIRE(batch->pick_entities);
+      for (unsigned j = 0; j < batch->count; ++j)
+      {
+         Id id = batch->pick_entities[j];
+         const PlayerLinks *p = fw_component_read(g->reg, id, s->type[ENTITY_PLAYER]);
+         const RobotLinks *r = fw_component_read(g->reg, id, s->type[ENTITY_ROBOT]);
+         if (p)
+         {
+            REQUIRE(p->active && s->pawn[p->slot].value == id.value);
+            players[p->slot] = true;
+         }
+         else
+         {
+            REQUIRE(r && r->active && r->wave == 1 && s->botId[r->slot].value == id.value);
+            robots[r->slot] = true;
+         }
+      }
+   }
+   for (unsigned i = 0; i < scene->parts.count + 1; ++i)
+   {
+      const fw_part_batch_t *batch = i ? scene->parts.batches + i - 1 : NULL;
+      const Id *ids = batch ? batch->entities : scene->rigid[1].entities;
+      unsigned count = batch ? batch->count : scene->rigid[1].count;
+      REQUIRE(ids);
+      for (unsigned j = 0; j < count; ++j)
+      {
+         Id id = ids[j];
+         if (!id.value)
+            continue;
+         const LodgeProp *prop = fw_component_read(g->reg, id, furniture);
+         if (prop)
+         {
+            REQUIRE(s->furn[prop->slot].id.value == id.value && (prop->kind == LOG) == !batch);
+            props[prop->slot] = true;
+         }
+         REQUIRE(fw_entity_lookup(g->reg, id).object);
+         atv |= batch && batch->part == g->model[22] && id.value == s->atv.value;
+         drone |= batch && batch->part == g->model[80] && id.value == s->botId[1].value;
+         gun |= batch && id.value == s->pool.drops[0].value;
+         core |= !batch && id.value == s->pool.drops[1].value;
+      }
+   }
+   for (int i = 0; i < PROPS; ++i)
+      REQUIRE(props[i]);
+   for (int i = 1; i < s->m.count; ++i)
+      REQUIRE(players[i]);
+   REQUIRE(robots[0] && drone && atv && gun && core);
+}
+
+static void next_scene(App *g)
+{
+   if (step == 12)
+   {
+      puts("Live draw IDs passed for three lodge layouts and four grid stages");
+      fw_game_exit(g->game, 0);
+      return;
+   }
+   if (step % 4 == 0)
+   {
+      lobby(g);
+      Match *m = &g->sim->m;
+      int count = 3 + step / 4 * 3;
+      for (int i = 1; i < count; ++i)
+         m->player[i] = (Player){.joined = 1, .in = 1, .avatar = i % 3, .role = SUPPORT};
+      start(g);
+      begin_wave(g);
+      m->enemy[1].kind = DRONE;
+      REQUIRE(drop_item(g, equip(M4), v(-1, .5, 1), ZERO, -1, false));
+      REQUIRE(drop_item(g, equip(CORE), v(1, .5, 1), ZERO, -1, false));
+      sync_actors(g);
+   }
+   grid_set_stage(g, step++ % 4);
+}
+
+
 static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
    REQUIRE(!SDL_GetKeyboardFocus() && !SDL_GetMouseFocus() && !SDL_GetGrabbedWindow());
    REQUIRE(!fw_window_captured(g->game->window));
    draw(ctx, scene);
+   if (step && !strcmp(mode, "entities"))
+      check_owners(g, scene);
    actors = 0;
    for (unsigned i = 0; i < scene->model_batch_count; i++)
    {
@@ -107,6 +201,18 @@ static void click(const LevelEditor *e, float x, float y)
    REQUIRE(SDL_PushEvent(&ev));
 }
 
+static void click_control(const LevelEditor *e, int command)
+{
+   for (int i = 0; i < e->control_count; ++i)
+      if (e->commands[i] == command)
+      {
+         fw_ui_rect_t r = e->controls[i];
+         click(e, r.x + r.w / 2 - e->ui.width + 288, r.y + r.h / 2);
+         return;
+      }
+   REQUIRE(false);
+}
+
 static void preview_editor(fw_game_t *game)
 {
    App *g = game->state;
@@ -115,7 +221,7 @@ static void preview_editor(fw_game_t *game)
    {
       case 1:
          REQUIRE(e && game_runtime(game)->editor.open);
-         click(e, 52 - (e->live_ids ? 162 : 0), e->ui.height - 14);
+         click_control(e, GAME_TOOL);
          break;
       case 2:
          REQUIRE(e->extra.open && g->preview.active);
@@ -161,10 +267,9 @@ enum
 static bool checkingHands;
 static int wrists;
 static float openSpan[FIELD + 1][4];
-fw_ik_result_t __real_fw_pose_solve_two_bone(fw_pose_t *, fw_ik_binding_t, fw_ik_target_t);
-fw_ik_result_t __wrap_fw_pose_solve_two_bone(fw_pose_t *pose, fw_ik_binding_t chain, fw_ik_target_t target)
+fw_ik_result_t test_solve_two_bone(fw_pose_t *pose, fw_ik_binding_t chain, fw_ik_target_t target)
 {
-   fw_ik_result_t result = __real_fw_pose_solve_two_bone(pose, chain, target);
+   fw_ik_result_t result = fw_pose_solve_two_bone(pose, chain, target);
    if (!checkingHands)
       return result;
    REQUIRE(result.status == FW_IK_REACHED && result.error < .001f);
@@ -240,6 +345,14 @@ static void hands_overlay(fw_game_t *game, const fw_view_t *view, const fw_scene
    if (g->sim->now < 8)
       return;
    REQUIRE(out->first_person && out->model_batch_count == 1);
+   Id player = g->sim->pawn[g->sim->me];
+   REQUIRE(player.value && out->models->pick_entities && out->models->pick_entities[0].value == player.value);
+   for (unsigned i = 0; i < out->parts.count; ++i)
+   {
+      const fw_part_batch_t *batch = out->parts.batches + i;
+      for (unsigned j = 0; j < batch->count; ++j)
+         REQUIRE(batch->entities && batch->entities[j].value == player.value);
+   }
    REQUIRE(out->models->count == 1 && out->models->solved && out->models->solved[0]);
    if (held(self(g))->type)
       REQUIRE(out->parts.count);
@@ -291,6 +404,11 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    LevelEditor *e = game_runtime(game)->editor.workspace;
    if (g->sim->now < 8)
       return;
+   if (!strcmp(mode, "entities"))
+   {
+      next_scene(g);
+      return;
+   }
    if (!strcmp(mode, "hands"))
    {
       REQUIRE(info.skin_pose_bytes);
@@ -339,9 +457,21 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(!l->map.lamps[1].grid && !l->map.lamps[1].shadows && l->map.lamps[1].pulse == .5f);
       REQUIRE(l->map.ambient[1] == 3 && !memcmp(&l->saved, &l->map, sizeof l->map));
       REQUIRE(l->saved.lamps[1].position.y == 7.5f && l->saved.lamps[0].position.x < -20);
-      REQUIRE(ambient == .132f * 3 && density == .89f * .5f && intensity > 3);
-      REQUIRE(!lighting_save_map(l));
-      puts("Shipped map lighting reached gameplay");
+      REQUIRE(density == .89f * .5f);
+      // The published center lamp is always on. Run the power cut through
+      // the game update, allowing for frames between simulation ticks.
+      if (!step++)
+      {
+         REQUIRE(ambient == .132f * 3 && intensity > 3);
+         REQUIRE(!lighting_save_map(l));
+         g->sim->m.ticks = 299;
+         return;
+      }
+      if (g->sim->m.ticks == 299)
+         return;
+      REQUIRE(!g->sim->grid.powered && g->sim->m.powerTick == 300 && intensity > 0);
+      REQUIRE(ambient == .018f * l->map.ambient[0]);
+      puts("Shipped map lighting and always-on circuit reached gameplay");
       fw_game_exit(game, 0);
       return;
    }
@@ -349,6 +479,58 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    char expected[4096];
    snprintf(expected, sizeof expected, "%s/build/map-source/grenville.glb", getenv("GREN_EDITOR_ROOT"));
    REQUIRE(!strcmp(expected, l->source));
+   if (!strcmp(mode, "panel"))
+   {
+      switch (step++)
+      {
+         case 0:
+            key(SDL_SCANCODE_F12, 0);
+            break;
+         case 1:
+         {
+            REQUIRE(l->open && !l->inspector && e && e->layer);
+            float x = (e->ui.width - editor_right(e) + 157.5f) * e->ui.scale;
+            float y = 315 * e->ui.scale;
+            SDL_Event press = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT,
+                                          .down = true, .x = x, .y = y}};
+            SDL_Event move = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = x / 2, .y = y}};
+            REQUIRE(SDL_PushEvent(&press) && SDL_PushEvent(&move));
+            break;
+         }
+         case 2:
+         {
+            REQUIRE(l->drag && e->panel_pressed && l->draft.moon == 0);
+            SDL_Event lost = {.type = SDL_EVENT_WINDOW_FOCUS_LOST};
+            REQUIRE(SDL_PushEvent(&lost));
+            break;
+         }
+         case 3:
+            REQUIRE(!l->drag && !e->panel_pressed);
+            click_control(e, NEW);
+            break;
+         case 4:
+            REQUIRE(l->inspector && e->selected >= 0 && e->doc->dirty);
+            click_control(e, SAVE);
+            break;
+         case 5:
+            REQUIRE(!e->doc->dirty && l->hasLocal && l->saved.moon == 0);
+            click(e, 66, 49);
+            click(e, 140, 146);
+            click(e, 130, 184);
+            break;
+         case 6:
+            REQUIRE(!l->inspector && l->page == LIGHT_LAMPS);
+            REQUIRE(fabsf(len(sub(e->camera.eye, l->draft.lamps[l->selected].position)) - 3) < .001f);
+            key(SDL_SCANCODE_F12, 0);
+            break;
+         case 7:
+            REQUIRE(!l->open && !l->releaseInput);
+            puts("Lighting drag, focus loss, marker selection, joint save and lamp framing passed");
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
    if (!strcmp(mode, "conflict") || !strcmp(mode, "merge"))
    {
       char path[4096];
@@ -445,6 +627,9 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          break;
       case 3:
          REQUIRE(!lighting_powered(g) && ambient == .018f * 2);
+         fw_light_values_t light;
+         REQUIRE(g->sim->grid.powered && fw_light_get(g->reg, g->sim->grid.lamps[1], &light));
+         REQUIRE(light.effective.enabled && light.effective.light.intensity == l->map.lamps[1].intensity);
          click(e, mid, 418);
          click(e, 140, 146);
          break;
@@ -490,7 +675,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          click(e, 65, 257);   // Shadows
          click(e, 214, 257);  // Disable grid flicker
          click(e, mid, 296);  // Pulse
-         click(e, 288 - 120, 18);  // Fieldwork toolbar Save
+         click_control(e, SAVE);
          break;
       case 12:
          REQUIRE(l->saved.lamps[0].position.x < -20 && l->page == LIGHT_POWER && l->previewTime > 0);
@@ -513,15 +698,13 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
 
 // Scripted clicks use SDL's event queue. Decline relative mouse mode on
 // entering gameplay, including when the editor restores input after F12.
-bool __real_fw_window_capture(fw_game_window_t *window, bool enabled);
-bool __wrap_fw_window_capture(fw_game_window_t *window, bool enabled)
+bool test_window_capture(fw_game_window_t *window, bool enabled)
 {
-   return !enabled && __real_fw_window_capture(window, false);
+   return !enabled && fw_window_capture(window, false);
 }
 
 void replay_test_setup(fw_game_module_t *module, const char *scenario);
-int __real_fw_game_run_on_display(fw_game_display_t *, const fw_game_config_t *, const fw_game_module_t *, const void *);
-int __wrap_fw_game_run_on_display(fw_game_display_t *display, const fw_game_config_t *config, const fw_game_module_t *module, const void *launch)
+int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *config, const fw_game_module_t *module, const void *launch)
 {
    mode = getenv("GREN_EDITOR_TEST");
    const char *replay = getenv("GREN_REPLAY_TEST");
@@ -545,5 +728,5 @@ int __wrap_fw_game_run_on_display(fw_game_display_t *display, const fw_game_conf
       test.fixed_update = hands_update;
       test.overlay = hands_overlay;
    }
-   return __real_fw_game_run_on_display(display, &options, &test, launch);
+   return fw_game_run_on_display(display, &options, &test, launch);
 }

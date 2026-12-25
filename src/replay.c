@@ -72,8 +72,15 @@ void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t 
    s->click = s->enter = false;
 }
 
-void replay_controls(App *g)
+void resume_controls(App *g)
 {
+   // F12 owns button releases while open. Cancel once before live play
+   // ticks again or before the first new input after a paused edit.
+   if (g->lighting.releaseInput)
+   {
+      g->lighting.releaseInput = false;
+      clear_controls(g, true);
+   }
    if (!g->watching || fw_game_replay_info(g->game).state == FW_REPLAY_PLAYING)
       return;
    g->watching = false;
@@ -87,7 +94,7 @@ void replay_presented(fw_game_t *game, fw_frame_info_t info)
 {
    (void)info;
    App *g = game->state;
-   replay_controls(g);
+   resume_controls(g);
    if (!g->menuInput)
       return;
    g->menuInput = false;
@@ -146,7 +153,17 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(s->toggle);
    MIX(s->keys);
    MIX(s->mouse);
-   MIX(s->grip);
+   MIX(s->group);
+   MIX(s->pool.drops);
+   MIX(s->pool.shots);
+   MIX(s->pool.fields);
+   MIX(s->pool.live);
+   MIX(s->lastSpawn);
+   MIX(s->atv);
+   MIX(s->pawn);
+   MIX(s->botId);
+   for (int i = 0; i < PROPS; i++)
+      MIX(s->furn[i].id);
    MIX(s->debugCmd);
    MIX(s->leave);
    h = command_hash(h, &s->local);
@@ -159,6 +176,11 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(m->level);
    MIX(m->clock);
    MIX(m->power);
+   MIX(m->powerTick);
+   MIX(s->grid.powered);
+   MIX(s->grid.lamps);
+   MIX(s->grid.sky);
+   MIX(s->grid.tag);
    MIX(m->balance);
    MIX(m->upgrades);
    MIX(m->debug);
@@ -169,6 +191,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(m->purchases);
    MIX(m->lastBuyer);
    MIX(m->lastItem);
+   MIX(m->shotPages);
    const Quad *q = &m->bike;
    MIX(q->pos);
    MIX(q->yaw);
@@ -212,6 +235,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
       MIX(p->shots);
       MIX(p->hits);
       MIX(p->revision);
+      MIX(p->generation);
       MIX(p->refused);
       MIX(p->bot);
       MIX(p->in);
@@ -259,6 +283,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    for (int i = 0; i < DROPS; ++i)
    {
       const Drop *d = &m->loot[i];
+      MIX(d->serial);
       MIX(d->gear);
       if (!d->gear.type)
          continue;
@@ -273,6 +298,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    for (int i = 0; i < FIELDS; ++i)
    {
       const Field *f = &m->area[i];
+      MIX(f->serial);
       MIX(f->type);
       MIX(f->pos);
       MIX(f->time);
@@ -281,6 +307,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    for (int i = 0; i < BULLETS; ++i)
    {
       const Round *r = &s->round[i];
+      MIX(r->serial);
       MIX(r->left);
       if (r->left <= 0)
          continue;

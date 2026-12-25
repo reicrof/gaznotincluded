@@ -136,7 +136,8 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
       pick = oldest;
    if (pick >= 0)
    {
-      g->sim->m.loot[pick] = (Drop){
+      set_drop(g, pick, (Drop){
+          .serial = spawn_serial(g),
           .born = g->sim->m.ticks,
           .pos = pos,
           .vel = vel,
@@ -144,7 +145,7 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
           .timer = gear.type == SMOKE ? 2 : 2.5,
           .armed = armed,
           .owner = owner < 0 ? 255 : owner,
-          .thrown = owner >= 0};
+          .thrown = owner >= 0});
       return true;
    }
    return false;
@@ -152,6 +153,8 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
 static void blast(App *g, Drop *d, const Hit *contact)
 {
    int t = d->gear.type;
+   int slot = d - g->sim->m.loot;
+   int owner = attack_owner(g, g->sim->pool.drops[slot], ENTITY_LOOT);
    V c = d->pos;
    if (t == FRAG)
    {
@@ -159,7 +162,7 @@ static void blast(App *g, Drop *d, const Hit *contact)
       {
          Robot *r = &g->sim->m.enemy[j];
          if (r->hp && len(sub(c, r->pos)) < 4 && clear(g, c, r->pos))
-            damage_bot(g, j, 3, d->owner < MAXP ? d->owner : -1);
+            damage_bot(g, j, 3, owner);
       }
       for (int i = 0; i < PROPS; i++)
       {
@@ -172,7 +175,8 @@ static void blast(App *g, Drop *d, const Hit *contact)
       for (int i = 0; i < FIELDS; i++)
          if (!g->sim->m.area[i].type)
          {
-            g->sim->m.area[i] = (Field){c, t == SMOKE ? 10 : 8, t, d->owner < MAXP ? d->owner : -1};
+            set_area(g, i, (Field){.pos = c, .time = t == SMOKE ? 10 : 8, .type = t,
+                                   .owner = owner, .serial = spawn_serial(g)});
             break;
          }
    // A bottle can break on a wall. Timed charges leave soot only when
@@ -183,20 +187,21 @@ static void blast(App *g, Drop *d, const Hit *contact)
       cue(g, surface.point, surface.normal, t == FIRE ? FX_MOLOTOV : t == FRAG ? FX_FRAG : FX_SMOKE, sound);
    else
       cue(g, c, c, 4, sound);
-   *d = (Drop){0};
+   set_drop(g, slot, (Drop){0});
 }
 // The sweep ends at the first surface. An unthrown drop at the
 // dispenser, or one behind furniture, must stay on the floor.
 static bool deposit(App *g, Drop *d, V from, V to)
 {
-   if (d->gear.type != CORE || !d->thrown || from.x >= STORE.x)
+   V store = g->map->controls[CONTROL_STORE];
+   if (d->gear.type != CORE || !d->thrown || from.x >= store.x)
       return false;
    V path = sub(to, from);
-   float t = clamp(dot(sub(STORE, from), path) / fmaxf(.000001f, dot(path, path)), 0, 1);
-   V point = fw_lerp(from, to, t), intake = v(4.735, 1.3, -1);
-   if (len(sub(STORE, point)) > 1.55f || !clear(g, point, intake))
+   float t = clamp(dot(sub(store, from), path) / fmaxf(.000001f, dot(path, path)), 0, 1);
+   V point = fw_lerp(from, to, t), intake = sub(store, v(.465f, 0, 0));
+   if (len(sub(store, point)) > 1.55f || !clear(g, point, intake))
       return false;
-   *d = (Drop){0};
+   set_drop(g, d - g->sim->m.loot, (Drop){0});
    g->sim->m.balance++;
    g->sim->m.deposits++;
    cue(g, point, intake, 7, 11);
@@ -204,23 +209,27 @@ static bool deposit(App *g, Drop *d, V from, V to)
 }
 void projectiles(App *g)
 {
-   for (int i = 0; i < BULLETS; i++)
-   {
-      Round *r = &g->sim->round[i];
-      if (r->left <= 0)
-         continue;
-      float ds = fminf(r->left, item[r->gun].speed * DT);
-      Hit hit = r->centered ? cast(g, r->pos, r->dir, ds, BOT, -1) : sample(g, r->pos, r->dir, ds, .012f, BOT, -1);
-      if (hit.what)
+   for (int word = 0; word < COUNT(g->sim->pool.live); ++word)
+      for (uint64_t live = g->sim->pool.live[word]; live; live &= live - 1)
       {
-         if (impact(g, hit, r->owner, r->gun, 0))
-            g->sim->m.player[r->owner].hits++;
-         r->left = 0;
+         int i = 64 * word + __builtin_ctzll(live);
+         Round *r = &g->sim->round[i];
+         float ds = fminf(r->left, item[r->gun].speed * DT);
+         Hit hit = r->centered ? cast(g, r->pos, r->dir, ds, BOT, -1) : sample(g, r->pos, r->dir, ds, .012f, BOT, -1);
+         if (hit.what)
+         {
+            int owner = attack_owner(g, g->sim->pool.shots[i], ENTITY_SHOT);
+            if (owner >= 0 && impact(g, hit, owner, r->gun, 0))
+               g->sim->m.player[owner].hits++;
+         }
+         if (hit.what || r->left <= ds)
+            set_round(g, i, (Round){0});
+         else
+         {
+            r->left -= ds;
+            r->pos = hit.point;
+         }
       }
-      else
-         r->left -= ds;
-      r->pos = hit.point;
-   }
    for (int i = 0; i < DROPS; i++)
    {
       Drop *d = &g->sim->m.loot[i];
@@ -266,7 +275,7 @@ void projectiles(App *g)
          continue;
       if ((f->time -= DT) <= 0)
       {
-         f->type = 0;
+         set_area(g, i, (Field){0});
          continue;
       }
       if (f->type == FIRE && g->sim->m.ticks % 60 == 0)
@@ -275,7 +284,7 @@ void projectiles(App *g)
             Robot *r = &g->sim->m.enemy[j];
             if (!burned[j] && r->hp && len(sub(r->pos, f->pos)) <= 2.5f && clear(g, f->pos, r->pos))
             {
-               damage_bot(g, j, 1, f->owner);
+               damage_bot(g, j, 1, attack_owner(g, g->sim->pool.fields[i], ENTITY_AREA));
                burned[j] = true;
             }
          }
@@ -418,14 +427,7 @@ void weapons(App *g, int i)
    {
       V dir = p->aim ? aimed_shot(aim, gun, j, seed) : spread(aim, s->spread, seed + j);
       if (s->speed)
-      {
-         for (int k = 0; k < BULLETS; k++)
-            if (g->sim->round[k].left <= 0)
-            {
-               g->sim->round[k] = (Round){muzzle, dir, s->range, gun, i, p->aim};
-               break;
-            }
-      }
+         fire_round(g, (Round){.pos = muzzle, .dir = dir, .left = s->range, .gun = gun, .owner = i, .centered = p->aim});
       else
          hits[j] =
              p->aim && !j ? cast(g, muzzle, dir, s->range, BOT, -1) : sample(g, muzzle, dir, s->range, .016, BOT, -1);

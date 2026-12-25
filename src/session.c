@@ -137,6 +137,8 @@ static void state(Wire *b, Match *m, int me)
    I(m->count);
    S(m->clock);
    I(m->power);
+   m->powerTick = number(b, m->powerTick, 4);
+   VALID(m->powerTick <= m->ticks);
    S(m->balance);
    S(m->deposits);
    S(m->purchases);
@@ -148,14 +150,17 @@ static void state(Wire *b, Match *m, int me)
    I(m->bots);
    I(m->invulnerable);
    I(m->freeze);
-   VALID(m->phase <= LOSS && m->count <= MAXP && m->waves >= 1 && m->waves <= 20 && m->power <= 3);
+   VALID(m->phase <= LOSS && m->count <= MAXP && m->waves >= 1 && m->waves <= 20 &&
+         m->wave <= m->waves && m->power <= POWER_RESTORED);
    for (int i = 0; i < MAXP; i++)
    {
       Player *p = &m->player[i];
       I(p->joined);
+      VALID((unsigned)p->joined <= 1);
       if (!p->joined)
          continue;
       I(p->in);
+      VALID((unsigned)p->in <= 1);
       I(p->bot);
       I(p->role);
       I(p->avatar);
@@ -163,6 +168,8 @@ static void state(Wire *b, Match *m, int me)
       VALID((unsigned)p->role < 3 && (unsigned)p->avatar < 10);
       if (!m->phase)
          continue;
+      S(p->generation);
+      VALID(p->generation);
       F(p->hp);
       location(b, &p->pos);
       p->yaw = fixed(b, remainderf(p->yaw, 2 * PI), 10000);
@@ -208,6 +215,7 @@ static void state(Wire *b, Match *m, int me)
    }
    if (!m->phase)
       return;
+   I(m->shotPages);
    P(m->bike.pos);
    F(m->bike.yaw);
    F(m->bike.speed);
@@ -225,6 +233,7 @@ static void state(Wire *b, Match *m, int me)
    {
       Robot *r = &m->enemy[j];
       I(r->hp);
+      VALID((unsigned)r->hp <= 12);
       if (!r->hp)
          continue;
       location(b, &r->pos);
@@ -241,9 +250,25 @@ static void state(Wire *b, Match *m, int me)
    }
 }
 
-// Separate, independently replaceable pages keep a full loot pool from
-// delaying player updates. Each page includes empty slots to repair lost removals.
-static void objects(Wire *b, Match *m, int page)
+// Never attach an attack from a delayed page to a new occupant of a seat.
+static int source_player(Wire *b, const Match *m, int owner)
+{
+   unsigned slot = number(b, owner < 0 ? 255 : (unsigned)owner, 1);
+   if (slot == 255)
+      return -1;
+   if (slot >= MAXP)
+   {
+      b->stream.bad = true;
+      return -1;
+   }
+   const Player *p = m->player + slot;
+   unsigned generation = number(b, p->generation, 2);
+   return p->joined && generation == p->generation ? (int)slot : -1;
+}
+
+// Independently stamped pages carry empty slots as well as births. Decode
+// into scratch records and validate the entire page before touching live IDs.
+static void objects(Wire *b, Match *m, int page, Round *shots)
 {
    if (page == 0)
    {
@@ -263,13 +288,16 @@ static void objects(Wire *b, Match *m, int page)
          I(f->type);
          if (f->type)
          {
-            VALID(f->type == FIRE || f->type == SMOKE);
+            f->serial = number(b, f->serial, 4);
+            VALID(f->serial && (f->type == FIRE || f->type == SMOKE));
+            f->owner = source_player(b, m, f->owner);
             F(f->time);
+            VALID(f->time > 0 && f->time <= 10);
             location(b, &f->pos);
          }
       }
    }
-   else
+   else if (page < SHOT_PAGE)
    {
       _Static_assert(LOOT_PER_PAGE * LOOT_PAGES == DROPS, "All loot must be represented");
       for (int j = (page - 2) * LOOT_PER_PAGE; j < (page - 1) * LOOT_PER_PAGE; j++)
@@ -278,10 +306,40 @@ static void objects(Wire *b, Match *m, int page)
          gear(b, &d->gear);
          if (d->gear.type)
          {
+            d->serial = number(b, d->serial, 4);
+            d->owner = source_player(b, m, d->owner);
             d->born = number(b, d->born, 4);
             location(b, &d->pos);
             I(d->armed);
+            VALID(d->serial && d->armed <= 1);
          }
+      }
+   }
+   else
+   {
+      _Static_assert(SHOTS_PER_PAGE == 32 && SHOT_PAGES <= 8 && SHOT_PAGES * 32 == BULLETS,
+                     "One activity byte and a 32-bit slot mask per projectile page");
+      uint32_t mask = 0;
+      if (!b->reading)
+         for (int i = 0; i < SHOTS_PER_PAGE; i++)
+            if (shots[i].serial)
+               mask |= 1u << i;
+      mask = number(b, mask, 4);
+      for (; mask; mask &= mask - 1)
+      {
+         Round *r = shots + __builtin_ctz(mask);
+         r->serial = number(b, r->serial, 4);
+         r->owner = source_player(b, m, r->owner);
+         unsigned flags = number(b, r->gun | (r->centered ? 128 : 0), 1);
+         r->gun = flags & 127;
+         r->centered = flags & 128;
+         location(b, &r->pos);
+         r->dir.x = fixed(b, r->dir.x, 32767);
+         r->dir.y = fixed(b, r->dir.y, 32767);
+         r->dir.z = fixed(b, r->dir.z, 32767);
+         F(r->left);
+         VALID(r->serial && r->gun >= PISTOL && r->gun <= HUNT && r->left > 0 &&
+               r->left <= item[r->gun].range && fabsf(dot(r->dir, r->dir) - 1) < .01f);
       }
    }
 }
@@ -314,7 +372,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e490a,
+       .protocol = 0x474e490d,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -380,7 +438,12 @@ static void send_objects(App *g)
       number(&w, g->sim->m.run, 4);
       number(&w, g->sim->now, 4);
       size_t header = w.stream.pos;
-      objects(&w, &g->sim->m, page);
+      // Empty projectile pages are cleared by the repeated snapshot
+      // mask. Idle guns consume no extra datagrams.
+      if (page >= SHOT_PAGE && !(g->sim->m.shotPages & (1u << (page - SHOT_PAGE))))
+         continue;
+      Round *shots = page >= SHOT_PAGE ? g->sim->round + (page - SHOT_PAGE) * SHOTS_PER_PAGE : NULL;
+      objects(&w, &g->sim->m, page, shots);
       if (w.stream.bad)
          continue;
       ScenePage *prev = &g->mp.pages[page];
@@ -401,7 +464,7 @@ static void receive_objects(App *g, fw_net_message_t *e)
    Wire w = {{e->data, e->size, 0, false}, true};
    int page = number(&w, 0, 1);
    unsigned run = number(&w, 0, 4), stamp = number(&w, 0, 4);
-   if (w.stream.bad || !g->connected || !playing(g) || run != g->sim->m.run)
+   if (w.stream.bad || !g->connected || !playing(g) || run != g->sim->m.run || stamp < g->mp.sceneSince)
       return;
    if (page == EFFECT_PACKET)
    {
@@ -414,7 +477,9 @@ static void receive_objects(App *g, fw_net_message_t *e)
    if (page >= SCENE_PAGES || stamp <= g->mp.pages[page].tick)
       return;
    Match next = {0};
-   objects(&w, &next, page);
+   Round shots[SHOTS_PER_PAGE] = {0};
+   memcpy(next.player, g->sim->m.player, sizeof next.player);
+   objects(&w, &next, page, shots);
    if (!fw_net_done(w.stream))
       return;
    g->mp.pages[page].tick = stamp;
@@ -424,15 +489,27 @@ static void receive_objects(App *g, fw_net_message_t *e)
       g->mp.propBlend = SEND_INTERVAL;
    }
    else if (page == 1)
-      memcpy(g->sim->m.area, next.area, sizeof next.area);
+   {
+      for (int i = 0; i < FIELDS; i++)
+         if (next.area[i].serial || g->sim->pool.fields[i].value)
+            set_area(g, i, next.area[i]);
+   }
+   else if (page >= SHOT_PAGE)
+   {
+      int offset = (page - SHOT_PAGE) * SHOTS_PER_PAGE;
+      for (int i = 0; i < SHOTS_PER_PAGE; ++i)
+         if (shots[i].serial || g->sim->pool.shots[offset + i].value)
+            set_round(g, offset + i, shots[i]);
+   }
    else
    {
       int offset = (page - 2) * LOOT_PER_PAGE;
       for (int i = offset; i < offset + LOOT_PER_PAGE; i++)
       {
          Drop old = g->sim->m.loot[i];
-         g->mp.target.loot[i] = g->sim->m.loot[i] = next.loot[i];
-         if (old.gear.type == next.loot[i].gear.type && old.born == next.loot[i].born)
+         g->mp.target.loot[i] = next.loot[i];
+         set_drop(g, i, next.loot[i]);
+         if (old.serial && old.serial == next.loot[i].serial && old.gear.type == next.loot[i].gear.type)
             g->sim->m.loot[i].pos = old.pos;
       }
       g->mp.lootBlend[page - 2] = SEND_INTERVAL;
@@ -480,6 +557,8 @@ void transmit(App *g)
       send_objects(g);
 }
 
+static void detach_attacks(App *g, int i);
+
 static void snapshot(App *g, fw_net_message_t *e)
 {
    Multiplayer *mp = &g->mp;
@@ -493,8 +572,8 @@ static void snapshot(App *g, fw_net_message_t *e)
    state(&w, &next, seat);
    if (!fw_net_done(w.stream) || seat < 1 || seat >= MAXP || !next.player[seat].in)
       return;
-   bool change =
-       !g->connected || seat != g->sim->me || next.run != g->sim->m.run || (next.phase == LOBBY) != (g->sim->m.phase == LOBBY);
+   bool rebuild = next.run != g->sim->m.run || (next.phase == LOBBY) != (g->sim->m.phase == LOBBY);
+   bool change = rebuild || !g->connected || seat != g->sim->me;
    if (change)
    {
       if (!g->connected && g->sim->me > 0)
@@ -503,9 +582,15 @@ static void snapshot(App *g, fw_net_message_t *e)
          if (next.phase >= PREP && next.phase < WIN)
             go(g, GAME);
       }
-      g->sim->m.debug = next.debug;
-      build_lodge(g, next.count);
-      guest_acoustics(g, next.phase != LOBBY);
+      if (rebuild || !next.phase)
+      {
+         release_world(g);
+         memset(g->sim->round, 0, sizeof g->sim->round);
+         g->sim->m.debug = next.debug;
+         build_lodge(g, next.count);
+         guest_acoustics(g, next.phase != LOBBY);
+      }
+      mp->sceneSince = e->tick;
       memset(g->sim->fx, 0, sizeof g->sim->fx);
       if (g->game)
          fw_decals_clear(g->game->level);
@@ -517,11 +602,22 @@ static void snapshot(App *g, fw_net_message_t *e)
       memset(mp->lootBlend, 0, sizeof mp->lootBlend);
       g->sim->local.actions = g->sim->local.buy = g->sim->local.slot = 0;
    }
+   if (g->sim->group.value)
+      for (int i = 0; i < MAXP; i++)
+         if (g->sim->pawn[i].value && (!next.player[i].joined ||
+             next.player[i].generation != g->sim->m.player[i].generation))
+         {
+            detach_attacks(g, i);
+            retire_player(g, i);
+         }
    memcpy(next.prop, change ? g->sim->m.prop : mp->target.prop, sizeof next.prop);
-   if (!change)
+   if (!rebuild)
    {
       memcpy(next.area, g->sim->m.area, sizeof next.area);
       memcpy(next.loot, mp->target.loot, sizeof next.loot);
+   }
+   if (!change)
+   {
       unsigned gap = g->sim->now - mp->arrived;
       if (gap > mp->maxGap)
          mp->maxGap = gap;
@@ -535,7 +631,7 @@ static void snapshot(App *g, fw_net_message_t *e)
       for (int i = 0; i < MAXP; i++)
       {
          Player *a = &g->sim->m.player[i], *b = &next.player[i];
-         if (a->in && b->in && a->seat == b->seat && !!a->hp == !!b->hp)
+         if (a->in && b->in && a->generation == b->generation && a->seat == b->seat && !!a->hp == !!b->hp)
          {
             b->pos = a->pos;
             b->yaw = a->yaw;
@@ -562,6 +658,23 @@ static void snapshot(App *g, fw_net_message_t *e)
    bool resetPose = change || !playing(g) || next.phase >= WIN || !next.player[seat].hp || !g->sim->m.player[seat].hp ||
                     g->sim->m.player[seat].seat != next.player[seat].seat;
    g->sim->m = next;
+   if (next.phase)
+   {
+      guest_entities(g);
+      // A newer page can precede this snapshot. Never undo it with an
+      // older empty bit. A cleared bit also fences out delayed births.
+      for (int i = 0; i < SHOT_PAGES; ++i)
+      {
+         ScenePage *page = &mp->pages[SHOT_PAGE + i];
+         if ((next.shotPages & (1u << i)) || page->tick > e->tick)
+            continue;
+         page->tick = e->tick;
+         uint32_t mask = g->sim->pool.live[i / 2] >> ((i % 2) * 32);
+         for (; mask; mask &= mask - 1)
+            set_round(g, i * SHOTS_PER_PAGE + __builtin_ctz(mask), (Round){0});
+      }
+   }
+   grid_sync(g);
    g->sim->me = seat;
    g->connected = true;
    mp->blend = SEND_INTERVAL;
@@ -659,17 +772,13 @@ static void apply_command(App *g, int i)
 
 static int free_slot(App *g)
 {
-   int recycled = MAXP;
    for (int i = 1; i < MAXP; i++)
    {
       Player *p = g->sim->m.player + i;
-      if (g->peers[i] || p->in)
-         continue;
-      if (!p->joined)
+      if (!g->peers[i] && !p->in)
          return i;
-      recycled = i;
    }
-   return recycled;
+   return MAXP;
 }
 void update_lock(App *g)
 {
@@ -681,14 +790,24 @@ void update_lock(App *g)
 static void detach_attacks(App *g, int i)
 {
    for (int j = 0; j < BULLETS; j++)
-      if (g->sim->round[j].owner == i)
-         g->sim->round[j].left = 0;
+      if (g->sim->round[j].serial && g->sim->round[j].owner == i)
+         set_round(g, j, (Round){0});
    for (int j = 0; j < DROPS; j++)
-      if (g->sim->m.loot[j].owner == i)
-         g->sim->m.loot[j].owner = 255;
+      if (g->sim->m.loot[j].serial && g->sim->m.loot[j].owner == i)
+      {
+         Drop drop = g->sim->m.loot[j];
+         drop.owner = 255;
+         if (g->guest)
+            g->mp.target.loot[j].owner = 255;
+         set_drop(g, j, drop);
+      }
    for (int j = 0; j < FIELDS; j++)
-      if (g->sim->m.area[j].owner == i)
-         g->sim->m.area[j].owner = -1;
+      if (g->sim->m.area[j].serial && g->sim->m.area[j].owner == i)
+      {
+         Field area = g->sim->m.area[j];
+         area.owner = -1;
+         set_area(g, j, area);
+      }
 }
 static void drop_peer(App *g, int i, bool left)
 {
@@ -714,10 +833,15 @@ static void drop_peer(App *g, int i, bool left)
       p->hp = 0;
       fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48, -6, i), &ZERO);
    }
-   if (left && g->sim->m.phase == LOBBY)
-      *p = (Player){0};
+   // A reservation survives a transport interruption. Only a final
+   // departure releases the body and removes credit from old attacks.
    if (left)
+   {
+      detach_attacks(g, i);
+      retire_player(g, i);
+      *p = (Player){.generation = p->generation};
       update_lock(g);
+   }
 }
 
 static void observe(App *g, int i)
@@ -822,8 +946,6 @@ void receive(App *g)
             continue;
          }
          g->peers[i] = e.peer;
-         if (g->sim->m.player[i].joined)
-            detach_attacks(g, i);
          arrive(g, i, false);
          update_lock(g);
       }
@@ -943,6 +1065,7 @@ static bool check_wire(App *g)
       *p = (Player){
           .in = 1,
           .joined = 1,
+          .generation = 1,
           .avatar = i,
           .role = SUPPORT,
           .hp = 6,
@@ -957,16 +1080,22 @@ static bool check_wire(App *g)
    for (int i = 0; i < PROPS; i++)
       m.prop[i] = (Pose){{i, .5, -i}, {0, 0, 0, 1}};
    for (int i = 0; i < DROPS; i++)
-      m.loot[i] = (Drop){.pos = {i * .25f, .4, 0}, .gear = equip(SAW)};
+      m.loot[i] = (Drop){.serial = i + 1, .pos = {i * .25f, .4, 0}, .gear = equip(SAW)};
    for (int i = 0; i < FIELDS; i++)
-      m.area[i] = (Field){.type = FIRE, .time = 3};
+      m.area[i] = (Field){.serial = i + 1, .type = FIRE, .time = 3};
    m.bike = (Quad){.pitch = .234f, .roll = -.147f, .slip = .75f, .powering = true};
    m.deposits = 371;
    m.purchases = 12;
    m.lastBuyer = 8;
    m.lastItem = HEAL;
    m.player[1].revision = 700;
+   // Late join during an outage. The host supplies the original edge tick.
    fw_net_message_t msg = {.tick = 100};
+   m.shotPages = 255;
+   m.power = POWER_BREAKER;
+   m.powerTick = m.ticks + 1;
+   VERIFY(!pack_frame(&m, 1, 0, true, msg.data));
+   m.powerTick = 64;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    VERIFY(msg.size > 0 && msg.size <= FW_NET_PAYLOAD);
    printf("Full multiplayer snapshot: %zu/%d bytes\n", msg.size, FW_NET_PAYLOAD);
@@ -976,6 +1105,7 @@ static bool check_wire(App *g)
    msg.size++;
    snapshot(g, &msg);
    VERIFY(g->connected && g->sim->me == 1 && g->sim->m.player[9].avatar == 9);
+   VERIFY(!g->sim->grid.powered && g->sim->m.powerTick == 64);
    VERIFY(g->sim->m.enemy[39].kind == DRONE && g->sim->m.enemy[39].target == MAXP - 1);
    VERIFY(
        g->sim->m.bike.powering && fabsf(g->sim->m.bike.slip - .75f) < .01f && g->sim->m.bike.pitch == .234f &&
@@ -985,27 +1115,54 @@ static bool check_wire(App *g)
        self(g)->revision == 700);
    VERIFY(g->sim->m.enemy[39].rest == 1.32f && g->sim->m.enemy[39].pos.z == -36 && self(g)->gear[4].type == AK);
    VERIFY(!g->sim->m.player[2].gear[4].type && held(g->sim->m.player + 2)->type == PISTOL);
+   Round rounds[SHOTS_PER_PAGE];
+   for (int j = 0; j < SHOTS_PER_PAGE; ++j)
+      rounds[j] = (Round){.serial = j + 1, .dir = {0, 0, -1}, .left = 50, .gun = PISTOL, .owner = 1};
    for (int i = 0; i < SCENE_PAGES; i++)
    {
       Wire w = {{msg.data, sizeof msg.data, 0, false}, false};
       number(&w, i, 1);
       number(&w, m.run, 4);
       number(&w, 101, 4);
-      objects(&w, &m, i);
+      objects(&w, &m, i, rounds);
       VERIFY(!w.stream.bad);
       msg.size = w.stream.pos;
       receive_objects(g, &msg);
       VERIFY(g->mp.pages[i].tick == 101);
    }
    VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
-   msg.data[8] = 100;  // older page
-   g->sim->m.loot[127].gear.type = EMPTY;
+   VERIFY(!fw_entity_registry_available(g->reg));
+   VERIFY(attack_owner(g, g->sim->pool.shots[255], ENTITY_SHOT) == 1);
+   VERIFY(!fw_entity_lookup(g->reg, g->sim->botId[0]).navigation);
+   VERIFY(!fw_entity_lookup(g->reg, g->sim->pawn[0]).body);
+   Id stable = g->sim->pool.drops[0], retired = g->sim->pool.drops[DROPS - 1];
+   // Same slot, same item, same birth tick. Reject damaged, reordered and
+   // wrong-run updates before replacing the old generation.
+   m.loot[DROPS - 1].serial++;
+   m.loot[DROPS - 1].pos.z = 2;
+   Wire page = {{msg.data, sizeof msg.data, 0, false}, false};
+   number(&page, SHOT_PAGE - 1, 1);
+   number(&page, m.run, 4);
+   number(&page, 102, 4);
+   objects(&page, &m, SHOT_PAGE - 1, NULL);
+   VERIFY(!page.stream.bad);
+   msg.size = page.stream.pos - 1;
    receive_objects(g, &msg);
-   VERIFY(!g->sim->m.loot[127].gear.type);
+   VERIFY(g->sim->pool.drops[DROPS - 1].value == retired.value);
+   msg.size++;
+   msg.data[8] = 100;
+   receive_objects(g, &msg);
+   VERIFY(g->sim->pool.drops[DROPS - 1].value == retired.value);
    msg.data[8] = 102;
-   msg.data[4] = 6;  // earlier run
+   msg.data[4] = 6;
    receive_objects(g, &msg);
-   VERIFY(!g->sim->m.loot[127].gear.type);
+   VERIFY(g->sim->pool.drops[DROPS - 1].value == retired.value);
+   msg.data[4] = 7;
+   receive_objects(g, &msg);
+   VERIFY(!fw_entity_lookup(g->reg, retired).object && g->sim->m.loot[DROPS - 1].pos.z == 2);
+   VERIFY(g->sim->pool.drops[0].value == stable.value);
+   Id oldShot = g->sim->pool.shots[0];
+   m.shotPages = 0;
 
    // Guest motion and feedback lead the host. An acknowledgment must neither
    // replay an already consumed stride nor kick the pistol twice.
@@ -1022,8 +1179,10 @@ static bool check_wire(App *g)
    held(&m.player[1])->ammo--;
    msg.tick++;
    msg.acknowledged = 1;
+   m.power = POWER_GENERATOR;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    snapshot(g, &msg);
+   VERIFY(!g->sim->grid.powered && g->sim->m.power == POWER_GENERATOR && g->sim->m.powerTick == 64);
    client_tick(g, (Cmd){0});
    VERIFY(fabsf(self(g)->pos.z - m.player[1].pos.z) < .005 && g->mp.prediction.feedbackCount == 1);
    VERIFY(held(self(g))->ammo == 6 && self(g)->shots == 18);
@@ -1091,22 +1250,55 @@ static bool check_wire(App *g)
    apply_command(g, 1);
    VERIFY(!g->sim->cmd[1].buy && !q->count);
    g->sim->m.run--;
+   m.power = POWER_RESTORED;
+   m.powerTick = m.ticks;
+   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   snapshot(g, &msg);  // Repeated stamp must not change the active grid.
+   VERIFY(!g->sim->grid.powered);
+   msg.tick++;
+   snapshot(g, &msg);
+   VERIFY(g->sim->grid.powered && g->sim->m.powerTick == m.ticks);
+   drain_removals(g);
+   VERIFY(!fw_entity_lookup(g->reg, oldShot).object && !g->sim->pool.live[0]);
+   Id seat = g->sim->pawn[9], bike = g->sim->atv;
+   m.player[9].in = 0;
+   msg.tick++;
+   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   snapshot(g, &msg);
+   VERIFY(g->sim->pawn[9].value == seat.value && !player_links(g, 9)->active);
+   m.player[9].in = 1;
+   m.player[9].generation++;
+   msg.tick++;
+   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   snapshot(g, &msg);
+   VERIFY(!fw_entity_lookup(g->reg, seat).object && player_links(g, 9)->active);
+   VERIFY(g->sim->atv.value == bike.value);
    m.run++;
+   m.power = POWER_MAINS;
+   m.powerTick = 0;
    m.player[1].shots = 0;
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    snapshot(g, &msg);
+   VERIFY(g->sim->grid.powered && !g->sim->m.powerTick);
    VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->sim->m.loot[1].gear.type);
+   VERIFY(!fw_entity_lookup(g->reg, stable).object && !fw_entity_lookup(g->reg, bike).object);
+   VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS);
 #undef VERIFY
    return true;
 }
-bool network_checks(const LodgeMap *map)
+bool network_checks(const App *host)
 {
    App *g = test_app();
    if (!g)
       return false;
-   g->map = map;
-   bool ok = check_wire(g);
+   g->map = host->map;
+   g->lighting = host->lighting;
+   g->guest = true;
+   g->reg = fw_entity_registry_create_with_groups(host->game->frame, ENTITY_CAPACITY, 1);
+   bool ok = g->reg && grid_bind(g) && check_wire(g);
+   if (g->reg)
+      fw_entity_registry_close(g->reg);
    free(g);
    return ok;
 }

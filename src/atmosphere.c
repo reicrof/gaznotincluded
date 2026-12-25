@@ -73,7 +73,7 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    hearth.tint = v(.125, .079, .053);
    hearth.emission = v(.049, .016, .001);
    list[n++] = hearth;
-   if (lighting_powered(g) && (m->power == 3 || (g->lighting.open && g->lighting.preview == GRID_ON)))
+   if (lighting_powered(g) && (m->power == POWER_RESTORED || (g->lighting.open && g->lighting.preview == GRID_ON)))
    {
       fw_volume_t steam = fw_volume_steam(v(4.05, 2.19, -22.28), v(.65, 1.46, .66));
       steam.extinction = .81;
@@ -199,8 +199,8 @@ void landscape_sound(App *g, V listener)
 
    // The front of the generator is a fixed collider. Emit just in front
    // of it so the casing doesn't occlude the motor from the entrance.
-   bool powered = g->sim->m.power == 0 || g->sim->m.power == 3;
-   layer(g, &g->generator, 31, add(GENERATOR, v(0, .25f, .75f)), 4, playing(g),
+   bool powered = g->sim->grid.powered;
+   layer(g, &g->generator, 31, add(g->map->controls[CONTROL_GENERATOR], v(0, .25f, .75f)), 4, playing(g),
          powered ? (room ? .28f : .52f) : 0, powered ? 900 : 850, powered ? 1.f : .5f);
 
    for (int i = 0; i < FIELDS; i++)

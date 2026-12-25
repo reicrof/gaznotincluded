@@ -1,6 +1,6 @@
 # Gaz Not Included • Grenville
 
-Internal Fieldwork playtest for Linux x86-64. From the source checkout, run `zig build run` to open the menu or `zig build solo` to spawn as Support. In the extracted package, run `./grenville` or `./grenville --solo` from the Grenville folder. The packaged game needs a Vulkan driver. Keep the executable, shaders and assets together. The game uses the Fieldwork preference directory for local settings.
+Internal Fieldwork playtest for macOS with Metal and Linux x86-64 with Vulkan. From the source checkout, run `zig build run` to open the menu or `zig build solo` to spawn as Support. In the extracted package, run `./grenville` or `./grenville --solo` from the Grenville folder. Keep the executable, shaders and assets together. The game uses the Fieldwork preference directory for local settings.
 
 ## First run
 
@@ -40,26 +40,29 @@ Start a solo game and press **F12**. Solo play pauses while you edit. In multipl
 
 1. Run `zig build solo` in the source checkout and press **F12 → Lighting**. To publish an earlier personal save, click **Load local** first. Review both grid states.
 2. Click **Save map defaults**. This updates [maps/grenville.glb](maps/grenville.glb) with both ambient brightness levels and fog colors, moonlight, fog density, and the settings for all 18 lamps. The preview power switch stays temporary. Grenville reopens the latest GLB, preserves unrelated edits, validates the result and replaces the file atomically. If another editor changed the lighting, restart before publishing.
-3. Run `zig build package`. This validates the map file and includes it in `dist/Grenville-linux-x86_64.tar.gz`. Lighting edits alone require no recompilation. The packaged game has personal saves only.
+3. Run `zig build package`. This validates the map file and includes it in the host archive under `dist/`. Lighting edits alone require no recompilation. The packaged game has personal saves only.
 
 Personal saves follow the lighting. Moving furniture, editing walls or reordering nodes keeps a compatible override active. Changing a lamp transform, circuit, animation, shadows or environment settings starts players on the new defaults. **Load local** can still import a previous save, including saves from before the GLB migration.
 
-The source build and Linux package share `$XDG_DATA_HOME/Grenville/GazNotIncluded/lighting.txt`, normally `~/.local/share/Grenville/GazNotIncluded/lighting.txt`. An unsaved draft stays available in F12 until you quit. The **Inspector** tab provides Fieldwork's separate marker tools. A light created through **+ Entity** stays in the local marker layer and only appears in the editor.
+On macOS the source build and package share `~/Library/Application Support/Grenville/GazNotIncluded/lighting.txt`. On Linux they share `$XDG_DATA_HOME/Grenville/GazNotIncluded/lighting.txt`, normally `~/.local/share/Grenville/GazNotIncluded/lighting.txt`. An unsaved draft stays available in F12 until you quit. The **Inspector** tab provides Fieldwork's separate marker tools. A light created through **+ Entity** stays in the local marker layer and only appears in the editor.
 
 ### Map contents
 
-The single scene in `maps/grenville.glb` uses six untransformed groups. Keep the group names and the fixture names stable. Coordinates use metres with Y up. The game reads these nodes at startup, including on headless hosts.
+The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenville catalog](src/lodge.c). Each group has an identity transform and a `grenville.group` role. The role determines how the game reads its children. Display names can change. Preserve the authored UUID when moving or renaming an object and give each duplicate a new UUID. Coordinates use metres with Y up.
 
-| Group | What the game reads |
+| Group role | Components and authoring rules |
 | --- | --- |
-| Geometry | Unit box instances with position, tilt, yaw, dimensions, tint, surface and fixture link. |
-| Colliders | Static box shapes for physics and navigation. Geometry and collider nodes use a `layouts` mask. Bits 1, 2 and 4 select teams of 1–3, 4–6 and 7–10 respectively. A value of 7 selects all layouts. |
-| Props | Scenery references to reusable meshes in `assets/grenville.glb` and stable slots for 44 movable props. |
-| SpawnPoints | Ten player start positions indexed by slot. |
-| Lighting | Named point markers use `grenville_light` and string properties for light color, intensity, radius, shadows, circuit and animation. Grenville submits each active light once. The renderer never receives a second static copy. |
-| Environment | Powered and Blackout hold ambient multipliers and fog colors. Moonlight holds direction, color and intensity. Fog holds density. Weather, grid transitions and moving shadows run during play. |
+| Geometry | `grenville.surface` gives a unit box its layout mask, tile, tint and optional lamp UUID or breaker indicator. Keep the mesh order for drawing. |
+| Colliders | `grenville.collider` selects layouts. Keep Fieldwork’s native `collision` role set to `box` for physics and navigation. |
+| Props | `grenville.scenery` selects a reusable part in `assets/grenville.glb`. Each of the 44 movable objects has the `grenville.furniture` component and tag, a unique slot and a kind. |
+| SpawnPoints | `grenville.spawn` identifies the ten player starts by slot. |
+| Lighting | `fieldwork.light` supplies point light color, intensity, radius and shadows. `grenville.lamp` supplies the slot, circuit, grid flicker, pulse and sway. Grenville submits each active light once. |
+| Environment | `fieldwork.environment` supplies fog color. `grenville.sky` identifies the powered or blackout mode and its ambient multiplier. `grenville.moon` and `grenville.fog` supply moonlight and density. |
+| Controls | `grenville.control` sets the interaction point for each role, one each for `button`, `store`, `breaker` and `generator`. Moving an interaction point leaves the surrounding art in place. |
 
-Keep player starts and movable prop centers within ±44 m on X and Z and 0–15 m on Y. Each movable prop dimension must be between 0.05 and 10 m.
+The lodge binds its 18 lamps and one sky entity to the `grenville.grid` tag when the level loads. At five seconds the mains fail. Resetting the breaker brings the generator control online. Starting the generator restores power. Only a change in supply switches the group between `powered` and `blackout`. Lamps on the always-on circuit stay lit. F12 previews and personal lighting saves affect your view only.
+
+The `layouts` bits 1, 2 and 4 select teams of 1–3, 4–6 and 7–10 respectively. Use 7 for all layouts. Keep starts, controls and movable prop centers within ±44 m on X and Z and 0–15 m on Y. Each movable prop dimension must be between 0.05 and 10 m.
 
 Run `zig-out/bin/grenville --check-lighting maps/grenville.glb` to validate the scene and lighting before packaging.
 
@@ -143,7 +146,7 @@ Start with **Play solo** or `zig build solo`. Press the grave key (below Esc on 
 2. Enter `replay stop` to save the latest recording. The console prints the full path.
 3. Enter `replay play` from solo or the main menu. This replaces the current game with the starting checkpoint and replays the recorded inputs. Press Esc to take over early. Use `replay` to check the result.
 
-On Linux the files live in `${XDG_DATA_HOME:-$HOME/.local/share}/Grenville/GazNotIncluded/`. Keep a copy of any recording you want to retain. Each file has one slot.
+On macOS saves and recordings live in `~/Library/Application Support/Grenville/GazNotIncluded/`. On Linux the files live in `${XDG_DATA_HOME:-$HOME/.local/share}/Grenville/GazNotIncluded/`. Keep a copy of any recording you want to retain. Each file has one slot.
 
 | File | Contents |
 | --- | --- |
@@ -151,25 +154,37 @@ On Linux the files live in `${XDG_DATA_HOME:-$HOME/.local/share}/Grenville/GazNo
 | `quicksave.bin.replay` | Last completed disk recording, including its starting state and per-tick checks |
 | `quicksave.bin.crash.replay` | Last successful capture from the crash buffer |
 
+Back up older saves and recordings before using the same slots. Match entities use `grenville-solo-v3`. Use the original build and map to open earlier files.
+
 These are private simulation files. Playback needs the same executable and map revision. Publishing a changed GLB with F12 can invalidate older recordings. Entering F12 ends a manual recording at the last complete tick.
 
 **To investigate a crash**, enter `replay memory` before reproducing it or launch with `FW_REPLAY_MIB=256 zig build solo`. This arms a separate, bounded RAM recorder. Only one recorder can run at a time. Use `replay stop` to switch modes. Normal exit or stopping the RAM recorder discards its contents. A manual disk recording alone does not arm crash capture.
 
 After a fatal signal, relaunch the same build without automatic recording and enter `replay crash`. Fieldwork verifies completed ticks and may retry one interrupted input. The retry can trigger the same crash. Use `timescale 0` before playback and `step` to inspect one interval at a time. Resume with `timescale 1`. A power loss or SIGKILL prevents the handler from saving.
 
-**Co-op** sends each guest a tailored snapshot every three ticks. Furniture, loot and effects travel separately. Guests briefly retain unacknowledged inputs to correct movement. No complete session is saved, and local replay and quickload are disabled while hosting or joining.
+**Co-op** sends each guest a tailored snapshot every three ticks. The host includes the repair stage and the tick when power last changed so a returning guest sees the correct lights and repair prompt. All peers need the same protocol (`0x474e490d`). Furniture, loot, area effects and in-flight rounds travel on separate pages. Guests rebuild local entity IDs from the match, slot and generation. A reconnect keeps the original seat while a new occupant gets a fresh ID. Guests briefly retain unacknowledged inputs to correct movement. No complete session is saved, and local replay and quickload are disabled while hosting or joining.
 
 ## Source checkout
 
-Use **Zig 0.16.0** on Linux x86-64. Keep a Fieldwork checkout at `../Fieldwork` or point `FIELDWORK` or `-Dfieldwork` at its root. Grenville uses `glslc` from your PATH or Fieldwork’s `.sdk/bin` for its ground mist shader. Packaging also uses Bash and tar.
+Use **Zig 0.16.0** and a matching Fieldwork ABI 56 checkout. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to select another source tree. Build the SDK once and after any Fieldwork changes.
 
-Use a Fieldwork checkout with `fw_renderer_request_rigged_model` in `src/fieldwork/renderer.h`. Build the SDK once and whenever you change Fieldwork. From the Grenville checkout, run
+On macOS, install the Xcode Command Line Tools. The build uses Fieldwork’s host shader compiler to convert Grenville’s ground mist to Metal Shading Language with the same resource bindings as the engine. On Linux, install `glslc` on PATH or provide Fieldwork’s `.sdk/bin/glslc`.
+
+From Grenville on macOS, build the SDK and the game in order.
 
 ```sh
-(cd ../Fieldwork && zig build fieldwork)
+(cd ../fieldwork && zig build -j4 fieldwork)
+zig build -j4
+zig build solo -- --threaded
 ```
 
-Fieldwork’s `fieldwork` and `all` targets install the SDK into `zig-out/`. Building the Fieldwork launcher alone can leave an older SDK in place. To build or launch Grenville, use any of these commands.
+On Linux, use the matching sibling path.
+
+```sh
+(cd ../Fieldwork && zig build -j4 fieldwork)
+```
+
+The following targets work on both platforms.
 
 ```sh
 zig build
@@ -181,15 +196,25 @@ The first command builds `zig-out/bin/grenville`. The second opens the menu. The
 
 Grenville links the static libraries in Fieldwork’s `zig-out/lib` and stages the SDK’s shaders and runtime assets. A missing SDK stops the build. After rebuilding Fieldwork, run `zig build`, `zig build run` or `zig build solo` in Grenville to pick up the changes. Running an existing executable directly keeps the engine it was linked with.
 
-Keep the checkout and its SDK together. F12 and map editing use private editor headers from that checkout, and ground mist includes `shaders/volume_noise.glsl`. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
+Keep the checkout and its SDK together. The lighting panel uses Fieldwork’s public `editor_panel` callback. The lodge reader and publisher use the public `map_file.h` API. Rebuild the SDK with support for typed mesh and parent nodes before building this version. The test driver still uses private headers from the matching source tree. Ground mist includes `shaders/volume_noise.glsl`.
+
+To build an optimized package without replacing the Debug SDK, use a separate prefix. These commands assume the macOS sibling path.
+
+```sh
+(cd ../fieldwork && zig build -j4 -Doptimize=ReleaseFast -p zig-out/release fieldwork)
+zig build -j4 -Doptimize=ReleaseFast -Dfieldwork-sdk=../fieldwork/zig-out/release -p zig-out/release package
+```
+
+The macOS package is a command-line game folder, for example `dist/Grenville-macos-arm64.tar.gz` on Apple silicon. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
 
 - In Grenville, `zig build fieldwork` checks for the prebuilt SDK. `zig build assets` stages the shaders and runtime assets.
 - `zig build playtest` runs a complete five-wave solo game headlessly.
 - `zig build test-network` runs a host and one guest. Use `zig build test-network -- 2 --continuity --threaded` to exercise reconnects. The co-op and editor scripts use Python 3. The networking tests use OpenSSL to create temporary loopback certificates.
 - `zig build reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
 - `zig build test` validates every rig, runs deterministic game checks with both physics modes and completes the five-wave defense.
-- `zig build test-replay` runs the console and worker physics offscreen. It uses a temporary profile and map, checks playback in a fresh process, rejects damaged or incompatible recordings and recovers an interrupted update after a deliberate abort in a child process.
-- `zig build test-editor` uses offscreen Vulkan rendering and simulated input. It needs a Vulkan device but leaves the desktop and mouse free. It checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, lighting controls, local saves, map publishing, upgrades, fresh installs and invalid files. Run it after rebuilding Fieldwork.
+- `SDL_AUDIODRIVER=dummy zig-out/bin/grenville --test --threaded` includes the full-pool stress check. It reports median and p95 component read times and the cost of creating and retiring 408 transient entities. Run in ReleaseFast for timings.
+- `zig build test-replay` runs the console and worker physics offscreen. It restores live match records, owner IDs and transient slots across quickload and world relocation. It uses a temporary profile and map, checks playback in a fresh process, rejects damaged or incompatible recordings and recovers an interrupted update after a deliberate abort in a child process.
+- `zig build test-editor` uses offscreen Metal on macOS or Vulkan on Linux. It simulates input in a private profile and keeps the desktop and mouse free. It checks entity IDs on rendered models, parts and boxes across three layouts and four power stages. It also checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, slider capture, focus loss, shared lighting and marker saves, map publishing, upgrades, fresh installs and invalid files. Run it after rebuilding Fieldwork.
 - `zig build run -- --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
 - `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
 - `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
@@ -215,7 +240,7 @@ Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaura
 
 Near the generator, listen for the motor to drop an octave as it fades out during a power cut. It spins back up after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
 
-Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with `glslc`. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
+Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and grid-connected lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with `glslc`. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
 
 ## Playtest scope
 

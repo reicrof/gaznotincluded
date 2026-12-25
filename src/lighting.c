@@ -26,7 +26,7 @@ bool lighting_powered(const App *g)
 {
    if (g->lighting.open && g->lighting.preview != GRID_AUTO)
       return g->lighting.preview == GRID_ON;
-   return g->sim->m.power == 0 || g->sim->m.power == 3;
+   return g->sim->grid.powered;
 }
 
 const LightSettings *lighting_current(const App *g)
@@ -34,38 +34,28 @@ const LightSettings *lighting_current(const App *g)
    return g->lighting.open ? &g->lighting.draft : &g->lighting.saved;
 }
 
-fw_light_t lighting_lamp(const App *g, int i, float flicker)
+fw_light_t lighting_lamp(const App *g, int i, fw_light_t source, float flicker)
 {
-   Lamp p = lighting_current(g)->lamps[i];
+   const Lamp *p = &lighting_current(g)->lamps[i];
    const LampAxes *r = &g->lighting.rig.lamps[i];
    float time = g->sim->time + g->lighting.previewTime;
-   float wave = 1 + p.pulse * sinf(time * p.frequency + p.phase);
-   return (fw_light_t){
-       .type = FW_LIGHT_POINT,
-       .position = add(p.position, mul(r->right, p.sway * sinf(time * p.swayFrequency + p.phase))),
-       .direction = r->direction,
-       .color = p.color,
-       .intensity = p.intensity * wave * (p.flicker ? flicker : 1),
-       .radius = p.radius,
-       .cast_shadows = p.shadows,
-       .shadow_key = i + 1};
+   float wave = 1 + p->pulse * sinf(time * p->frequency + p->phase);
+   source.position = add(source.position, mul(r->right, p->sway * sinf(time * p->swayFrequency + p->phase)));
+   source.direction = r->direction;
+   source.intensity = source.intensity * wave * (p->flicker ? flicker : 1);
+   return source;
 }
 
-void lighting_glass(const App *g, fw_instance_t *glass, int source)
+void lighting_glass(fw_instance_t *glass, const fw_light_t *source, bool powered)
 {
-   // The map stores a glass tint per unit of lamp radiance. The bracket stays fixed.
-   bool powered = lighting_powered(g);
-   if (source < 0 && powered)
+   // Use the same unmodulated sample as the emitter. The bracket stays fixed.
+   if (!source && powered)
       return; // Breaker indicator.
-   if (source >= 0 && (powered || !lighting_current(g)->lamps[source].grid))
+   if (source && source->intensity > 0)
    {
-      const Lamp *p = &lighting_current(g)->lamps[source];
-      if (p->intensity > 0)
-      {
-         V t = glass->tint;
-         glass->tint = mul(v(t.x * p->color.x, t.y * p->color.y, t.z * p->color.z), p->intensity);
-         return;
-      }
+      V t = glass->tint;
+      glass->tint = mul(v(t.x * source->color.x, t.y * source->color.y, t.z * source->color.z), source->intensity);
+      return;
    }
    glass->tint = v(.19, .19, .17);
    glass->tile = FW_CONCRETE;
@@ -181,7 +171,10 @@ void lighting_init(Lighting *l, const char *path)
          if (!l->hasLocal)
             l->status = "Invalid local lighting file.";
          else if (hash && hash == l->mapHash)
+         {
             l->saved = l->local;
+            l->overrideActive = true;
+         }
          else
             l->status = "Map updated. Old local save available.";
       }
@@ -245,7 +238,7 @@ bool lighting_save(Lighting *l)
    l->status = "Save failed. Check preferences.";
    if (!l->path[0] || !serialize(&l->draft, header, text, sizeof text) || !fw_game_preferences_write(l->path, text))
       return false;
-   l->hasLocal = true;
+   l->overrideActive = l->hasLocal = true;
    l->local = l->saved = l->draft;
    l->status = "Saved locally";
    return true;

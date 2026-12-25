@@ -2,18 +2,25 @@
 
 void release_world(App *g)
 {
-   if (!g->sim || !g->sim->world)
+   if (!g->sim || !g->sim->group.value)
       return;
-   if (g->audio)
+   if (g->audio && g->sim->world)
       fw_audio_configure_occlusion(g->audio, NULL, NULL);
    // On shutdown the host already drained the registry. Between matches
    // retire just this group before releasing its colliders and nav meshes.
    if (fw_entity_group_request_destroy(g->reg, g->sim->group))
-      fw_game_drain_entities(g->game);
+      drain_removals(g);
+   memset(g->sim->pawn, 0, sizeof g->sim->pawn);
+   memset(g->sim->botId, 0, sizeof g->sim->botId);
+   g->sim->atv = (Id){0};
+   g->sim->pool = (SpawnPool){0};
+   for (int i = 0; i < PROPS; i++)
+      g->sim->furn[i].id = (Id){0};
    for (int i = 0; i < 2; i++)
       if (g->sim->nav[i])
          fw_nav_mesh_destroy(g->sim->nav[i]);
-   fw_physics_destroy(g->sim->world);
+   if (g->sim->world)
+      fw_physics_destroy(g->sim->world);
    g->sim->world = NULL;
    g->sim->nav[0] = g->sim->nav[1] = NULL;
    g->sim->group = (fw_entity_group_id_t){0};
@@ -35,9 +42,7 @@ void reset_world(App *g)
    // Live sessions can release all transient match storage at once.
    if (!g->opts.offline)
       g->matchScope = fw_alloc_tmp_begin(g->game->level);
-   g->sim->group = fw_entity_group_create(g->reg);
-   if (!g->sim->group.value)
-      abort();
+   open_match(g);
    g->sim->world = fw_physics_create(g->game->level);
    fw_nav_box_t boxes[680];
    Lodge *l = &g->sim->lodge;
@@ -52,12 +57,6 @@ void reset_world(App *g)
    {
       g->sim->nav[i] = fw_nav_mesh_build(g->game->level, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});
       if (!g->sim->nav[i])
-         abort();
-   }
-   for (int i = 0; i < ENEMIES; i++)
-   {
-      g->sim->botId[i] = fw_entity_register_in(g->reg, g->sim->group, &g->sim->m.enemy[i], 3);
-      if (!fw_entity_attach_navigation(g->reg, g->sim->botId[i]))
          abort();
    }
    for (int i = 0; i < PROPS; i++)
@@ -90,16 +89,15 @@ void reset_world(App *g)
           (fw_entity_desc_t){
               .group = g->sim->group,
               .object = f,
-              .kind = 1,
+              .kind = ENTITY_FURNITURE,
               .world = g->sim->world,
               .collider = {.dynamic = true, .center = f->pos, .rigid = &rigid}});
-      if (!f->id.value)
+      if (!f->id.value || !lodge_bind_prop(g, i, f->id))
          abort();
       for (int k = 0; k < 2; k++)
          if (!fw_entity_attach_nav_obstacle(g->reg, f->id, g->sim->nav[k]))
             abort();
    }
-   memset(g->sim->pawn, 0, sizeof(g->sim->pawn));
    for (int i = 0; i < MAXP; i++)
    {
       Player *p = &g->sim->m.player[i];
@@ -107,6 +105,17 @@ void reset_world(App *g)
          continue;
       place_pawn(g, i);
    }
+   // A physics rebuild can keep the current inventory and attacks.
+   for (int i = 0; i < DROPS; ++i)
+      if (g->sim->m.loot[i].serial)
+         set_drop(g, i, g->sim->m.loot[i]);
+   for (int i = 0; i < FIELDS; ++i)
+      if (g->sim->m.area[i].serial)
+         set_area(g, i, g->sim->m.area[i]);
+   for (int i = 0; i < BULLETS; ++i)
+      if (g->sim->round[i].serial)
+         set_round(g, i, g->sim->round[i]);
+   sync_actors(g);
    sync_props(g);
    reset_routes(g);
    if (g->audio)
@@ -233,10 +242,9 @@ void place_pawn(App *g, int i)
        (fw_entity_desc_t){
            .group = g->sim->group,
            .object = p,
-           .kind = 2,
+           .kind = ENTITY_PLAYER,
            .world = g->sim->world,
            .collider = {
                .center = pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .normal_mask = ~0u}});
-   if (!g->sim->pawn[i].value)
-      abort();
+   bind_player(g, i);
 }

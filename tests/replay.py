@@ -7,10 +7,12 @@ import signal
 import subprocess
 import tempfile
 
+from offscreen import environment, preferences
+
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 build = Path(os.environ.get("GRENVILLE_BIN", "zig-out/bin")).resolve()
 with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
-    root = Path(tmp)
+    root = Path(tmp).resolve()
     exe = root / "editor_test"
     shutil.copy2(build / exe.name, exe)
     for folder in ("assets", "shaders"):
@@ -18,14 +20,12 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     (root / "maps").mkdir()
     lodge = root / "maps/grenville.glb"
     shutil.copy2("maps/grenville.glb", lodge)
-    slot = root / "Grenville/GazNotIncluded/quicksave.bin"
+    slot = preferences(root) / "quicksave.bin"
     disk = slot.with_suffix(".bin.replay")
     crash = slot.with_suffix(".bin.crash.replay")
 
     def run(mode, solo=True):
-        env = dict(os.environ, XDG_DATA_HOME=tmp, SDL_AUDIO_DRIVER="dummy", SDL_VIDEO_DRIVER="offscreen",
-                   FW_TEST_OFFSCREEN="1", FW_REPLAY_MIB="256" if mode == "crash" else "0",
-                   DHOP="0", GREN_REPLAY_TEST=mode)
+        env = dict(environment(root), FW_REPLAY_MIB="256" if mode == "crash" else "0", GREN_REPLAY_TEST=mode)
         args = [exe, "--threaded"]
         if solo:
             args.append("--solo")

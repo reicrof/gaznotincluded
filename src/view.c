@@ -139,6 +139,12 @@ void mesh(Models *m, int id, Pose3 pose)
 {
    if ((unsigned)id >= COUNT(m->count) || !m->g->model[id] || m->n >= m->capacity)
       return;
+   if (m->owner.value)
+   {
+      if (!m->owners)
+         m->owners = fw_alloc_push_struct_array(m->frame, Id, m->capacity);
+      m->owners[m->n] = m->owner;
+   }
    m->count[id]++;
    m->id[m->n] = id;
    m->poses[m->n++] = pose;
@@ -147,16 +153,23 @@ fw_parts_t grouped(Models *m)
 {
    int n = 0, k = 0;
    Pose3 *poses = fw_alloc_push_struct_array(m->frame, Pose3, m->n);
+   Id *owners = m->owners ? fw_alloc_push_struct_array(m->frame, Id, m->n) : NULL;
    m->batch = fw_alloc_push_struct_array(m->frame, fw_part_batch_t, 240);
    for (int i = 0; i < COUNT(m->count); i++)
       if (m->count[i])
       {
          m->offset[i] = n;
-         m->batch[k++] = (fw_part_batch_t){.part = m->g->model[i], .poses = poses + n, .count = m->count[i]};
+         m->batch[k++] = (fw_part_batch_t){.part = m->g->model[i], .poses = poses + n,
+                                           .entities = owners ? owners + n : NULL, .count = m->count[i]};
          n += m->count[i];
       }
    for (int i = 0; i < m->n; i++)
-      poses[m->offset[m->id[i]]++] = m->poses[i];
+   {
+      int index = m->offset[m->id[i]]++;
+      poses[index] = m->poses[i];
+      if (owners)
+         owners[index] = m->owners[i];
+   }
    return (fw_parts_t){m->batch, k};
 }
 static V size3(float s)
@@ -185,9 +198,16 @@ static void firearm(Models *m, int id, Pose3 pose, float reload, float slide)
 typedef struct
 {
    fw_instance_t *box;
+   Id *owners;
    fw_light_t *lamp;
    int n, l;
 } Stage;
+// Every extra box in the assembled model belongs to the same record.
+static void own_boxes(Stage *s, int first, Id id)
+{
+   for (int i = first; i < s->n; i++)
+      s->owners[i] = id;
+}
 static void lamp(Stage *s, V p, V c, float value, float radius)
 {
    if (s->l < 100)
@@ -297,29 +317,12 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
        .g = g, .scene = scene, .frame = f, .capacity = 2200, .poses = fw_alloc_push_struct_array(f, Pose3, 2200)};
    Stage stage = {
        .box = fw_alloc_push_struct_array(f, fw_instance_t, 3800),
+       .owners = fw_alloc_push_struct_array(f, Id, 3800),
        .lamp = fw_alloc_push_struct_array(f, fw_light_t, 100)};
    Stage *s = &stage;
    bool lit = lighting_powered(g);
-   const LightSettings *lights = lighting_current(g);
    fw_environment_t *env = fw_alloc_push_struct(f, fw_environment_t);
-   // Snow and mist catch as much moonlight as the walls. Dim the whole
-   // night palette together while preserving portable lights and fire.
-   *env = (fw_environment_t){
-       .ambient = mul(lit ? v(.132, .172, .259) : v(.018, .034, .067), lights->ambient[lit]),
-       .sun =
-           {.type = FW_LIGHT_SUN,
-            .direction = g->lighting.rig.moonDirection,
-            .color = g->lighting.rig.moonColor,
-            .intensity = lights->moon * (lit ? 1 : .31f) * (.39 + .072 * sinf(g->sim->time * .19f) - .17f * gust(g->sim->time)),
-            .cast_shadows = true},
-       .night = true,
-       .atmosphere_tint = lit ? v(.56, .69, .89) : v(.24, .32, .48),
-       .fog_color = mul(lights->fog[lit], lit ? 1 : .53f),
-       .clouds = true,
-       .weather_seconds = g->sim->time,
-       .fog_start = 12,
-       .fog_end = 12 + (39 - 9 * gust(g->sim->time)) / fmaxf(1, lights->density),
-       .fog_strength = fminf(1, .89f * lights->density)};
+   lighting_environment(g, env);
    scene->environment = env;
    scene->sun_resolution = 2048;
    scene->local_shadow_resolution = 256;
@@ -368,10 +371,12 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    for (int i = 0; i < PROPS; i++)
    {
       const Furniture *o = g->sim->furn + i;
+      models.owner = o->id;
       Pose p = m->prop[i];
       V d = o->size;
       if (o->kind == LOG)
       {
+         s->owners[s->n] = o->id;
          s->box[s->n++] = (fw_instance_t){
              .center = p.pos,
              .size = d,
@@ -388,15 +393,20 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    float flicker = 1;
    if (lit && !g->lighting.open && m->phase && m->ticks >= 252 && m->ticks < 300)
       flicker = .22f + .78f * noise(m->ticks / 5);
+   fw_light_t sources[LAMP_COUNT];
    for (int i = 0; i < LAMP_COUNT; i++)
-      if ((lit || !lights->lamps[i].grid) && lights->lamps[i].intensity > 0)
-         s->lamp[s->l++] = lighting_lamp(g, i, flicker);
+   {
+      sources[i] = lighting_source(g, i);
+      if (sources[i].intensity > 0)
+         s->lamp[s->l++] = lighting_lamp(g, i, sources[i], flicker);
+   }
    if (!lit)
    {
-      V control = m->power == 2 ? GENERATOR : BREAKER;
+      V control = g->map->controls[m->power == POWER_GENERATOR ? CONTROL_GENERATOR : CONTROL_BREAKER];
       lamp(s, add(control, v(0, .28, .85)), v(1, .108, .03), .29f + .23f * sinf(g->sim->time * 4), 2.85);
    }
    searchlights(s, g, lit, flicker);
+   models.owner = g->sim->atv;
    const Quad *q = &m->bike;
    V nose = add(mul(forward(q->yaw), cosf(q->pitch)), up(sinf(q->pitch)));
    V axle = right(q->yaw);
@@ -409,6 +419,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
            .x = mul(across, -1.25f),
            .y = mul(cross(across, nose), 1.2f),
            .z = mul(nose, 2.25f)});
+   models.owner = (Id){0};
    if (!m->phase && g->sim->menu == ROOM)
    {
       if (g->sim->local.avatar < g->charactersReady)
@@ -441,6 +452,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          }
          if (i == g->sim->me)
             continue;
+         models.owner = g->sim->pawn[i];
          survivor(&models, i, add(p->pos, up(-.90)), p->yaw, 1.8, p, p->avatar);
       }
       for (int i = 0; i < ENEMIES; i++)
@@ -448,6 +460,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          const Robot *r = m->enemy + i;
          if (!r->hp)
             continue;
+         models.owner = g->sim->botId[i];
+         int first = s->n;
          float h = botHeight(r->kind);
          float charge = windup(r);
          V c = ((V[]){{4, .15, .04}, {.08, 2.5, 4}, {4, 1, .05}, {.07, .9, 3}, {.4, 2, 1}})[r->kind];
@@ -521,7 +535,9 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          }
          if (r->timer > 0 || r->flash > 0)
             lamp(s, face, c, .52f + .72f * charge, 3);
+         own_boxes(s, first, models.owner);
       }
+      models.owner = (Id){0};
       for (int i = 0; i < COUNT(g->sim->fx); i++)
       {
          Effect e = g->sim->fx[i];
@@ -537,6 +553,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          int id = drop->gear.type;
          if (!id)
             continue;
+         models.owner = g->sim->pool.drops[i];
+         int first = s->n;
          if (id <= AXE)
          {
             // Rest weapons on their side, centred on the shared pickup point.
@@ -550,6 +568,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          }
          else
             loose(&models, s, id, add(drop->pos, up(.12)), g->sim->time * .93 + i, .78);
+         own_boxes(s, first, models.owner);
       }
    }
    atmosphere(ctx, scene);
@@ -558,10 +577,14 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    fw_instance_t *art = fw_alloc_push_struct_array(f, fw_instance_t, l->n);
    memcpy(art, l->art, sizeof(*art) * l->n);
    for (int j = 0; j < l->nl; j++)
-      lighting_glass(g, art + l->lights[j].box, l->lights[j].source);
+   {
+      int source = l->lights[j].source;
+      lighting_glass(art + l->lights[j].box, source < 0 ? NULL : &sources[source], lit);
+   }
    b[0] = fw_rigid_boxes(art, l->n);
    b[0].flags |= FW_RIGID_STATIC;
    b[1] = fw_rigid_boxes(s->box, s->n);
+   b[1].entities = s->owners;
    scene->parts = grouped(&models);
    scene->lights = s->lamp;
    scene->light_count = s->l;

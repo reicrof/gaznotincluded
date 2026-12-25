@@ -39,7 +39,7 @@ static void restore(App *g)
       int level = i == 2 ? 1 : 2;
       if (g->sim->m.power <= level)
       {
-         look_at(g, i == 2 ? BREAKER : GENERATOR);
+         look_at(g, g->map->controls[i == 2 ? CONTROL_BREAKER : CONTROL_GENERATOR]);
          if (g->sim->m.power == level)
             g->sim->local.actions |= USE;
          return;
@@ -90,7 +90,7 @@ static void resupply(App *g)
       g->trial.step++;
    if (g->trial.step == 3)
    {
-      look_at(g, STORE);
+      look_at(g, g->map->controls[CONTROL_STORE]);
       if (held(p)->type == CORE && elapsed < 1600)
       {
          if (p->throwTime < .4f)

@@ -3,6 +3,8 @@
 void lobby(App *g)
 {
    release_world(g);
+   memset(g->sim->round, 0, sizeof g->sim->round);
+   g->sim->lastSpawn = 0;
    fw_decals_clear(g->game->level);
    Player old[MAXP];
    Match *m = &g->sim->m;
@@ -18,6 +20,7 @@ void lobby(App *g)
              .avatar = i ? old[i].avatar : g->sim->local.avatar};
    if (g->net && !g->guest)
       fw_net_lock(g->net, false);
+   grid_sync(g);
    build_lodge(g, 1);
 }
 static Player starter(int role, int avatar, int bot)
@@ -52,7 +55,11 @@ void arrive(App *g, int i, bool returning)
    Match *m = &g->sim->m;
    Player *p = &m->player[i];
    if (!returning || !p->joined)
+   {
+      uint16_t generation = p->generation + 1;
       *p = starter(SUPPORT, i, 0);
+      p->generation = generation ? generation : 1;
+   }
    p->in = 1;
    g->sim->cmd[i] = (Cmd){.role = p->role, .avatar = p->avatar};
    if (!playing(g))
@@ -78,6 +85,7 @@ void start(App *g)
       }
    *m = (Match){
        .phase = PREP, .waves = m->waves, .debug = m->debug, .run = m->run + 1, .clock = 3600, .bike.pos = {0, .56, 21}};
+   g->sim->lastSpawn = 0;
    memset(g->sim->round, 0, sizeof g->sim->round);
    memset(g->sim->fx, 0, sizeof g->sim->fx);
    fw_decals_clear(g->game->level);
@@ -88,9 +96,11 @@ void start(App *g)
          int j = m->count++;
          m->bots += roster[i].bot;
          *p = starter(roster[i].role, roster[i].avatar, roster[i].bot);
+         p->generation = 1;
          p->pos = g->map->spawn[j];
       }
    update_lock(g);
+   grid_sync(g);
    build_lodge(g, m->count);
    reset_world(g);
    if (m->debug)
@@ -123,7 +133,7 @@ void begin_wave(App *g)
           .pos = {36 * sinf(a), k == DRONE ? 1.65f : botHeight(k) * .5f, 36 * cosf(a)},
           .yaw = -a};
    }
-   cue(g, BUTTON, BUTTON, 0, 7);
+   cue(g, g->map->controls[CONTROL_BUTTON], g->map->controls[CONTROL_BUTTON], 0, 7);
 }
 
 static void offer(App *g, Player *p, V pt, float radius, int action, int target, float *best)
@@ -172,7 +182,7 @@ static void carry(App *g, int i, Hit h)
       p->throwTime = 0;
       Pose a = g->sim->m.prop[h.index];
       a.q[3] *= -1;
-      g->sim->grip[i] = twist(sub(h.point, a.pos), a.q);
+      player_links(g, i)->grip = twist(sub(h.point, a.pos), a.q);
    }
    if (!p->hold)
       return;
@@ -180,7 +190,7 @@ static void carry(App *g, int i, Hit h)
    Pose pose = g->sim->m.prop[j];
    Furniture *f = &g->sim->furn[j];
    fw_body_t *b = body(g, f->id);
-   V grip = add(pose.pos, twist(g->sim->grip[i], pose.q));
+   V grip = add(pose.pos, twist(player_links(g, i)->grip, pose.q));
    V delta = sub(add(eye(p), mul(look(p), 1.68)), grip);
    bool large = f->kind == TABLE || f->kind == COUCH || f->kind == SHELF || f->kind == CANOE || f->kind == WOODPILE;
    V reach = sub(grip, eye(p));
@@ -280,12 +290,12 @@ void interact(App *g, int i)
       best = 1;
    }
    if (m->phase != WAVE)
-      offer(g, p, BUTTON, .37, ACT_START, 0, &best);
-   if (m->power == 1)
-      offer(g, p, BREAKER, .55, ACT_POWER, 0, &best);
-   if (m->power == 2)
-      offer(g, p, GENERATOR, .94, ACT_GEN, 0, &best);
-   offer(g, p, STORE, .72, ACT_SHOP, 0, &best);
+      offer(g, p, g->map->controls[CONTROL_BUTTON], .37, ACT_START, 0, &best);
+   if (m->power == POWER_BREAKER)
+      offer(g, p, g->map->controls[CONTROL_BREAKER], .55, ACT_POWER, 0, &best);
+   if (m->power == POWER_GENERATOR)
+      offer(g, p, g->map->controls[CONTROL_GENERATOR], .94, ACT_GEN, 0, &best);
+   offer(g, p, g->map->controls[CONTROL_STORE], .72, ACT_SHOP, 0, &best);
    for (int k = 0; k < 2; k++)
       offer(g, p, add(seat_pos(q, k), up(-.66f)), .64f, ACT_RIDE, k, &best);
    for (int j = 0; j < MAXP; j++)
@@ -339,10 +349,10 @@ void interact(App *g, int i)
          begin_wave(g);
          break;
       case ACT_POWER:
-         m->power = 2;
+         grid_set_stage(g, POWER_GENERATOR);
          break;
       case ACT_GEN:
-         m->power = 3;
+         grid_set_stage(g, POWER_RESTORED);
          m->balance += 2;
          break;
 
@@ -358,7 +368,7 @@ void interact(App *g, int i)
                break;
             }
          p->load = p->charge = 0;
-         *b = (Drop){0};
+         set_drop(g, j, (Drop){0});
          break;
       }
       case ACT_REVIVE:
@@ -617,8 +627,8 @@ void simulate(App *g)
          if (m->player[i].bot)
             companion(g, i);
       m->ticks++;
-      if (!m->power && m->ticks >= 300)
-         m->power = 1;
+      if (m->power == POWER_MAINS && m->ticks >= 300)
+         grid_set_stage(g, POWER_BREAKER);
       for (int i = 0; i < MAXP; i++)
          if (m->player[i].in && m->player[i].hp)
          {

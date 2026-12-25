@@ -54,7 +54,7 @@ void control(App *g)
 void event(fw_game_t *game, const fw_game_event_t *e)
 {
    App *g = game->state;
-   replay_controls(g);
+   resume_controls(g);
    int k = e->key;
    bool down = e->type == FW_GAME_KEY_DOWN;
    if (e->type == FW_GAME_CLOSE)

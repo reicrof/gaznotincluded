@@ -365,7 +365,7 @@ void visuals_tick(App *g)
    if (g->sim->now % 12 == 0)
       for (int j = -1; j <= 1; j++)
       {
-         if (g->sim->m.power == 1 || g->sim->m.power == 2)
+         if (!g->sim->grid.powered)
             continue;
          emit_at(
              g,

@@ -158,6 +158,7 @@ typedef struct ActorBatch
 {
    fw_model_batch_t *draw;
    fw_model_instance_t *instances;
+   Id *owners;
    const fw_skin_pose_t **solved;
 } ActorBatch;
 
@@ -170,14 +171,17 @@ static void submit(Models *m, int avatar, fw_model_instance_t body, fw_pose_t *p
       int capacity = avatar == AVATARS ? ENEMIES : MAXP;
       batch = m->actors[avatar] = fw_alloc_push_struct(m->frame, ActorBatch);
       batch->instances = fw_alloc_push_struct_array(m->frame, fw_model_instance_t, capacity);
+      batch->owners = fw_alloc_push_struct_array(m->frame, Id, capacity);
       batch->solved = fw_alloc_push_struct_array(m->frame, const fw_skin_pose_t *, capacity);
       if (!m->batches)
          m->scene->models = m->batches = fw_alloc_push_struct_array(m->frame, fw_model_batch_t, ACTORS);
       batch->draw = m->batches + m->scene->model_batch_count++;
       *batch->draw = (fw_model_batch_t){
-          .model = a->model, .instances = batch->instances, .pick_skin = a->pick, .solved = batch->solved};
+          .model = a->model, .instances = batch->instances, .pick_entities = batch->owners,
+          .pick_skin = a->pick, .solved = batch->solved};
    }
    unsigned slot = batch->draw->count++;
+   batch->owners[slot] = m->owner;
    batch->instances[slot] = body;
    batch->solved[slot] = fw_pose_finish(pose, m->frame);
    assert(batch->solved[slot]);
@@ -340,6 +344,7 @@ typedef struct
    fw_model_instance_t body;
    const fw_skin_pose_t *skin;
    fw_model_batch_t batch;
+   Id owner;
 } ArmDraw;
 
 // Local +X runs out along the right fingers, -X along the left. Flex toward
@@ -474,7 +479,9 @@ void skin_arms(App *g, const fw_view_t *view, const HandPose *h, fw_frame_overla
    for (int i = 0; i < 2; i++)
       fw_pose_solve_two_bone(pose, a->chain[i], h->wrists[i]);
    draw->skin = fw_pose_finish(pose, frame);
-   draw->batch = (fw_model_batch_t){.model = a->model, .instances = &draw->body, .count = 1, .solved = &draw->skin};
+   draw->owner = g->sim->pawn[g->sim->me];
+   draw->batch = (fw_model_batch_t){.model = a->model, .instances = &draw->body, .count = 1,
+                                   .pick_entities = &draw->owner, .solved = &draw->skin};
    out->models = &draw->batch;
    out->model_batch_count = 1;
 }

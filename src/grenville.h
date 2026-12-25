@@ -219,7 +219,7 @@ typedef struct
    int8_t gripTarget;
    bool consumedToss;
    int16_t kills, shots, hits;
-   uint16_t revision;
+   uint16_t revision, generation;
    uint8_t refused;
    int8_t bot, in, joined, blocked, tired, ready, role, avatar, sel, hold, seat, aim, action, target, walk;
    Gear gear[5];
@@ -246,12 +246,14 @@ typedef struct
    Gear gear;
    float timer;
    uint8_t armed, owner, thrown;
+   uint32_t serial;
 } Drop;
 typedef struct
 {
    V pos;
    float time;
    int8_t type, owner;
+   uint32_t serial;
 } Field;
 typedef struct
 {
@@ -266,12 +268,13 @@ typedef struct
    float cooldown[ENEMIES];
    bool contact[ENEMIES];
 } Quad;
+enum { POWER_MAINS, POWER_BREAKER, POWER_GENERATOR, POWER_RESTORED };
 typedef struct
 {
-   unsigned run, ticks;
+   unsigned run, ticks, powerTick; // Match tick of the last change in supply.
    int phase, wave, waves, count, level, clock, power, balance, upgrades, debug, bots, invulnerable, freeze;
    uint16_t deposits, purchases;
-   uint8_t lastBuyer, lastItem;
+   uint8_t lastBuyer, lastItem, shotPages;
    Quad bike;
    Player player[MAXP];
    Robot enemy[ENEMIES];
@@ -285,6 +288,7 @@ typedef struct
    float left;
    int gun, owner;
    bool centered;
+   uint32_t serial;
 } Round;
 // Surface effects carry the contact point in a and its normal in b.
 enum
@@ -330,11 +334,15 @@ typedef struct
    int nm;
 } Lodge;
 
+typedef struct { uint32_t slot, kind; } LodgeProp;
+enum { CONTROL_BUTTON, CONTROL_STORE, CONTROL_BREAKER, CONTROL_GENERATOR, CONTROL_COUNT };
 typedef struct
 {
    Lodge layouts[3]; // Two, three or four entrances, selected by the starting roster.
    Furniture props[PROPS];
    V spawn[MAXP];
+   fw_authored_id_t propIds[PROPS];
+   V controls[CONTROL_COUNT];
 } LodgeMap;
 typedef struct
 {
@@ -372,7 +380,10 @@ enum
    INPUT_HISTORY = 64,
    REQUESTS = 32,
    LOOT_PAGES = 4,
-   SCENE_PAGES = 2 + LOOT_PAGES,
+   SHOT_PAGE = 2 + LOOT_PAGES,
+   SHOTS_PER_PAGE = 32,
+   SHOT_PAGES = BULLETS / SHOTS_PER_PAGE,
+   SCENE_PAGES = SHOT_PAGE + SHOT_PAGES,
    LOOT_PER_PAGE = DROPS / LOOT_PAGES
 };
 typedef struct
@@ -412,7 +423,7 @@ typedef struct
 {
    Match target;  // Latest authoritative state. Only the guest's display is smoothed.
    Prediction prediction;
-   uint64_t seq, lastFrame, input[MAXP];
+   uint64_t seq, lastFrame, sceneSince, input[MAXP];
    Cmd continuous[MAXP];
    unsigned heard[MAXP], arrived, lastRun, requestId;
    Requests requests[MAXP];  // Slot zero is the guest's outgoing queue.
@@ -466,6 +477,7 @@ typedef struct
 } LampAxes;
 typedef struct
 {
+   fw_authored_id_t lampIds[LAMP_COUNT], skyId;
    LampAxes lamps[LAMP_COUNT];
    V moonColor, moonDirection;
 } LightRig;
@@ -475,12 +487,21 @@ typedef struct
    LightRig rig;
    char path[1024], source[4096];
    uint64_t mapHash;
-   bool open, inspector, hasLocal;
+   bool open, inspector, hasLocal, releaseInput, overrideActive;
    int page, preview, selected, drag;
    float previewTime;
    uint64_t previewStart;
    const char *status;
 } Lighting;
+
+// Once per level, outside the match group. Store handles only, including
+// across quickload and level relocation. Personal settings stay in Lighting.
+typedef struct
+{
+   Id lamps[LAMP_COUNT], sky;
+   fw_tag_t tag;
+   bool powered;
+} PowerGrid;
 
 typedef struct
 {
@@ -489,9 +510,45 @@ typedef struct
    bool feeding;
 } WeaponMotion;
 
+// Bind directly to the existing simulation records. Components hold local
+// links and gameplay state that cannot be sent as slot numbers.
+enum { ENTITY_FURNITURE = 1, ENTITY_PLAYER, ENTITY_ROBOT, ENTITY_GRID, ENTITY_ATV,
+       ENTITY_LOOT, ENTITY_SHOT, ENTITY_AREA, ENTITY_KINDS };
+enum { ENTITY_CAPACITY = LAMP_COUNT + 1 + MAXP + ENEMIES + PROPS + 1 + DROPS + BULLETS + FIELDS };
+typedef struct
+{
+   uint32_t slot, generation;
+   V grip;
+   Id carried, vehicle;
+   bool active;
+} PlayerLinks;
+typedef struct
+{
+   uint32_t slot, wave, kind;
+   Id target;
+   bool active;
+} RobotLinks;
+typedef struct
+{
+   Id driver, passenger;
+} VehicleLinks;
+
+typedef struct
+{
+   uint32_t slot, serial, type;
+   Id owner;
+} SpawnLinks;
+typedef struct
+{
+   Id drops[DROPS], shots[BULLETS], fields[FIELDS];
+   uint64_t live[BULLETS / 64];
+} SpawnPool;
+_Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
+
 // The complete local timeline lives in the level. Only its native pointers need relocation.
 typedef struct
 {
+   PowerGrid grid;
    uint64_t effectTick;
    Gait gait[MAXP + ENEMIES];
    float drawTime;
@@ -512,11 +569,15 @@ typedef struct
    fw_physics_t *world;
    Id pawn[MAXP];
    Furniture furn[PROPS];
-   V grip[MAXP];
+   Id atv;
+   fw_component_type_t type[ENTITY_KINDS];
+   fw_tag_t tag[ENTITY_KINDS];
    Lodge lodge;
    Match m;
    Cmd cmd[MAXP], local;
    Round round[BULLETS];
+   SpawnPool pool;
+   uint32_t lastSpawn;
    Effect fx[160];
    int nextFx;
    unsigned now;
@@ -566,6 +627,7 @@ typedef struct
    float sfx, uiVol, nameSize;
    char prefs[1024];
    int checks, coopSteps;
+   Id testPawn;
    struct
    {
       int phase, step;
@@ -579,10 +641,12 @@ App *test_app(void);
 bool replay_init(App *g);
 void replay_restored(fw_game_t *game, void *root);
 uint64_t replay_digest(const fw_game_t *game, uint64_t hash);
-void replay_controls(App *g);
+void resume_controls(App *g);
 void replay_presented(fw_game_t *game, fw_frame_info_t info);
 void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t size);
 const char *lodge_file(void);
+fw_component_catalog_t lodge_catalog(void);
+bool lodge_bind_prop(App *g, int slot, Id id);
 bool lodge_load(App *g, const void *bytes, size_t length);
 static inline fw_nav_agent_t *bot_agent(App *g, int i)
 {
@@ -592,12 +656,31 @@ uint64_t lighting_hash(const LightSettings *s, const LightRig *rig);
 extern const char *const lamp_names[LAMP_COUNT];
 void lighting_init(Lighting *lighting, const char *path);
 bool lighting_save(Lighting *lighting);
+bool lighting_panel(fw_game_t *game, fw_editor_panel_t *panel);
 bool lighting_save_map(Lighting *lighting);
 bool lighting_check_map(const char *path);
 const LightSettings *lighting_current(const App *g);
 bool lighting_powered(const App *g);
-fw_light_t lighting_lamp(const App *g, int index, float flicker);
-void lighting_glass(const App *g, fw_instance_t *glass, int source);
+void open_match(App *g);
+void bind_player(App *g, int slot);
+void retire_player(App *g, int slot);
+void guest_entities(App *g);
+void sync_actors(App *g);
+PlayerLinks *player_links(App *g, int slot);
+void drain_removals(App *g);
+uint32_t spawn_serial(App *g);
+void set_drop(App *g, int slot, Drop value);
+void set_area(App *g, int slot, Field value);
+void set_round(App *g, int slot, Round value);
+int attack_owner(const App *g, Id id, int kind);
+bool fire_round(App *g, Round value);
+bool grid_bind(App *g);
+void grid_sync(App *g);
+void grid_set_stage(App *g, int stage);
+void lighting_environment(const App *g, fw_environment_t *env);
+fw_light_t lighting_source(const App *g, int index);
+fw_light_t lighting_lamp(const App *g, int index, fw_light_t source, float flicker);
+void lighting_glass(fw_instance_t *glass, const fw_light_t *source, bool powered);
 void clear_controls(App *g, bool cancel);
 static inline bool playing(App *g)
 {
@@ -642,10 +725,6 @@ static inline float botHeight(int k)
 {
    return ((float[]){1.8f, 1.8f, 1.35f, 2.7f, .64f})[k];
 }
-#define BUTTON v(4.45f, 1.1f, 1.f)
-#define STORE v(5.2f, 1.3f, -1.f)
-#define BREAKER v(2.f, 1.5f, -14.5f)
-#define GENERATOR v(3, 1, -23)
 typedef struct
 {
    float rise, back, aimRate, inertia;
@@ -732,7 +811,7 @@ V walk_velocity(Player *p, const Cmd *c);
 void client_tick(App *g, Cmd c);
 void reconcile(App *g, uint64_t ack, bool snap);
 void local_flash(App *g, Player *p);
-bool network_checks(const LodgeMap *map);
+bool network_checks(const App *host);
 void defense_check(App *g);
 void coop_check(App *g);
 void continuity_check(App *g);

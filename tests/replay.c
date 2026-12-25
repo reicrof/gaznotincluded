@@ -19,6 +19,58 @@ static int frame, transitions;
 static void (*update_game)(fw_game_t *, bool);
 static void (*present_game)(fw_game_t *, fw_frame_info_t);
 
+static void verify_grid(App *g, bool powered)
+{
+   const PowerGrid *grid = &g->sim->grid;
+   fw_placement_id_t lodge = {1};
+   REQUIRE(grid->powered == powered);
+   REQUIRE(fw_entity_find_authored(g->reg, lodge, g->lighting.rig.skyId).value == grid->sky.value);
+   fw_environment_values_t sky;
+   REQUIRE(fw_environment_get(g->reg, grid->sky, &sky));
+   REQUIRE(sky.effective.ambient.x == (powered ? .132f : .018f) * g->lighting.map.ambient[powered]);
+   for (int i = 0; i < LAMP_COUNT; ++i)
+   {
+      Id id = fw_entity_find_authored(g->reg, lodge, g->lighting.rig.lampIds[i]);
+      fw_light_values_t light;
+      REQUIRE(id.value == grid->lamps[i].value && fw_has_tag(g->reg, id, grid->tag));
+      REQUIRE(fw_light_get(g->reg, id, &light));
+      REQUIRE(light.effective.enabled == (powered || !g->lighting.map.lamps[i].grid));
+   }
+}
+
+static void verify_match(App *g, Id drop, Id shot, Id area)
+{
+   Simulation *s = g->sim;
+   REQUIRE(fw_entity_lookup(g->reg, s->pawn[0]).object == s->m.player);
+   REQUIRE(fw_entity_lookup(g->reg, s->botId[0]).object == s->m.enemy);
+   REQUIRE(fw_entity_lookup(g->reg, s->atv).object == &s->m.bike);
+   REQUIRE(s->pool.drops[0].value == drop.value && fw_entity_lookup(g->reg, drop).object == s->m.loot);
+   REQUIRE(s->pool.shots[0].value == shot.value && fw_entity_lookup(g->reg, shot).object == s->round);
+   REQUIRE(s->pool.fields[0].value == area.value && fw_entity_lookup(g->reg, area).object == s->m.area);
+   REQUIRE(attack_owner(g, drop, ENTITY_LOOT) == 0 && attack_owner(g, shot, ENTITY_SHOT) == 0);
+   REQUIRE(attack_owner(g, area, ENTITY_AREA) == 0 && s->pool.live[0] == 1);
+}
+
+static void verify_furniture(App *g)
+{
+   fw_component_type_t type = fw_component_find(g->reg, "grenville.furniture");
+   fw_tag_t tag = fw_tag_find(g->reg, "grenville.furniture");
+   fw_placement_id_t lodge = {1};
+   fw_query_t props = fw_entities_tagged_with(g->reg, lodge, tag, type);
+   Id id;
+   int count = 0;
+   while (fw_query_next(&props, &id))
+   {
+      const LodgeProp *prop = fw_component_read(g->reg, id, type);
+      REQUIRE(prop && prop->slot < PROPS);
+      const Furniture *f = &g->sim->furn[prop->slot];
+      REQUIRE(id.value == f->id.value && prop->kind == (unsigned)f->kind);
+      REQUIRE(fw_entity_find_authored(g->reg, lodge, g->map->propIds[prop->slot]).value == id.value);
+      ++count;
+   }
+   REQUIRE(count == PROPS);
+}
+
 static void key(SDL_Scancode code, bool down)
 {
    SDL_Event e = {.key = {.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP, .scancode = code, .down = down}};
@@ -146,18 +198,51 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       if (!strcmp(mode, "record"))
       {
          REQUIRE(playing(g));
+         verify_furniture(g);
          // Rotate a match before capture. The same registry must be reusable.
+         Id sky = s->grid.sky, oldPlayer = s->pawn[0], oldBot = s->botId[0], oldATV = s->atv;
+         grid_set_stage(g, POWER_BREAKER);
+         verify_grid(g, false);
          lobby(g);
+         verify_grid(g, true);
+         REQUIRE(g->sim->grid.sky.value == sky.value);
+         REQUIRE(!fw_entity_find_authored(g->reg, (fw_placement_id_t){1}, g->map->propIds[0]).value);
          start(g);
-         REQUIRE(playing(g) && fw_entity_registry_available(g->reg) == 160 - PROPS - ENEMIES - 1);
+         verify_furniture(g);
+         REQUIRE(playing(g) && fw_entity_registry_available(g->reg) == ENTITY_CAPACITY - PROPS - ENEMIES - 2 - (LAMP_COUNT + 1));
+         REQUIRE(!fw_entity_lookup(g->reg, oldPlayer).object && !fw_entity_lookup(g->reg, oldBot).object);
+         REQUIRE(!fw_entity_lookup(g->reg, oldATV).object);
+         REQUIRE(drop_item(g, equip(APPLE), v(4, .5, 2), ZERO, 0, false));
+         REQUIRE(fire_round(g, (Round){.pos = {0, 1, 1}, .dir = {0, 1, 0}, .left = 1, .gun = PISTOL}));
+         set_area(g, 0, (Field){.type = SMOKE, .pos = {5, .4, 2}, .time = 7, .serial = spawn_serial(g)});
+         Id drop = s->pool.drops[0], shot = s->pool.shots[0], area = s->pool.fields[0];
+         verify_match(g, drop, shot, area);
+         s->m.ticks = 315;
+         grid_set_stage(g, POWER_BREAKER);
+         grid_set_stage(g, POWER_GENERATOR);
          REQUIRE(fw_game_quicksave(game));
          unsigned tick = s->now;
-         s->m.power = 100;
+         set_round(g, 0, (Round){0});
+         set_drop(g, 0, (Drop){0});
+         set_area(g, 0, (Field){0});
+         drain_removals(g);
+         REQUIRE(!fw_entity_lookup(g->reg, shot).object && !fw_entity_lookup(g->reg, area).object);
+         grid_set_stage(g, POWER_RESTORED);
+         verify_grid(g, true);
          REQUIRE(fw_game_quickload(game));
-         REQUIRE(g->sim->now == tick && !g->sim->m.power);
+         REQUIRE(g->sim->now == tick && g->sim->m.power == POWER_GENERATOR && g->sim->m.powerTick == 315);
+         verify_grid(g, false);
+         verify_match(g, drop, shot, area);
          fw_alloc_t *old = game->level;
          REQUIRE(fw_game_reallocate_world(game, fw_alloc_reserved(old)) && old != game->level);
          REQUIRE(g->sim == fw_world_root(game->level) && g->reg == game->entities);
+         verify_furniture(g);
+         verify_grid(g, false);
+         verify_match(g, drop, shot, area);
+         // Record the real automatic outage and play it through in a fresh process.
+         g->sim->m.ticks = 290;
+         grid_set_stage(g, POWER_MAINS);
+         verify_grid(g, true);
          begin_wave(g);
          command("replay record");
       }
@@ -201,6 +286,8 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       if (frame == 47)
       {
          REQUIRE(r.state == FW_REPLAY_IDLE && r.ticks > 25 && self(g)->shots == 1);
+         REQUIRE(s->m.powerTick == 300);
+         verify_grid(g, false);
          fw_game_exit(game, 0);
       }
       return;
@@ -211,7 +298,14 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       if (!strcmp(mode, "recover"))
          REQUIRE(r.state == FW_REPLAY_RETRIED && r.ticks == s->now && s->m.ticks == 13);
       else
+      {
          REQUIRE(r.state == FW_REPLAY_FINISHED && r.ticks > 25 && s->m.phase == WAVE);
+         REQUIRE(s->m.power == POWER_BREAKER && s->m.powerTick == 300);
+         REQUIRE(!s->pool.live[0] && !s->pool.shots[0].value);
+         REQUIRE(attack_owner(g, s->pool.drops[0], ENTITY_LOOT) == 0);
+         REQUIRE(attack_owner(g, s->pool.fields[0], ENTITY_AREA) == 0);
+         verify_grid(g, false);
+      }
       fw_game_exit(game, 0);
    }
 }

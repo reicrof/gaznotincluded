@@ -57,7 +57,7 @@ static bool init(fw_game_t *game)
    App *g = game->state;
    g->game = game;
    g->opts = *(const Launch *)game->launch;
-   if (!replay_init(g))
+   if (!replay_init(g) || !grid_bind(g))
       return false;
    g->sim->local = (Cmd){.waves = 5, .role = SUPPORT};
    g->sim->sens = .0024;
@@ -178,7 +178,7 @@ static void update(fw_game_t *game, bool paused)
    App *g = game->state;
    if (paused || (g->lighting.open && !g->net))
       return;
-   replay_controls(g);
+   resume_controls(g);
    g->sim->now++;
    g->sim->effectTick++;
    g->sim->time += DT;
@@ -223,7 +223,7 @@ static void update(fw_game_t *game, bool paused)
    if (g->opts.style == 5 && g->sim->now == 10)
    {
       begin_wave(g);
-      g->sim->m.power = 1;
+      grid_set_stage(g, POWER_BREAKER);
       for (int j = 0; j < 2; j++)
          g->sim->m.enemy[j].pos = v(j ? -4 : 0, .9, -9);
    }
@@ -243,7 +243,7 @@ static void update(fw_game_t *game, bool paused)
       g->sim->yaw = outside ? -.29f : PI - .31f;
       g->sim->pitch = outside ? .16f : 0;
       if (!outside)
-         g->sim->m.power = 1;
+         grid_set_stage(g, POWER_BREAKER);
    }
    if (g->opts.style == 6 && g->sim->now == 5)
       go(g, SHOP);
@@ -292,6 +292,8 @@ static void update(fw_game_t *game, bool paused)
    control(g);
    if (!g->guest)
       simulate(g);
+   if (!g->guest && g->sim->group.value)
+      sync_actors(g);
    int phase = g->sim->m.phase;
    if (g->sim->oldphase != phase)
    {
@@ -370,7 +372,7 @@ static int play(fw_game_display_t *display, void *context)
       bool online = o->host || o->connect || o->code || o->joinMenu;
       o->offline = !online && !o->characters && !o->style;
       config->live_session = online || o->style;
-      config->checkpoint = o->offline ? (fw_game_checkpoint_t){.tag = "grenville-solo-v1", .app = "GazNotIncluded"}
+      config->checkpoint = o->offline ? (fw_game_checkpoint_t){.tag = "grenville-solo-v3", .app = "GazNotIncluded"}
                                       : (fw_game_checkpoint_t){0};
       int result = fw_game_run_on_display(display, config, &session->module, o);
       if (result != OPEN_HOST && result != OPEN_JOIN && result != OPEN_HOME)
@@ -479,7 +481,7 @@ int main(int argc, char **argv)
        .frame_bytes = 64u << 20,
        .live_session = o.host || o.code || o.connect,
        .input.organization = "Grenville",
-       .entity_capacity = 160,
+       .entity_capacity = ENTITY_CAPACITY,
        .group_capacity = 1,
        .gameplay_file = lodge_file(),
        .threaded_physics = o.threaded,
@@ -489,6 +491,7 @@ int main(int argc, char **argv)
        .state_size = sizeof(App),
        .init = init,
        .load_data = load_lodge,
+       .components = lodge_catalog(),
        .checkpoint_restored = replay_restored,
        .replay_hash = replay_digest,
        .external_event = replay_menu_event,
@@ -500,6 +503,7 @@ int main(int argc, char **argv)
        .camera = camera,
        .build_scene = draw,
        .overlay = overlay,
+       .editor_panel = o.characters ? NULL : lighting_panel,
        .editor_tool = o.characters ? character_tool : NULL,
        .editor_tool_label = "Animation",
        .editor_select = o.characters ? select_character : NULL,

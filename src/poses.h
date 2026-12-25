@@ -5,6 +5,7 @@ typedef struct
 {
    fw_part_batch_t *batch;
    Pose3 *poses;
+   Id owner, *owners;
    int count[240], offset[240], id[2200];
    int n, capacity;
    const App *g;

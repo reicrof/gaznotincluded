@@ -7,7 +7,10 @@ const Engine = struct { source: Path, sdk: Path, check: *Build.Step };
 
 fn fieldwork(b: *Build, repo: []const u8) Engine {
     const source: Path = .{ .cwd_relative = b.pathFromRoot(repo) };
-    const sdk = source.path(b, "zig-out");
+    const sdk: Path = if (b.option([]const u8, "fieldwork-sdk", "Prebuilt Fieldwork install prefix (default: Fieldwork/zig-out)")) |prefix|
+        .{ .cwd_relative = b.pathFromRoot(prefix) }
+    else
+        source.path(b, "zig-out");
     const check = b.step("fieldwork", "Check the prebuilt Fieldwork SDK");
     // A launcher-only build can have assets without the SDK libraries.
     for ([_][]const u8{
@@ -16,11 +19,12 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         "lib/libfieldwork_tls.a",
         "lib/libSDL3.a",
         "include/fieldwork/game.h",
+        "include/fieldwork/map_file.h",
         "include/fieldwork/fw_volume.glsl",
         "include/fieldwork/fw_sun.glsl",
         "include/fieldwork/fw_skylight.glsl",
         "include/SDL3/SDL.h",
-        "bin/shaders/scene.frag.spv",
+        if (b.graph.host.result.os.tag == .macos) "bin/shaders/scene.frag.msl" else "bin/shaders/scene.frag.spv",
         "bin/assets/audio",
         "bin/assets/ui",
         "bin/assets/network",
@@ -38,6 +42,26 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
 }
 
 fn groundMist(b: *Build, engine: Engine) *Build.Step {
+    const includes = engine.sdk.path(b, "include/fieldwork");
+    const shaders = engine.source.path(b, "shaders");
+    const source = b.path("shaders/ground_mist.frag");
+    if (b.graph.host.result.os.tag == .macos) {
+        // Use Fieldwork's own SPIRV-Cross bindings for SDL GPU texture and buffer slots.
+        const tool = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "-j4", "-Dshaders-only=true", "-Dclient=true", "--prefix" });
+        tool.setCwd(engine.source);
+        tool.step.dependOn(engine.check);
+        tool.has_side_effects = true; // Let the engine's build graph check its own inputs.
+        const prefix = tool.addOutputDirectoryArg("shader-tool");
+        const compile = Build.Step.Run.create(b, "Compile Grenville ground mist for Metal");
+        compile.addFileArg(prefix.path(b, "bin/fieldwork-shader"));
+        compile.addFileArg(source);
+        const msl = compile.addOutputFileArg("ground_mist.frag.msl");
+        compile.addArg("--depfile");
+        _ = compile.addDepFileOutputArg("includes.d");
+        compile.addDirectoryArg(shaders);
+        compile.addDirectoryArg(includes);
+        return &b.addInstallBinFile(msl, "shaders/ground_mist.frag.msl").step;
+    }
     const glslc = b.findProgram(&.{"glslc"}, &.{engine.source.path(b, ".sdk/bin").getPath(b)}) catch {
         const fail = b.addFail("Grenville needs glslc for ground_mist.frag. Install glslc on PATH or provide Fieldwork's .sdk/bin/glslc.");
         fail.step.dependOn(engine.check);
@@ -46,13 +70,12 @@ fn groundMist(b: *Build, engine: Engine) *Build.Step {
     const compile = b.addSystemCommand(&.{glslc});
     compile.setName("Compile Grenville ground mist");
     compile.step.dependOn(engine.check);
-    const includes = engine.sdk.path(b, "include/fieldwork");
     compile.addPrefixedDirectoryArg("-I", includes);
-    compile.addPrefixedDirectoryArg("-I", engine.source.path(b, "shaders"));
+    compile.addPrefixedDirectoryArg("-I", shaders);
     for ([_][]const u8{ "fw_volume.glsl", "fw_sun.glsl", "fw_skylight.glsl" }) |file|
         compile.addFileInput(includes.path(b, file));
-    compile.addFileInput(engine.source.path(b, "shaders/volume_noise.glsl"));
-    compile.addFileArg(b.path("shaders/ground_mist.frag"));
+    compile.addFileInput(shaders.path(b, "volume_noise.glsl"));
+    compile.addFileArg(source);
     compile.addArg("-o");
     const spv = compile.addOutputFileArg("ground_mist.frag.spv");
     return &b.addInstallBinFile(spv, "shaders/ground_mist.frag.spv").step;
@@ -69,63 +92,66 @@ fn module(b: *Build, optimize: Optimize) *Build.Module {
     });
 }
 
-fn gameCode(b: *Build, engine: Engine, optimize: Optimize) Path {
+// Keep production and test call sites separate. The test driver calls the
+// original SDK functions, so neither executable needs linker interposition.
+fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testing: bool) Path {
     const m = module(b, optimize);
+    const driver = std.mem.startsWith(u8, path, "tests/");
+    if (driver) {
+        m.addIncludePath(b.path("src"));
+        m.addIncludePath(engine.source.path(b, "src"));
+        m.addIncludePath(engine.source.path(b, "vendor/cgltf"));
+    }
     m.addIncludePath(engine.sdk.path(b, "include"));
-    const io = b.graph.io;
-    var dir = b.build_root.handle.openDir(io, "src", .{ .iterate = true }) catch @panic("cannot open src");
-    defer dir.close(io);
+    if (testing and !driver) {
+        m.addCMacro("fw_game_run_on_display", "test_run_on_display");
+        m.addCMacro("fw_window_capture", "test_window_capture");
+        m.addCMacro("fw_pose_solve_two_bone", "test_solve_two_bone");
+    }
+    m.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    const obj = b.addObject(.{ .name = std.fs.path.stem(path), .root_module = m });
+    obj.step.dependOn(engine.check);
+    return obj.getEmittedBin();
+}
+
+fn gameCode(b: *Build, engine: Engine, optimize: Optimize, testing: bool) []const Path {
+    var dir = b.build_root.handle.openDir(b.graph.io, "src", .{ .iterate = true }) catch @panic("cannot open src");
+    defer dir.close(b.graph.io);
     var sources: std.ArrayList([]const u8) = .empty;
     var it = dir.iterate();
-    while (it.next(io) catch @panic("cannot enumerate src")) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".c")) continue;
-        if (std.mem.eql(u8, entry.name, "lighting_editor.c") or std.mem.eql(u8, entry.name, "lodge.c")) continue;
-        sources.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
+    while (it.next(b.graph.io) catch @panic("cannot enumerate src")) |entry| {
+        if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".c"))
+            sources.append(b.allocator, b.fmt("src/{s}", .{entry.name})) catch @panic("OOM");
     }
     std.mem.sort([]const u8, sources.items, {}, struct {
         fn less(_: void, a: []const u8, c: []const u8) bool {
             return std.mem.lessThan(u8, a, c);
         }
     }.less);
-    m.addCSourceFiles(.{ .root = b.path("src"), .files = sources.items, .flags = flags });
-    const game = b.addObject(.{ .name = "game", .root_module = m });
-    game.step.dependOn(engine.check);
-    return game.getEmittedBin();
+    const objects = b.allocator.alloc(Path, sources.items.len) catch @panic("OOM");
+    for (sources.items, 0..) |path, i| objects[i] = object(b, engine, optimize, path, testing);
+    return objects;
 }
 
-// The lighting panel, GLB authoring transaction and test driver use private editor types.
-fn editorCode(b: *Build, engine: Engine, optimize: Optimize, files: []const []const u8) Path {
-    const m = module(b, optimize);
-    m.addIncludePath(b.path("src"));
-    // Private headers use relative includes. Resolve all Fieldwork types from
-    // the same tree in these files so #pragma once sees each header once.
-    m.addIncludePath(engine.source.path(b, "src"));
-    m.addIncludePath(engine.source.path(b, "vendor/cgltf"));
-    m.addIncludePath(engine.sdk.path(b, "include"));
-    m.addCSourceFiles(.{ .files = files, .flags = flags });
-    const obj = b.addObject(.{ .name = std.fs.path.stem(files[0]), .root_module = m });
-    obj.step.dependOn(engine.check);
-    return obj.getEmittedBin();
-}
-
-fn executable(b: *Build, engine: Engine, optimize: Optimize, game: Path, panel: Path, testing: bool) *Build.Step.Compile {
+fn executable(b: *Build, engine: Engine, optimize: Optimize, game: []const Path, testing: bool) *Build.Step.Compile {
     const name = if (testing) "editor_test" else "grenville";
-    // Zig's compiler driver doesn't expose --wrap. Resolve the live F12 hooks
-    // in a relocatable link with Zig's own LLD, keeping the SDK unchanged.
-    const link = b.addSystemCommand(&.{ b.graph.zig_exe, "ld.lld", "-r", "--wrap=editor_event", "--wrap=editor_panel_draw" });
-    link.addFileArg(game);
-    link.addFileArg(panel);
-    if (testing) {
-        link.addArgs(&.{ "--wrap=fw_game_run_on_display", "--wrap=fw_window_capture", "--wrap=fw_pose_solve_two_bone" });
-        link.addFileArg(editorCode(b, engine, optimize, &.{ "tests/editor.c", "tests/replay.c" }));
-    }
-    link.addFileArg(engine.sdk.path(b, "lib/libfieldwork_net.a"));
-    link.addFileArg(engine.sdk.path(b, "lib/libfieldwork.a"));
-    link.addArg("-o");
     const m = module(b, optimize);
-    m.addObjectFile(link.addOutputFileArg(b.fmt("{s}.o", .{name})));
+    for (game) |obj| m.addObjectFile(obj);
+    if (testing) {
+        m.addObjectFile(object(b, engine, optimize, "tests/editor.c", true));
+        m.addObjectFile(object(b, engine, optimize, "tests/replay.c", true));
+    }
+    m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork_net.a"));
+    m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork.a"));
     m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork_tls.a"));
     m.addObjectFile(engine.sdk.path(b, "lib/libSDL3.a"));
+    if (b.graph.host.result.os.tag == .macos) {
+        m.linkSystemLibrary("objc", .{});
+        for ([_][]const u8{ "CoreMedia", "CoreVideo", "Cocoa", "IOKit", "ForceFeedback", "Carbon", "CoreAudio", "AudioToolbox", "AVFoundation", "Foundation", "GameController", "Metal", "QuartzCore" }) |framework|
+            m.linkFramework(framework, .{});
+        for ([_][]const u8{ "CoreHaptics", "UniformTypeIdentifiers" }) |framework|
+            m.linkFramework(framework, .{ .weak = true });
+    }
     m.link_libcpp = true;
     const app = b.addExecutable(.{ .name = name, .root_module = m });
     // PIE lets Linux randomize the executable's base address and keeps
@@ -171,11 +197,10 @@ pub fn build(b: *Build) void {
         @compileError("Grenville requires Zig " ++ minimum ++ " or newer");
     const optimize = b.standardOptimizeOption(.{});
     const repo = b.option([]const u8, "fieldwork", "Fieldwork checkout containing the built zig-out SDK") orelse
-        b.graph.environ_map.get("FIELDWORK") orelse "../Fieldwork";
+        b.graph.environ_map.get("FIELDWORK") orelse (if (b.graph.host.result.os.tag == .macos) "../fieldwork" else "../Fieldwork");
     const engine = fieldwork(b, repo);
-    const game = gameCode(b, engine, optimize);
-    const panel = editorCode(b, engine, optimize, &.{ "src/lighting_editor.c", "src/lodge.c" });
-    const app = executable(b, engine, optimize, game, panel, false);
+    const game = gameCode(b, engine, optimize, false);
+    const app = executable(b, engine, optimize, game, false);
     const installed = b.addInstallArtifact(app, .{});
     const install = b.getInstallStep();
     install.dependOn(&installed.step);
@@ -193,7 +218,7 @@ pub fn build(b: *Build) void {
     data.dependOn(assets);
     // F12 authoring is available only in the source build. Link the directory
     // so an atomic save replaces the tracked map file.
-    const maps = b.addSystemCommand(&.{ "ln", "-sfnT", b.pathFromRoot("maps"), b.getInstallPath(.bin, "map-source") });
+    const maps = b.addSystemCommand(&.{ "ln", if (b.graph.host.result.os.tag == .macos) "-sfn" else "-sfnT", b.pathFromRoot("maps"), b.getInstallPath(.bin, "map-source") });
     maps.step.dependOn(&installed.step);
     install.dependOn(&maps.step);
     install.dependOn(data);
@@ -223,12 +248,11 @@ pub fn build(b: *Build) void {
 
     const audit = b.addSystemCommand(&.{ "python3", "-B" });
     audit.addFileArg(engine.source.path(b, "tools/audit_world.py"));
-    audit.addFileArg(game);
-    audit.addFileArg(panel);
+    for (game) |obj| audit.addFileArg(obj);
     audit.setName("Check checkpoint ownership");
     tests.dependOn(&audit.step);
 
-    const driver = executable(b, engine, optimize, game, panel, true);
+    const driver = executable(b, engine, optimize, gameCode(b, engine, optimize, true), true);
     const installed_driver = b.addInstallArtifact(driver, .{});
     for ([_][]const u8{ "editor", "replay" }) |suite| {
         const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });
@@ -250,5 +274,5 @@ pub fn build(b: *Build) void {
     package.addDirectoryArg(engine.source);
     package.addDirectoryArg(engine.sdk.path(b, "bin"));
     package.step.dependOn(install);
-    b.step("package", "Validate the map and package Grenville for Linux x86-64").dependOn(&package.step);
+    b.step("package", "Validate the map and package Grenville for the host").dependOn(&package.step);
 }

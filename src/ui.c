@@ -637,7 +637,7 @@ static void hud(App *g, const fw_view_t *view)
              i + 1,
              mate->hp ? faces[mate->avatar] : "REVIVE");
    }
-   if (m->power == 1 && m->ticks < 420)
+   if (m->power == POWER_BREAKER && m->ticks - m->powerTick < 120)
    {
       rect(g, x - 175, y - 135, 350, 74, 8, CARD);
       center(g, x, y - 127, 21, c, "Restore power");
@@ -684,7 +684,7 @@ static void hud(App *g, const fw_view_t *view)
       int time = (m->clock + 59) / 60;
       type(g, 250, 36, 23, time <= 10 ? WARN : PAPER, FW_UI_MONO, 0, 1, "%d:%02d", time / 60, time % 60);
    }
-   bool trouble = m->power == 1 || m->power == 2;
+   bool trouble = m->power == POWER_BREAKER || m->power == POWER_GENERATOR;
    rect(g, w - 272, 22, 248, 61, 3, 0x08151cd9);
    mark(g, 6, w - 258, 32, 15, SEA);
    label(g, w - 234, 31, SEA, "%d %s", m->balance, m->balance == 1 ? "CORE" : "CORES");
@@ -697,9 +697,9 @@ static void hud(App *g, const fw_view_t *view)
        trouble ? c : PAPER,
        "%s",
        ((const char *[]){"Power online", "Reset north breaker", "Start generator", "Generator running"})[m->power]);
-   if (m->power == 1 || m->power == 2)
+   if (trouble)
    {
-      V delta = sub(m->power == 1 ? BREAKER : GENERATOR, p->pos);
+      V delta = sub(g->map->controls[m->power == POWER_BREAKER ? CONTROL_BREAKER : CONTROL_GENERATOR], p->pos);
       float bearing = remainderf(atan2f(delta.x, -delta.z) - g->sim->yaw, 2 * PI);
       center(
           g, x, 44, 16, PAPER, "%s   %dm   %s", bearing < -.16 ? "<" : "", (int)len(delta), bearing > .16 ? ">" : "");

@@ -92,11 +92,12 @@ static void audio_checks(App *g)
    fw_audio_playback_t generator = g->generator, motor[MOTOR_LAYERS];
    memcpy(motor, g->motor, sizeof(motor));
    int power = g->sim->m.power;
+   unsigned powerTick = g->sim->m.powerTick;
    Field saved[FIELDS];
    memcpy(saved, g->sim->m.area, sizeof(saved));
    for (int i = 0; i < FIELDS; i++)
       g->sim->m.area[i] = (Field){.type = FIRE, .time = 8, .pos = v(i - 12, 0, 2)};
-   g->sim->m.power = 1;
+   grid_set_stage(g, POWER_BREAKER);
    g->sim->m.bike.speed = 0;
    sound(g);
    CHECK(g->generator == generator && fw_audio_playing(g->audio, generator));
@@ -110,7 +111,7 @@ static void audio_checks(App *g)
    fw_audio_playback_t fire = g->flames[1];
    g->sim->m.area[0] = (Field){0};
    g->sim->m.area[1].time = .5f;
-   g->sim->m.power = 3;
+   grid_set_stage(g, POWER_RESTORED);
    g->sim->m.bike.powering = false;
    g->sim->m.bike.speed = 12;
    sound(g);
@@ -119,7 +120,8 @@ static void audio_checks(App *g)
    for (int i = 0; i < MOTOR_LAYERS; ++i)
       CHECK(g->motor[i] == motor[i] && fw_audio_playing(g->audio, motor[i]));
    CHECK(fw_audio_playing(g->audio, g->wind) && fw_audio_playing(g->audio, g->hearth));
-   g->sim->m.power = power;
+   grid_set_stage(g, power);
+   g->sim->m.powerTick = powerTick;
    memcpy(g->sim->m.area, saved, sizeof(saved));
    CHECK(spatial_mode(g, false));
    guest_acoustics(g, false);
@@ -128,6 +130,200 @@ static void audio_checks(App *g)
    fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
    printf("All %d audio assets, HRTF, ambience layers and guest occlusion passed\n", SOUNDS);
 }
+
+// Compare registry reads with the authored settings for each layout and
+// stage. The game applies pulse and sway only after sampling the grid.
+static bool grid_matches(App *g, bool on)
+{
+   const PowerGrid *grid = &g->sim->grid;
+   const LightSettings *map = &g->lighting.map;
+   fw_environment_t sky = {0};
+   lighting_environment(g, &sky);
+   if (grid->powered != on || sky.ambient.x != (on ? .132f : .018f) * map->ambient[on] ||
+       sky.fog_color.z != map->fog[on].z * (on ? 1 : .53f))
+      return false;
+   fw_light_values_t moon;
+   if (!fw_light_get(g->reg, grid->sky, &moon) || moon.effective.gain != (on ? 1 : .31f))
+      return false;
+   fw_light_t sources[LAMP_COUNT];
+   for (int i = 0; i < LAMP_COUNT; i++)
+   {
+      const Lamp *p = &map->lamps[i];
+      fw_light_values_t lamp;
+      bool enabled = on || !p->grid;
+      sources[i] = lighting_source(g, i);
+      if (!fw_light_get(g->reg, grid->lamps[i], &lamp) || !lamp.authored.enabled ||
+          lamp.effective.enabled != enabled || sources[i].intensity != (enabled ? p->intensity : 0) ||
+          sources[i].shadow_key != (unsigned)i + 1 || sources[i].cast_shadows != p->shadows ||
+          len(sub(sources[i].position, p->position)) > .00001f)
+         return false;
+   }
+   const Lodge *l = &g->sim->lodge;
+   for (int j = 0; j < l->nl; ++j)
+   {
+      int i = l->lights[j].source;
+      fw_instance_t glass = l->art[l->lights[j].box];
+      lighting_glass(&glass, i < 0 ? NULL : &sources[i], on);
+      if ((glass.tile == FW_SIGNAL) != (i < 0 ? on : sources[i].intensity > 0))
+         return false;
+   }
+   return true;
+}
+
+static void grid_checks(App *g)
+{
+   PowerGrid *grid = &g->sim->grid;
+   fw_query_t members = fw_entities_tagged(g->reg, (fw_placement_id_t){1}, grid->tag);
+   Id id;
+   int count = 0;
+   while (fw_query_next(&members, &id))
+      ++count;
+   CHECK(count == LAMP_COUNT + 1);
+   uint64_t start = fw_alloc_pos(g->game->level);
+   for (int roster = 1; roster <= 7; roster += 3)
+   {
+      build_lodge(g, roster);
+      for (int stage = POWER_MAINS; stage <= POWER_RESTORED; ++stage)
+      {
+         grid_set_stage(g, stage);
+         CHECK(grid_matches(g, stage == POWER_MAINS || stage == POWER_RESTORED));
+      }
+   }
+   grid_set_stage(g, POWER_MAINS);
+   CHECK(fw_alloc_pos(g->game->level) == start);
+   // A live change must reach rendering without changing the map or F12.
+   CHECK(fw_light_set_gain(g->reg, grid->lamps[1], .5f) == FW_COMPONENT_OK);
+   CHECK(lighting_source(g, 1).intensity == .5f * g->lighting.map.lamps[1].intensity);
+   CHECK(fw_light_clear_gain_override(g->reg, grid->lamps[1]) == FW_COMPONENT_OK);
+   CHECK(grid_matches(g, true));
+}
+
+static bool owns(const App *g, Id id, int kind, const void *record)
+{
+   fw_entity_ref_t ref = fw_entity_lookup(g->reg, id);
+   return ref.kind == kind && ref.object == record && fw_has_tag(g->reg, id, g->sim->tag[kind]) &&
+          fw_has_component(g->reg, id, g->sim->type[kind]) && fw_entity_in_placement(g->reg, id, (fw_placement_id_t){1});
+}
+
+static bool match_records(const App *g)
+{
+   const Simulation *s = g->sim;
+   if (!s->group.value || !owns(g, s->atv, ENTITY_ATV, &s->m.bike))
+      return false;
+   for (int i = 0; i < MAXP; ++i)
+   {
+      if (!s->m.player[i].joined)
+      {
+         if (s->pawn[i].value)
+            return false;
+         continue;
+      }
+      if (!owns(g, s->pawn[i], ENTITY_PLAYER, s->m.player + i) ||
+          !!fw_entity_lookup(g->reg, s->pawn[i]).body == g->guest)
+         return false;
+      const PlayerLinks *p = fw_component_read(g->reg, s->pawn[i], s->type[ENTITY_PLAYER]);
+      if (p->slot != (unsigned)i || p->generation != s->m.player[i].generation)
+         return false;
+   }
+   for (int i = 0; i < ENEMIES; ++i)
+      if (!owns(g, s->botId[i], ENTITY_ROBOT, s->m.enemy + i) ||
+          !!fw_entity_lookup(g->reg, s->botId[i]).navigation == g->guest)
+         return false;
+   for (int i = 0; i < PROPS; ++i)
+   {
+      Id id = fw_entity_find_authored(g->reg, (fw_placement_id_t){1}, g->map->propIds[i]);
+      fw_entity_ref_t ref = fw_entity_lookup(g->reg, id);
+      if (id.value != s->furn[i].id.value || ref.object != &s->furn[i] || !!ref.body == g->guest)
+         return false;
+   }
+   return true;
+}
+
+static int compare_times(const void *a, const void *b)
+{
+   uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+   return (x > y) - (x < y);
+}
+
+// Timings are diagnostic. Verify the checksum, allocation high-water marks
+// and handle lifetimes without setting a machine-specific speed threshold.
+static void pool_checks(App *g)
+{
+   Simulation *s = g->sim;
+   CHECK(match_records(g));
+   unsigned available = fw_entity_registry_available(g->reg);
+   const Round shot = {.dir = {0, 0, -1}, .gun = PISTOL, .owner = 0, .left = 50};
+   uint64_t level = 0, engine = 0, elapsed[31], reads[31];
+   for (int pass = -1; pass < COUNT(elapsed); ++pass)
+   {
+      uint64_t start = fw_monotonic_ns();
+      for (int i = 0; i < DROPS; ++i)
+         set_drop(g, i, (Drop){.gear = equip(CORE), .serial = spawn_serial(g), .owner = 0});
+      for (int i = 0; i < FIELDS; ++i)
+         set_area(g, i, (Field){.type = FIRE, .time = 2, .owner = 0, .serial = spawn_serial(g)});
+      bool spawned = true;
+      for (int i = 0; i < BULLETS; ++i)
+         spawned &= fire_round(g, shot);
+      CHECK(spawned);
+      uint64_t filled = fw_monotonic_ns();
+      if (pass < 0)
+      {
+         CHECK(!fire_round(g, shot) && s->m.shotPages == 255);
+         CHECK(available - fw_entity_registry_available(g->reg) == BULLETS + FIELDS + DROPS);
+         CHECK(owns(g, s->pool.shots[255], ENTITY_SHOT, &s->round[255]));
+         CHECK(owns(g, s->pool.fields[0], ENTITY_AREA, s->m.area));
+         CHECK(owns(g, s->pool.drops[0], ENTITY_LOOT, s->m.loot));
+         Id stale = s->pool.drops[0];
+         CHECK(drop_item(g, equip(CORE), ZERO, ZERO, -1, false));
+         CHECK(s->pool.drops[0].value != stale.value && !fw_entity_lookup(g->reg, stale).object);
+         stale = s->pool.shots[64];
+         set_round(g, 64, (Round){0});
+         CHECK(fire_round(g, shot) && !fw_entity_lookup(g->reg, stale).object);
+         CHECK(attack_owner(g, s->pool.shots[64], ENTITY_SHOT) == 0);
+         fw_query_t q = fw_entities_tagged_with(g->reg, (fw_placement_id_t){1}, s->tag[ENTITY_SHOT], s->type[ENTITY_SHOT]);
+         Id id;
+         unsigned count = 0;
+         while (fw_query_next(&q, &id))
+            count++;
+         CHECK(count == BULLETS);
+      }
+      else
+      {
+         uint64_t checksum = 0;
+         for (int repeat = 0; repeat < 64; repeat++)
+            for (int i = 0; i < BULLETS; i++)
+            {
+               const SpawnLinks *a = fw_component_read(g->reg, s->pool.shots[i], s->type[ENTITY_SHOT]);
+               checksum += a->slot + a->type;
+            }
+         reads[pass] = fw_monotonic_ns() - filled;
+         CHECK(checksum == 64ull * BULLETS * ((BULLETS - 1) + 2 * PISTOL) / 2);
+      }
+      uint64_t cleanup = fw_monotonic_ns();
+      for (int i = 0; i < DROPS; ++i)
+         set_drop(g, i, (Drop){0});
+      for (int i = 0; i < FIELDS; ++i)
+         set_area(g, i, (Field){0});
+      for (int i = 0; i < BULLETS; ++i)
+         set_round(g, i, (Round){0});
+      drain_removals(g);
+      if (pass < 0)
+      {
+         level = fw_alloc_pos(g->game->level);
+         engine = fw_alloc_pos(g->game->engine);
+      }
+      else
+         elapsed[pass] = filled - start + (fw_monotonic_ns() - cleanup);
+   }
+   CHECK(fw_entity_registry_available(g->reg) == available && !s->m.shotPages);
+   CHECK(fw_alloc_pos(g->game->level) == level && fw_alloc_pos(g->game->engine) == engine);
+   qsort(reads, COUNT(reads), sizeof(*reads), compare_times);
+   qsort(elapsed, COUNT(elapsed), sizeof(*elapsed), compare_times);
+   double n = BULLETS * 64.;
+   printf("Entity pools: %d slots, 31 passes, no arena growth. Median/p95 read %.2f/%.2f ns, fill + drain %.2f/%.2f us\n",
+          DROPS + FIELDS + BULLETS, reads[15] / n, reads[29] / n, elapsed[15] / 1e3, elapsed[29] / 1e3);
+}
+
 
 static void furniture_checks(App *g)
 {
@@ -151,6 +347,8 @@ static void furniture_checks(App *g)
    for (int j = 0; j < 4; j++)
       interact(g, 0);
    CHECK(p->hold == 3);
+   sync_actors(g);
+   CHECK(player_links(g, 0)->carried.value == g->sim->furn[2].id.value);
    mate->pos = p->pos;
    mate->yaw = p->yaw;
    mate->pitch = p->pitch;
@@ -285,7 +483,7 @@ static void trade_checks(App *g)
    Player *p = m->player;
    m->balance = 40;
    p->pos = v(3.45, .91, -1);
-   aim(p, STORE);
+   aim(p, g->map->controls[CONTROL_STORE]);
    interact(g, 0);
    CHECK(!offer_error(m, p, AMMO));  // Support starts with one empty bonus pocket.
    CHECK(buy(g, p, AMMO) && reserve(p, held(p)) == 35);
@@ -347,19 +545,19 @@ static void inventory_checks(App *g)
    Cmd *c = g->sim->cmd;
    CHECK(m->count == 2 && mate->hp == 5 && held(mate)->type == AXE);
    p->pos = v(2, .9, -12.9);
-   aim(p, BREAKER);
+   aim(p, g->map->controls[CONTROL_BREAKER]);
    c->actions = USE;
-   m->power = 1;
+   grid_set_stage(g, POWER_BREAKER);
    interact(g, 0);
-   CHECK(m->power == 2);
+   CHECK(m->power == POWER_GENERATOR && !g->sim->grid.powered);
    p->pos = v(3, .9, -21.5);
-   aim(p, GENERATOR);
+   aim(p, g->map->controls[CONTROL_GENERATOR]);
    interact(g, 0);
-   CHECK(m->power == 3 && m->balance == 2);
+   CHECK(m->power == POWER_RESTORED && m->balance == 2 && g->sim->grid.powered);
    interact(g, 0);
    CHECK(m->balance == 2);
    p->pos = v(3.45, .9, -1);
-   aim(p, STORE);
+   aim(p, g->map->controls[CONTROL_STORE]);
    interact(g, 0);
    CHECK(p->action == ACT_SHOP);
    CHECK(buy(g, p, FRAG));
@@ -577,7 +775,7 @@ static void enemy_checks(App *g)
    mate->pos = v(0, .9, -3);
    advance_enemies(g, 1);
    CHECK(r->timer > 0);
-   m->area[0] = (Field){v(-2, .9, -3), 10, SMOKE, 0};
+   m->area[0] = (Field){.pos = {-2, .9, -3}, .time = 10, .type = SMOKE};
    advance_enemies(g, 18);
    CHECK(!r->timer && mate->hp == 5);
    m->area[0] = (Field){0};
@@ -626,7 +824,7 @@ static void enemy_checks(App *g)
    advance_enemies(g, 1);
    CHECK(r->timer > 0);
    p->pos = v(-1.4, .9, 16.68);
-   m->area[0] = (Field){p->pos, 10, SMOKE, 0};
+   m->area[0] = (Field){.pos = p->pos, .time = 10, .type = SMOKE};
    advance_enemies(g, 39);
    CHECK(!r->hp && p->hp == 4 && mate->hp == 2 && p->kills == 1 && m->loot[1].gear.type == CORE);
    m->area[0] = (Field){0};
@@ -849,7 +1047,8 @@ void test_tick(App *g)
             g->sim->local.actions = STOP;
             break;
          case 5:
-            CHECK(m->phase == LOBBY && !g->sim->world);
+            CHECK(m->phase == LOBBY && !g->sim->world && !g->sim->group.value);
+            CHECK(fw_entity_registry_available(g->reg) == ENTITY_CAPACITY - LAMP_COUNT - 1);
             m->player[1] = (Player){0};
             g->sim->local.actions = FREE | TOOL;
             break;
@@ -888,7 +1087,8 @@ void test_tick(App *g)
    {
       case 1:
       {
-         CHECK(network_checks(g->map));
+         grid_checks(g);
+         CHECK(network_checks(g));
          CHECK(weapon_motion_checks());
          CHECK(check_sights());
          for (int library = 0; library < 2; library++)
@@ -929,6 +1129,7 @@ void test_tick(App *g)
       }
       case 2:
          CHECK(g->sim->world && m->phase == PREP && p->hp == 6 && held(p)->type == PISTOL);
+         pool_checks(g);
          const char *driver = getenv("SDL_AUDIODRIVER");
          if (driver && !strcmp(driver, "dummy"))
             audio_checks(g);
@@ -1001,7 +1202,7 @@ void test_tick(App *g)
          CHECK(m->wave == 2 && left(g) == 4);
          break;
       case 310:
-         CHECK(m->power == 1);
+         CHECK(m->power == POWER_BREAKER && m->powerTick == 300 && !g->sim->grid.powered);
          for (int i = 0; i < 4; i++)
             damage_bot(g, i, 12, 0);
          break;
@@ -1138,6 +1339,12 @@ void continuity_check(App *g)
    Match *m = &g->sim->m;
    Player *p = m->player + 1, *fresh = p + 1;
    CHECK(g->sim->now < 3600);
+   if (m->phase && p->joined)
+   {
+      if (!g->testPawn.value)
+         g->testPawn = g->sim->pawn[1];
+      CHECK(g->testPawn.value && g->testPawn.value == g->sim->pawn[1].value);
+   }
    if (g->guest)
    {
       if (g->testStart)
@@ -1158,6 +1365,10 @@ void continuity_check(App *g)
       if (!g->connected)
          return;
       CHECK(m->count == 1 && g->sim->lodge.doors == 2);
+      // Neither guest repairs the grid. A late join or resume must apply
+      // the original outage, even if the guest missed the transition.
+      CHECK(g->sim->grid.powered == (m->ticks < 300));
+      CHECK(m->powerTick == (m->ticks < 300 ? 0u : 300u));
       if (g->sim->me == 1 && m->phase == WAVE && p->hp && !g->coopSteps)
       {
          g->sim->local.actions |= DOWN;
@@ -1165,6 +1376,7 @@ void continuity_check(App *g)
       }
       if (m->phase == BREAK && fresh->in && p->in && p->hp == 6 && fresh->hp == 6)
       {
+         CHECK(match_records(g));
          Player *local = self(g);
          CHECK(local->role == SUPPORT && held(local)->type == PISTOL);
          CHECK(local->shots == (g->sim->me == 1) && local->kills == (g->sim->me == 1));
@@ -1199,6 +1411,10 @@ void continuity_check(App *g)
       printf("Waiting for late player\n");
       return;
    }
+   // Check the inventory through the shove while this player owns the
+   // seat. A final departure must destroy it, unlike a reservation.
+   if (g->coopSteps >= 8 && fresh->in)
+      CHECK(held(fresh)->type == PISTOL);
    switch (g->coopSteps)
    {
       case 0:
@@ -1258,6 +1474,7 @@ void continuity_check(App *g)
          m->bike = (Quad){.pos = {1.28f, .60f, 2.0f}, .grounded = true};
          // Make room for the returning guest's partially spent pistol.
          m->player[0].gear[0] = equip(AXE);
+         CHECK(match_records(g));
          CHECK(fresh->hp == 6 && held(fresh)->ammo == 7 && !fresh->kills && !fresh->gear[2].type);
          printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
          g->testStart = g->sim->now;
@@ -1276,12 +1493,13 @@ void continuity_check(App *g)
          CHECK(g->sim->now - g->testStart < 100);
          break;
       default:
-         if (g->sim->now - g->testStart > 100)
+         CHECK(g->sim->now - g->testStart < 300);
+         if (g->sim->now - g->testStart > 100 && !fresh->joined)
          {
             CHECK(held(self(g))->type == PISTOL && held(self(g))->ammo == 6);
             printf("Host picked up the guest's six-round pistol\n");
-            CHECK(m->bike.pos.x > 2 && held(fresh)->type == PISTOL);
-            printf("Guest ATV shove preserved inventory\n");
+            CHECK(m->bike.pos.x > 2 && !g->sim->pawn[2].value);
+            printf("Guest ATV shove preserved inventory and departure released the seat\n");
             fw_game_exit(g->game, 0);
          }
    }
@@ -1318,6 +1536,7 @@ void coop_check(App *g)
       return;
    if (!m->phase)
    {
+      CHECK(!g->sim->group.value);
       if (g->guest)
       {
          if (!p->ready && g->readyRun != m->run + 1)
@@ -1349,6 +1568,7 @@ void coop_check(App *g)
       if (!g->testStart)
       {
          g->testStart = g->sim->now;
+         CHECK(match_records(g));
          int kills = 0, shots = 0;
          for (int i = 0; i < MAXP; i++)
          {
@@ -1442,7 +1662,7 @@ void coop_check(App *g)
       {
          if (t >= 20 && t < 65 && !(g->coopSteps & 1))
          {
-            face(g, STORE);
+            face(g, g->map->controls[CONTROL_STORE]);
             g->sim->local.buy = FRAG;
             g->coopSteps |= 1;
          }

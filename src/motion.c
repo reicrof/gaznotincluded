@@ -549,7 +549,7 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
    if (!p->hp || p->hold || p->seat == 1)
       return;
    fw_alloc_t *f = g->game->frame;
-   Models m = {.g = g, .capacity = 32, .frame = f, .poses = fw_alloc_push_struct_array(f, Pose3, 32)};
+   Models m = {.g = g, .owner = g->sim->pawn[g->sim->me], .capacity = 32, .frame = f, .poses = fw_alloc_push_struct_array(f, Pose3, 32)};
    fw_view_t *overlay = fw_alloc_push_struct(f, fw_view_t);
    *overlay = *view;
    overlay->near_clip = .015f;
