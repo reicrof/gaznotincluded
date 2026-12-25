@@ -30,17 +30,35 @@ Start a solo game and press **F12**. Solo play pauses while you edit. In multipl
 1. Open **Lighting → Room** in the right dock. Drag **Powered** or **Blackout** to adjust the ambient brightness. The preview switches to the state you edit. **Game** follows the match, and **On** and **Off** let you compare the two states without changing electricity or spending cores.
 2. Tune **Moonlight** and **Fog density** for both states. The fog color sliders apply to the state shown in the preview. Scroll over a slider for fine adjustments.
 3. Under **Lamps**, select one of the 18 sources from the list, click its dot in the scene, or use the arrows. Click its name in the right dock to focus the camera. Edit intensity, radius, position and color. Position moves the light source. The brackets and fixtures stay in place.
-4. Choose **Save locally** or press **Ctrl+S** to keep a personal copy. The toolbar **Save** also saves lighting locally. Press **F12** to return to play. The grid preview ends on exit. **Revert** returns to the active save. **Map defaults** previews the map's lighting. **Load local** brings back a personal copy when one exists.
+4. Open **Power** to choose **Grid** or **Always on** for the selected lamp. Toggle **Shadows** and **Grid flicker** independently. **Pulse** controls the amplitude of the brightness cycle. **Sway** moves the source along its local X axis. Rates use radians per second and phase uses radians. The Power page previews pulse and sway while the solo match stays paused.
+5. Choose **Save locally** or press **Ctrl+S** to keep a personal copy. The toolbar **Save** also saves lighting locally. Press **F12** to return to play. The grid preview ends on exit. **Revert** returns to the active save. **Map defaults** previews the map's lighting. **Load local** brings back a personal copy when one exists.
 
 ### Ship the lighting with the map
 
 1. Run `zig build solo` in the source checkout and press **F12 → Lighting**. To publish an earlier personal save, click **Load local** first. Review both grid states.
-2. Click **Save map defaults**. This writes the whole preview to [maps/grenville.lighting](maps/grenville.lighting), including both ambient brightness levels and fog colors, moonlight, fog density and all 18 sources. The preview power switch stays temporary. The file is ready to commit with the map.
+2. Click **Save map defaults**. This updates [maps/grenville.glb](maps/grenville.glb) with both ambient brightness levels and fog colors, moonlight, fog density, and the settings for all 18 lamps. The preview power switch stays temporary. Grenville reopens the latest GLB, preserves unrelated edits, validates the result and replaces the file atomically. If another editor changed the lighting, restart before publishing.
 3. Run `zig build package`. This validates the map file and includes it in `dist/Grenville-linux-x86_64.tar.gz`. Lighting edits alone require no recompilation. The packaged game has personal saves only.
 
-Each map save creates a new revision. Everyone starts that revision with the published lighting, including returning players. A personal save made for this exact map file applies on later launches until the map changes. Older personal saves remain available through **Load local**.
+Personal saves follow the lighting. Moving furniture, editing walls or reordering nodes keeps a compatible override active. Changing a lamp transform, circuit, animation, shadows or environment settings starts players on the new defaults. **Load local** can still import a previous save, including saves from before the GLB migration.
 
 The source build and Linux package share `$XDG_DATA_HOME/Grenville/GazNotIncluded/lighting.txt`, normally `~/.local/share/Grenville/GazNotIncluded/lighting.txt`. An unsaved draft stays available in F12 until you quit. The **Inspector** tab provides Fieldwork's separate marker tools. A light created through **+ Entity** stays in the local marker layer and only appears in the editor.
+
+### Map contents
+
+The single scene in `maps/grenville.glb` uses six untransformed groups. Keep the group names and the fixture names stable. Coordinates use metres with Y up. The game reads these nodes at startup, including on headless hosts.
+
+| Group | What the game reads |
+| --- | --- |
+| Geometry | Unit box instances with position, tilt, yaw, dimensions, tint, surface and fixture link. |
+| Colliders | Static box shapes for physics and navigation. Geometry and collider nodes use a `layouts` mask. Bits 1, 2 and 4 select teams of 1–3, 4–6 and 7–10 respectively. A value of 7 selects all layouts. |
+| Props | Scenery references to reusable meshes in `assets/grenville.glb` and stable slots for 44 movable props. |
+| SpawnPoints | Ten player start positions indexed by slot. |
+| Lighting | Named point markers use `grenville_light` and string properties for light color, intensity, radius, shadows, circuit and animation. Grenville submits each active light once. The renderer never receives a second static copy. |
+| Environment | Powered and Blackout hold ambient multipliers and fog colors. Moonlight holds direction, color and intensity. Fog holds density. Weather, grid transitions and moving shadows run during play. |
+
+Keep player starts and movable prop centers within ±44 m on X and Z and 0–15 m on Y. Each movable prop dimension must be between 0.05 and 10 m.
+
+Run `zig-out/bin/grenville --check-lighting maps/grenville.glb` to validate the scene and lighting before packaging.
 
 ## Weapons, supplies and transport
 

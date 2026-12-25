@@ -53,6 +53,8 @@ static bool init(fw_game_t *game)
    g->hover = -1;
    g->sfx = g->uiVol = g->nameSize = 1;
    preferences(g, false);
+   if (!lodge_load(g))
+      return false;
    char lighting_path[1024] = {0};
    if (!g->opts.headless)
       fw_game_preferences_path("Grenville", "GazNotIncluded", "lighting.txt", lighting_path, sizeof lighting_path);
@@ -163,7 +165,12 @@ static void update(fw_game_t *game, bool paused)
    App *g = game->state;
    // Freeze the solo scene for comparisons. A network session must keep ticking.
    if (g->lighting.open && !g->net)
+   {
+      // Preview pulse and sway without advancing the match or the weather.
+      if (g->lighting.page == LIGHT_POWER && !g->lighting.inspector)
+         g->lighting.previewTime += DT;
       return;
+   }
    g->now++;
    g->effectTick++;
    g->time += DT;
@@ -334,7 +341,7 @@ int main(int argc, char **argv)
    {
       if (lighting_check_map(argv[2]))
          return 0;
-      fprintf(stderr, "Missing or invalid Grenville lighting file: %s\n", argv[2]);
+      fprintf(stderr, "Missing or invalid Grenville map GLB: %s\n", argv[2]);
       return 1;
    }
    Launch o = {.port = 42000, .clients = 1};

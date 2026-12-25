@@ -328,6 +328,13 @@ typedef struct
    float scale[620], angle[620];
    int nm;
 } Lodge;
+
+typedef struct
+{
+   Lodge layouts[3]; // Two, three or four entrances, selected by the starting roster.
+   Furniture props[PROPS];
+   V spawn[MAXP];
+} LodgeMap;
 typedef struct
 {
    int what, index, part;
@@ -432,10 +439,18 @@ enum
    GRID_ON,
    GRID_OFF
 };
+enum
+{
+   LIGHT_ROOM,
+   LIGHT_LAMPS,
+   LIGHT_POWER
+};
 typedef struct
 {
    V position, color;
    float intensity, radius;
+   float pulse, frequency, phase, sway, swayFrequency;
+   bool grid, flicker, shadows;
 } Lamp;
 typedef struct
 {
@@ -445,12 +460,22 @@ typedef struct
 } LightSettings;
 typedef struct
 {
+   V right, direction;
+} LampAxes;
+typedef struct
+{
+   LampAxes lamps[LAMP_COUNT];
+   V moonColor, moonDirection;
+} LightRig;
+typedef struct
+{
    LightSettings map, local, saved, draft;
+   LightRig rig;
    char path[1024], source[4096];
    uint64_t mapHash;
-   unsigned revision;
-   bool open, inspector, lamps, hasLocal;
-   int preview, selected, drag;
+   bool open, inspector, hasLocal;
+   int page, preview, selected, drag;
+   float previewTime;
    const char *status;
 } Lighting;
 
@@ -487,6 +512,7 @@ typedef struct
    Id pawn[MAXP];
    Furniture furn[PROPS];
    V grip[MAXP];
+   const LodgeMap *map;
    Lodge lodge;
    Match m;
    Cmd cmd[MAXP], local;
@@ -536,7 +562,8 @@ typedef struct
    unsigned readyRun;
    unsigned testStart;
 } App;
-extern const LightSettings lighting_defaults;
+bool lodge_load(App *g);
+uint64_t lighting_hash(const LightSettings *s, const LightRig *rig);
 extern const char *const lamp_names[LAMP_COUNT];
 void lighting_init(Lighting *lighting, const char *path);
 bool lighting_save(Lighting *lighting);
@@ -679,7 +706,7 @@ V walk_velocity(Player *p, const Cmd *c);
 void client_tick(App *g, Cmd c);
 void reconcile(App *g, uint64_t ack, bool snap);
 void local_flash(App *g, Player *p);
-bool network_checks(void);
+bool network_checks(const LodgeMap *map);
 void defense_check(App *g);
 void coop_check(App *g);
 void continuity_check(App *g);

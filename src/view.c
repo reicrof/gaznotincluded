@@ -306,8 +306,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
        .ambient = mul(lit ? v(.132, .172, .259) : v(.018, .034, .067), lights->ambient[lit]),
        .sun =
            {.type = FW_LIGHT_SUN,
-            .direction = {-.26, -.63, -.74},
-            .color = {.54, .68, .95},
+            .direction = g->lighting.rig.moonDirection,
+            .color = g->lighting.rig.moonColor,
             .intensity = lights->moon * (lit ? 1 : .31f) * (.39 + .072 * sinf(g->time * .19f) - .17f * gust(g->time)),
             .cast_shadows = true},
        .night = true,
@@ -384,15 +384,12 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
           (Pose3){p.pos, axis(p, v(d.x, 0, 0)), axis(p, up(d.y)), axis(p, v(0, 0, d.z)), {0}});
    }
    float flicker = 1;
-   if (lit)
-   {
-      if (!g->lighting.open && m->phase && m->ticks >= 252 && m->ticks < 300)
-         flicker = .22f + .78f * noise(m->ticks / 5);
-      for (int i = 0; i < LAMP_COUNT; i++)
-         if (lights->lamps[i].intensity > 0)
-            s->lamp[s->l++] = lighting_lamp(g, i, flicker);
-   }
-   else
+   if (lit && !g->lighting.open && m->phase && m->ticks >= 252 && m->ticks < 300)
+      flicker = .22f + .78f * noise(m->ticks / 5);
+   for (int i = 0; i < LAMP_COUNT; i++)
+      if ((lit || !lights->lamps[i].grid) && lights->lamps[i].intensity > 0)
+         s->lamp[s->l++] = lighting_lamp(g, i, flicker);
+   if (!lit)
    {
       V control = m->power == 2 ? GENERATOR : BREAKER;
       lamp(s, add(control, v(0, .28, .85)), v(1, .108, .03), .29f + .23f * sinf(g->time * 4), 2.85);

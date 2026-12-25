@@ -1,383 +1,447 @@
 #include "grenville.h"
+#include <fieldwork/editor_document.h>
+#include <sys/stat.h>
 
-static V wood(float k)
+// One authored scene. The game submits instances and live lights itself,
+// never a second copy of the imported map's draw list.
+enum { GEOMETRY, COLLIDERS, PROPS_GROUP, SPAWNS, LIGHTING, ENVIRONMENT, GROUPS };
+static const char *const groups[] = {"Geometry", "Colliders", "Props", "SpawnPoints", "Lighting", "Environment"};
+enum { BLACKOUT, POWERED, MOON, FOG, ENV_COUNT };
+static const char *const env_names[] = {"Blackout", "Powered", "Moonlight", "Fog"};
+
+typedef struct
 {
-   return mul(v(.56, .269, .116), k);
+   LightSettings defaults;
+   LightRig rig;
+   EditableMarker *lamps[LAMP_COUNT], *environment[ENV_COUNT];
+   uint64_t hash;
+} MapLighting;
+
+static bool property(const cgltf_node *node, const char *key, char text[128])
+{
+   fw_map_marker_t marker = {.extras_json = node->extras.data};
+   return fw_map_marker_string(&marker, key, text, 128) == FW_MAP_STRING;
 }
-static void box(Lodge *l, V p, V s, V color, int tile, float a, float yaw)
+
+static bool number(const cgltf_node *node, const char *key, float *out)
 {
-   assert(l->n < COUNT(l->art));
-   l->art[l->n++] = (fw_instance_t){p, a, s, yaw, color, tile};
+   char text[128], *end;
+   if (!property(node, key, text))
+      return false;
+   *out = strtof(text, &end);
+   return end != text && !*end && isfinite(*out);
 }
-static void solid(Lodge *l, V p, V s, float tilt)
+
+static bool integer(const cgltf_node *node, const char *key, int min, int max, int *out)
 {
-   assert(l->ns < COUNT(l->solid));
-   l->solid[l->ns++] = (Wall){p, s, tilt};
+   float n;
+   if (!number(node, key, &n) || n < min || n > max || n != floorf(n))
+      return false;
+   *out = (int)n;
+   return true;
 }
-static void part(Lodge *l, int n, V p, float size, float yaw)
+
+static bool triple(const cgltf_node *node, const char *key, V *out)
 {
-   int k = l->nm++;
-   assert(k < COUNT(l->mesh));
-   l->mesh[k] = n;
-   l->xyz[k] = p;
-   l->scale[k] = size;
-   l->angle[k] = yaw;
+   char text[128], tail;
+   return property(node, key, text) && sscanf(text, "%f %f %f %c", &out->x, &out->y, &out->z, &tail) == 3 &&
+          isfinite(out->x) && isfinite(out->y) && isfinite(out->z);
 }
-static V along(bool side, float t, float y, float z)
+
+static V column(const float *m)
 {
-   return side ? v(z, y, t) : v(t, y, z);
+   return v(m[0], m[1], m[2]);
 }
-static void panel(Lodge *l, bool side, float z, float t, float w, float y, float h, int shutter)
+
+// A source may use TRS or the matrix form written by Fieldwork. Lodge boxes
+// support X tilt followed by Y yaw. Reject shear or roll instead of dropping it.
+static bool box_transform(const cgltf_node *node, fw_instance_t *box)
 {
-   if (w <= 0 || h <= 0)
-      return;
-   solid(l, along(side, t, y + h / 2, z), along(side, w, h, .31f), 0);
-   // A recessed backing keeps bright mist from leaking through plank joints.
-   box(l, along(side, t, y + h * .5f, z), along(side, w, h, .27f), wood(.21f), FW_CONCRETE, 0, 0);
-   int rows = (int)ceilf(h / .32f);
-   for (int i = 0; i < rows; i++)
-      box(l,
-          along(side, t, y + (i + .5f) * h / rows, z),
-          along(side, w, h / rows - .012f, .32f),
-          shutter ? v(.16, .27, .28) : wood(.62f + .24f * noise(l->n)),
-          FW_CONCRETE,
-          0,
-          0);
+   float m[16];
+   cgltf_node_transform_local(node, m);
+   V x = column(m), y = column(m + 4), z = column(m + 8);
+   box->center = column(m + 12);
+   box->size = node->has_matrix ? v(len(x), len(y), len(z)) : column(node->scale);
+   V size = box->size;
+   if (!(size.x > 0 && size.y > 0 && size.z > 0) || len(size) > 500 || len(box->center) > 500)
+      return false;
+   box->yaw = atan2f(-x.z, x.x);
+   box->tilt = atan2f(-z.y / size.z, y.y / size.y);
+   fw_part_pose_t pose = fw_box_pose(*box);
+   return len(sub(x, pose.x)) < .0001f && len(sub(y, pose.y)) < .0001f && len(sub(z, pose.z)) < .0001f;
 }
-static void wall(Lodge *l, bool side, float z, float end, const float *gap, int n, const int *kind)
+
+// Three optional debug tables each add one top and two legs.
+enum { DEBUG_BOXES = 9 };
+
+static bool geometry(LodgeMap *map, const cgltf_node *node, bool collider)
 {
-   float prev = -end;
-   for (int i = 0; i <= n; i++)
+   fw_instance_t b = {0};
+   int layouts, tile, fixture = -2;
+   if (!node->mesh || !box_transform(node, &b) || !integer(node, "layouts", 1, 7, &layouts))
+      return false;
+   if (collider)
    {
-      float c = i < n ? gap[i] : end, w = i == n ? 0 : (kind[i] == 1 ? 1.55f : 1.34f);
-      panel(l, side, z, (prev + c - w) * .5f, c - w - prev, 0, 4.7, 0);
-      if (i == n)
-         break;
-      int k = kind[i];
-      float bottom = k == 2 ? 1.12f : 0;
-      if (k == 0)
-         panel(l, side, z, c, w * 2, 0, 3.22f, 1);
-      if (k == 2)
-         panel(l, side, z, c, w * 2, 0, bottom, 0);
-      panel(l, side, z, c, w * 2, 3.22f, 1.48f, 0);
-      for (int d = -1; d <= 1; d += 2)
-         box(l, along(side, c + d * w, 1.68, z), along(side, .19, 3.36, .54), wood(.32), FW_PANEL, 0, 0);
-      box(l, along(side, c, 3.32, z), along(side, w * 2 + .4, .22, .58), wood(1.14), FW_CONCRETE, 0, 0);
-      if (k == 2)
-         box(l, along(side, c, 1.1, z), along(side, w * 2, .14, .6), wood(1.18), FW_CONCRETE, 0, 0);
-      prev = c + w;
+      char type[128];
+      if (b.yaw != 0 || !property(node, "collision", type) || strcmp(type, "box"))
+         return false;
    }
+   else
+   {
+      if (!triple(node, "tint", &b.tint) || !integer(node, "tile", FW_CONCRETE, FW_SIGNAL, &tile) ||
+          !integer(node, "fixture", -2, LAMP_COUNT - 1, &fixture))
+         return false;
+      b.tile = tile;
+   }
+   // Preserve the original submission order within each roster variant.
+   for (int i = 0; i < COUNT(map->layouts); i++)
+   {
+      if (!(layouts & (1 << i)))
+         continue;
+      Lodge *l = &map->layouts[i];
+      if (collider)
+      {
+         if (l->ns >= COUNT(l->solid) - DEBUG_BOXES)
+            return false;
+         l->solid[l->ns++] = (Wall){b.center, b.size, b.tilt};
+      }
+      else
+      {
+         if (l->n >= COUNT(l->art) - DEBUG_BOXES)
+            return false;
+         if (fixture != -2)
+         {
+            if (l->nl == COUNT(l->lights))
+               return false;
+            l->lights[l->nl].box = l->n;
+            l->lights[l->nl++].source = fixture;
+         }
+         l->art[l->n++] = b;
+      }
+   }
+   return true;
 }
-static void place(App *g, int i, int kind, float x, float z, float angle)
+
+// Moving bodies and player starts must fit the routing grid. Scenery
+// and the static snow plane can extend beyond the playable area.
+static bool playable(V p)
 {
-   V size[] = {
-       {.56, 1, .57},
-       {1.92, .83, 1.05},
-       {.78, 1.1, .78},
-       {.79, .77, .8},
-       {1.4, 1.95, .48},
-       {2.17, 1, 1.01},
-       {1.16, .68, 4.1},
-       {2, 1, 1},
-       {.98, .16, .22}};
-   V s = size[kind];
-   Furniture *f = &g->furn[i];
-   *f = (Furniture){.pos = v(x, s.y * .5 + .01, z), .size = s, .kind = kind, .yaw = angle};
-   g->m.prop[i] = (Pose){f->pos, {0, sinf(angle / 2), 0, cosf(angle / 2)}};
+   return fabsf(p.x) <= 44 && fabsf(p.z) <= 44 && p.y >= 0 && p.y <= 15;
 }
+
+static bool prop(LodgeMap *map, const cgltf_node *node)
+{
+   fw_instance_t b = {0};
+   int part, kind, slot;
+   char value[128];
+   if (!box_transform(node, &b) || b.tilt != 0)
+      return false;
+   if (property(node, "part", value))
+   {
+      if (!integer(node, "part", 14, 31, &part) || b.size.x != b.size.y || b.size.x != b.size.z)
+         return false;
+      for (int i = 0; i < COUNT(map->layouts); i++)
+      {
+         Lodge *l = &map->layouts[i];
+         if (l->nm == COUNT(l->mesh))
+            return false;
+         int k = l->nm++;
+         l->mesh[k] = part;
+         l->xyz[k] = b.center;
+         l->scale[k] = b.size.x;
+         l->angle[k] = -b.yaw;
+      }
+      return true;
+   }
+   if (!integer(node, "kind", CHAIR, LOG, &kind) || !integer(node, "slot", 0, PROPS - 1, &slot) ||
+       map->props[slot].size.x || !playable(b.center) ||
+       b.size.x < .05f || b.size.y < .05f || b.size.z < .05f ||
+       b.size.x > 10 || b.size.y > 10 || b.size.z > 10)
+      return false;
+   map->props[slot] = (Furniture){.pos = b.center, .size = b.size, .kind = kind, .yaw = b.yaw};
+   return true;
+}
+
+static bool read_lamp(MapLighting *lights, const cgltf_node *node, EditableMarker *m)
+{
+   char name[128], value[128];
+   strcpy(name, m->name);
+   for (char *p = name; *p; p++)
+      if (*p == '_')
+         *p = ' ';
+   int i = 0;
+   while (i < LAMP_COUNT && strcmp(lamp_names[i], name))
+      i++;
+   if (i == LAMP_COUNT || lights->lamps[i] || !property(node, "grenville_light", value) || strcmp(value, "point"))
+      return false;
+   lights->lamps[i] = m;
+   Lamp *p = &lights->defaults.lamps[i];
+   LampAxes *r = &lights->rig.lamps[i];
+   p->position = column(m->local + 12);
+   r->right = unit(column(m->local));
+   r->direction = mul(unit(column(m->local + 8)), -1);
+   int shadows, flicker;
+   if (!triple(node, "light_color", &p->color) || !number(node, "intensity", &p->intensity) ||
+       !number(node, "radius", &p->radius) || !integer(node, "shadows", 0, 1, &shadows) ||
+       !integer(node, "flicker", 0, 1, &flicker) || !number(node, "pulse", &p->pulse) ||
+       !number(node, "frequency", &p->frequency) || !number(node, "phase", &p->phase) ||
+       !number(node, "sway", &p->sway) || !number(node, "sway_frequency", &p->swayFrequency) ||
+       !property(node, "circuit", value) || (strcmp(value, "grid") && strcmp(value, "always")))
+      return false;
+   p->grid = !strcmp(value, "grid");
+   p->shadows = shadows;
+   p->flicker = flicker;
+   return len(r->right) > .99f && len(r->direction) > .99f && fabsf(dot(r->direction, r->right)) < .0001f;
+}
+
+static bool environment(MapLighting *lights, const cgltf_node *node, EditableMarker *m)
+{
+   int i = 0;
+   while (i < ENV_COUNT && strcmp(env_names[i], m->name))
+      i++;
+   if (i == ENV_COUNT || lights->environment[i])
+      return false;
+   lights->environment[i] = m;
+   LightSettings *s = &lights->defaults;
+   if (i == MOON)
+   {
+      V *c = &lights->rig.moonColor;
+      return number(node, "intensity", &s->moon) && triple(node, "direction", &lights->rig.moonDirection) &&
+             len(lights->rig.moonDirection) > .01f && len(lights->rig.moonDirection) < 10 &&
+             triple(node, "light_color", c) && c->x >= 0 && c->y >= 0 && c->z >= 0 && len(*c) <= 4;
+   }
+   if (i == FOG)
+      return number(node, "density", &s->density);
+   return number(node, "ambient", &s->ambient[i]) && triple(node, "fog_color", &s->fog[i]);
+}
+
+static bool decode(EditorDocument *doc, LodgeMap *map, MapLighting *lights)
+{
+   bool seen[GROUPS] = {0}, spawn[MAXP] = {0};
+   const cgltf_scene *scene = doc->gltf->scenes;
+   for (size_t n = 0; n < scene->nodes_count; n++)
+   {
+      const cgltf_node *root = scene->nodes[n];
+      int group = 0;
+      while (group < GROUPS && (!root->name || strcmp(groups[group], root->name)))
+         group++;
+      if (group == GROUPS)
+         continue;
+      fw_instance_t origin = {0};
+      if (seen[group] || !box_transform(root, &origin) || len(origin.center) || origin.yaw || origin.tilt ||
+          len(sub(origin.size, v(1, 1, 1))) > .0001f)
+         return false;
+      seen[group] = true;
+      for (size_t k = 0; k < root->children_count; k++)
+      {
+         const cgltf_node *node = root->children[k];
+         EditableMarker *m = doc->markers[node - doc->gltf->nodes];
+         if (node->children_count || (group >= PROPS_GROUP && !m))
+            return false;
+         int slot;
+         switch (group)
+         {
+            case GEOMETRY:
+            case COLLIDERS:
+               if (!geometry(map, node, group == COLLIDERS))
+                  return false;
+               break;
+            case PROPS_GROUP:
+               if (!prop(map, node))
+                  return false;
+               break;
+            case SPAWNS:
+               if (!integer(node, "slot", 0, MAXP - 1, &slot) || spawn[slot])
+                  return false;
+               spawn[slot] = true;
+               map->spawn[slot] = column(m->local + 12);
+               break;
+            case LIGHTING:
+               if (!read_lamp(lights, node, m))
+                  return false;
+               break;
+            case ENVIRONMENT:
+               if (!environment(lights, node, m))
+                  return false;
+               break;
+         }
+      }
+   }
+   for (int i = 0; i < COUNT(map->layouts); ++i)
+   {
+      Lodge *l = &map->layouts[i];
+      if (!l->n || !l->ns || !l->nm)
+         return false;
+      l->doors = i + 2;
+      l->windows = 2 * (i + 1);
+   }
+   for (int i = 0; i < PROPS; ++i)
+      if (!map->props[i].size.x)
+         return false;
+   for (int i = 0; i < MAXP; ++i)
+      if (!spawn[i] || !playable(map->spawn[i]))
+         return false;
+   for (int i = 0; i < LAMP_COUNT; ++i)
+      if (!lights->lamps[i])
+         return false;
+   for (int i = 0; i < ENV_COUNT; ++i)
+      if (!lights->environment[i])
+         return false;
+   lights->hash = lighting_hash(&lights->defaults, &lights->rig);
+   return lights->hash != 0;
+}
+
+// Fieldwork stages and validates the GLB from the same bytes that will be
+// committed. Reopen on save so unrelated scene edits are retained.
+static bool stage(EditorFile *file, const char *path, EditorDocument *edits, LodgeMap *map, MapLighting *lights)
+{
+   char error[256];
+   if (!editor_file_stage(file, path, edits, error, sizeof error))
+   {
+      fprintf(stderr, "%s: %s\n", path, error);
+      return false;
+   }
+   if (!map)
+      map = fw_alloc_push_struct(file->document->arena, LodgeMap);
+   if (decode(file->document, map, lights))
+      return true;
+   fprintf(stderr, "%s: invalid lodge layout or lighting\n", path);
+   editor_file_close(file);
+   return false;
+}
+
+bool lighting_check_map(const char *path)
+{
+   EditorFile file;
+   MapLighting lights = {0};
+   if (!stage(&file, path, NULL, NULL, &lights))
+      return false;
+   editor_file_close(&file);
+   return true;
+}
+
+bool lodge_load(App *g)
+{
+   char path[4096];
+   struct stat info;
+   // Both paths are relative to this executable, even when a package is run from the source checkout.
+   bool author = fw_game_asset_path("map-source", path, sizeof path) && !stat(path, &info) && S_ISDIR(info.st_mode);
+   if (!fw_game_asset_path(author ? "map-source/grenville.glb" : "maps/grenville.glb", path, sizeof path))
+      return false;
+   LodgeMap *map = fw_alloc_push_struct(g->game->engine, LodgeMap);
+   MapLighting lights = {0};
+   EditorFile file;
+   if (!stage(&file, path, NULL, map, &lights))
+      return false;
+   g->map = map;
+   g->lighting.map = lights.defaults;
+   g->lighting.rig = lights.rig;
+   g->lighting.mapHash = lights.hash;
+   if (author)
+      strcpy(g->lighting.source, path);
+   editor_file_close(&file);
+   return true;
+}
+
+static bool scalar(EditorDocument *doc, EditableMarker *m, const char *key, float old, float value)
+{
+   if (old == value)
+      return true;
+   char text[32];
+   snprintf(text, sizeof text, "%.9g", value);
+   return editor_marker_property(doc, m, key, text);
+}
+
+static bool color(EditorDocument *doc, EditableMarker *m, const char *key, V old, V value)
+{
+   if (old.x == value.x && old.y == value.y && old.z == value.z)
+      return true;
+   char text[96];
+   snprintf(text, sizeof text, "%.9g %.9g %.9g", value.x, value.y, value.z);
+   return editor_marker_property(doc, m, key, text);
+}
+
+static bool apply_lighting(EditorDocument *doc, const MapLighting *lights, const LightSettings *s)
+{
+   // Preserve unedited properties, including fields beyond the inspector's editable limit.
+   const LightSettings *old = &lights->defaults;
+   for (int i = 0; i < LAMP_COUNT; i++)
+   {
+      EditableMarker *m = lights->lamps[i];
+      const Lamp *a = &old->lamps[i], *p = &s->lamps[i];
+      if (!scalar(doc, m, "intensity", a->intensity, p->intensity) ||
+          !scalar(doc, m, "radius", a->radius, p->radius) ||
+          !color(doc, m, "light_color", a->color, p->color) ||
+          (a->grid != p->grid && !editor_marker_property(doc, m, "circuit", p->grid ? "grid" : "always")) ||
+          !scalar(doc, m, "shadows", a->shadows, p->shadows) || !scalar(doc, m, "flicker", a->flicker, p->flicker) ||
+          !scalar(doc, m, "pulse", a->pulse, p->pulse) || !scalar(doc, m, "frequency", a->frequency, p->frequency) ||
+          !scalar(doc, m, "phase", a->phase, p->phase) || !scalar(doc, m, "sway", a->sway, p->sway) ||
+          !scalar(doc, m, "sway_frequency", a->swayFrequency, p->swayFrequency))
+         return false;
+      if (memcmp(&p->position, &a->position, sizeof p->position))
+      {
+         m->local[12] = p->position.x;
+         m->local[13] = p->position.y;
+         m->local[14] = p->position.z;
+         m->transformed = true;
+      }
+   }
+   for (int i = 0; i < 2; i++)
+      if (!scalar(doc, lights->environment[i], "ambient", old->ambient[i], s->ambient[i]) ||
+          !color(doc, lights->environment[i], "fog_color", old->fog[i], s->fog[i]))
+         return false;
+   return scalar(doc, lights->environment[MOON], "intensity", old->moon, s->moon) &&
+          scalar(doc, lights->environment[FOG], "density", old->density, s->density);
+}
+
+bool lighting_save_map(Lighting *l)
+{
+   EditorFile original, candidate;
+   MapLighting before = {0}, after = {0};
+   char error[256];
+   l->status = "Cannot save map defaults.";
+   uint64_t hash = lighting_hash(&l->draft, &l->rig);
+   if (!l->source[0] || !hash || !stage(&original, l->source, NULL, NULL, &before))
+      return false;
+   bool saved = false;
+   if (before.hash != l->mapHash)
+      l->status = "Map lighting changed. Restart first.";
+   else if (apply_lighting(original.document, &before, &l->draft) &&
+            stage(&candidate, l->source, original.document, NULL, &after))
+   {
+      saved = after.hash == hash && editor_file_commit(&candidate, error, sizeof error);
+      editor_file_close(&candidate);
+   }
+   editor_file_close(&original);
+   if (saved)
+   {
+      l->mapHash = hash;
+      l->map = l->saved = l->draft;
+      l->status = "Map saved. Run zig build package to ship.";
+   }
+   return saved;
+}
+
 void build_lodge(App *g, int count)
 {
    Lodge *l = &g->lodge;
-   *l = (Lodge){0};
-   int d = count <= 3 ? 2 : count <= 6 ? 3 : 4;
-   l->doors = d;
-   l->windows = 2 * (d - 1);
-   V stone = v(.39, .39, .42), iron = v(.13, .17, .2), snow = v(.71, .82, .92), gold = v(3.6, 1.48, .39);
-#define B(p, s, c) box(l, p, s, c, FW_CONCRETE, 0, 0)
-#define S(p, s, c)       \
-   do                    \
-   {                     \
-      solid(l, p, s, 0); \
-      B(p, s, c);        \
-   } while (0)
-#define L(id, p, s)                        \
-   do                                      \
-   {                                       \
-      assert(l->nl < COUNT(l->lights));    \
-      l->lights[l->nl].box = l->n;         \
-      l->lights[l->nl++].source = (id);    \
-      box(l, p, s, gold, FW_SIGNAL, 0, 0); \
-   } while (0)
-   S(v(0, -.35, 0), v(122, .5, 122), snow);
-   solid(l, v(0, -.105, 0), v(40, .21, 34), 0);
-   for (int i = 0; i < 80; i++)
-      B(v(i * .5 - 19.75, -.094, 0), v(.493, .19, 34), wood(.72 + .36 * noise(i)));
-   wall(l, false, 15, 18, (float[]){-12, 0, 12}, 3, (int[]){2, 1, 2});
-   wall(l, false, -15, 18, (float[]){-12, 0, 12}, 3, (int[]){d >= 3 ? 2 : 0, 1, d >= 3 ? 2 : 0});
-   for (int sign = -1; sign <= 1; sign += 2)
+   *l = g->map->layouts[count <= 3 ? 0 : count <= 6 ? 1 : 2];
+   memcpy(g->furn, g->map->props, sizeof g->furn);
+   for (int i = 0; i < PROPS; ++i)
    {
-      wall(l, true, 18 * sign, 15, (float[]){-9, 0, 9}, 3, (int[]){d == 4 ? 2 : 0, d >= 3 + (sign > 0) ? 1 : 0, 0});
-      wall(l, true, 7.4f * sign, 15, (float[]){-7, 7}, 2, (int[]){1, 1});
-      // Door into each outer room via the side gallery.
-      for (int z = -1; z <= 1; z += 2)
-         panel(l, false, 0, sign * (12.7 + z * 3.33), 3.94, 0, 4.65, 0);
-      // One layout drives the masonry plinths, timber, lamps and navigation.
-      // Leave the centerline of each entrance and both sightlines through the windows open.
-      float z = sign * 16.68f;
-      B(v(0, 4.39, z), v(36.55, .36, .41), wood(.39));
-      B(v(0, 4.61, z), v(36.7, .11, .49), wood(.83));
-      for (int side = -1; side <= 1; side += 2)
-         for (int j = 0; j < 5; j++)
-         {
-            float x = side * ((float[]){2.05, 6.41, 9.92, 14.12, 17.62})[j];
-            S(v(x, 2.33, z), v(.34, 3.92, .34), wood(.76));
-            S(v(x, .235, z), v(.56, .47, .56), stone);
-            B(v(x, .485, z), v(.605, .086, .605), mul(stone, 1.22));
-            B(v(x, .64, z), v(.383, .2, .383), iron);
-            B(v(x, 4.08, z), v(.48, .25, .47), wood(.51));
-            B(v(x, 3.9, z), v(.405, .105, .405), iron);
-            B(v(x, 2.26, z + sign * .171), v(.065, 2.97, .011), wood(.62));
-            for (int brace = -1; brace <= 1; brace += 2)
-            {
-               if (j == 4 && side == brace)
-                  continue;
-               box(l, v(x + .53 * brace, 3.79, z), v(.19, .19, 1.4), wood(.58), FW_CONCRETE, -brace * .74, PI * .5);
-            }
-            for (int band = 0; band < 2; band++)
-               for (int b = -1; b <= 1; b += 2)
-                  B(v(x + b * .107, band ? 3.895 : .64, z + sign * .204), v(.045, .045, .04), mul(stone, .93));
-            if (j == 0 || j == 3)
-            {
-               B(v(x, 3.12, z + sign * .285), v(.084, .19, .36), iron);
-               B(v(x, 2.89, z + sign * .46), v(.338, .064, .315), iron);
-               // Columns run west to east, with the north lamp first in each pair.
-               int column = j == 0 ? 1 : 0;
-               if (side > 0)
-                  column = 3 - column;
-               L(LAMP_PORCH + 2 * column + (sign > 0), v(x, 2.646, z + sign * .46), v(.25, .426, .213));
-               B(v(x, 2.4, z + sign * .46), v(.325, .065, .297), iron);
-               for (int b = -1; b <= 1; b += 2)
-                  B(v(x + .125 * b, 2.65, z + sign * .574), v(.029, .49, .035), iron);
-            }
-            B(v(x, 2.35, sign * 15.08), v(.265, 4.7, .56), wood(.38));
-         }
-      for (int j = -1; j <= 1; j += 2)
-      {
-         B(v(12 * j, 3.65, 15.29 * sign), v(3.52, .21, .6), wood(.44));
-         B(v(12 * j, 3.78, 15.29 * sign), v(3.57, .08, .62), snow);
-         B(v(12 * j, 1.145, 15.25 * sign), v(2.8, .045, .49), snow);
-      }
-      B(v(0, 3.87, 15.25 * sign), v(3.71, .86, .25), wood(.34));
-      B(v(0, 3.87, 15.39 * sign), v(3.53, .69, .06), v(.025, .091, .087));
-      for (int i = 0; i < 3; i++)
-         for (int dir = -1; dir <= 1; dir += 2)
-         {
-            float size = i == 1 ? .535 : .365;
-            box(l,
-                v(.54 * (i - 1) + dir * size * .29, 3.86, 15.433 * sign),
-                v(.047, .074, size),
-                v(1.9, .87, .24),
-                FW_CONCRETE,
-                dir * .92,
-                PI * .5);
-         }
-      for (int j = 0; j < 10; j++)
-      {
-         float x = sign * (j + .5f) * 1.8f, h = 4.65 * (1 - (j + .5f) * .1f);
-         // Close both gables and approximate the pitched underside in
-         // overlapping strips. The roof must stop steep drone recoil too.
-         float roof = 6.91f + (9.65f - fabsf(x)) * tanf(.254f);
-         solid(l, v(x, roof, 0), v(1.8f, .58f, 35.6f), 0);
-         for (int end = -1; end <= 1; end += 2)
-            solid(l, v(x, 4.7f + h * .5f, 15 * end), v(1.8f, h, .28f), 0);
-         B(v(x, 4.7f + h * .5f, 15 * sign), v(1.8, h, .28), wood(.65));
-         B(v(x, 4.7f + h * .5f, -15 * sign), v(1.8, h, .28), wood(.6));
-      }
-      box(l, v(sign * 9.65f, 6.91, 0), v(35.6, .36, 20.7), iron, FW_PANEL, sign * .254f, PI * .5f);
-      box(l, v(sign * 9.65f, 7.18, 0), v(35.5, .23, 20.7), snow, FW_CONCRETE, sign * .254f, PI * .5f);
-      for (int i = -4; i <= 4; i++)
-      {
-         box(l, v(sign * 9.2, 6.53, i * 4), v(.32, .34, 20.25), wood(.48), FW_CONCRETE, sign * .254f, PI * .5f);
-         B(v(sign * 7.34, 2.37, i * 3.5), v(.45, 4.74, .42), wood(.4));
-      }
-      if (sign > 0)
-         for (int i = -3; i <= 3; i++)
-         {
-            B(v(0, 4.64, i * 4.4), v(36.2, .32, .28), wood(.43));
-            B(v(0, 6.83, i * 4.4), v(.23, 4.3, .21), wood(.6));
-            if (i % 2 == 0)
-            {
-               B(v(0, 4.12, i * 4.4), v(.08, .9, .08), iron);
-               L(LAMP_HALL + 1 + i / 2, v(0, 3.7, i * 4.4), v(.54, .27, .54));
-            }
-         }
-      solid(l, v(45 * sign, 4, 0), v(2, 12, 92), 0);
-      solid(l, v(0, 4, 45 * sign), v(92, 12, 2), 0);
-      V ramp = v(sign * 26, .7, 6);
-      solid(l, ramp, v(4, .32, 7), -.24f);
-      box(l, ramp, v(4, .32, 7), wood(.9), FW_PANEL, -.24f, 0);
+      const Furniture *f = &g->furn[i];
+      g->m.prop[i] = (Pose){f->pos, {0, sinf(f->yaw / 2), 0, cosf(f->yaw / 2)}};
    }
-   // Central fieldstone hearth, chimney and brass surround.
-   S(v(-6.5, .21, 0), v(1.8, .42, 4.3), stone);
-   S(v(-7, 4.5, 0), v(.68, 9, 3.8), stone);
-   for (int i = 0; i < 17; i++)
-      for (int j = -2; j <= 2; j++)
-      {
-         if (abs(j) < 2 && i < 4)
-            continue;
-         B(v(-6.6 + noise(i + j * 32) * .1, i * .46 + .64, j * .79),
-           v(1.04, .435, .76),
-           mul(stone, .65 + noise(i * 5 + j) * .52));
-      }
-   B(v(-6.34, 2.32, 0), v(1.45, .22, 4.31), wood(.4));
-   for (int row = 0; row < 6; row++)
-      for (int col = -2; col <= 2; col++)
-         B(v(-6.59, .569 + row * .298, col * .472), v(.148, .279, .454), mul(stone, .16 + .15 * noise(5 * row + col)));
-   for (int k = 0; k < 26; k++)
-      box(l,
-          v(-6.21 + .47 * noise(k), .44, .998 * (2 * noise(123 + k) - 1)),
-          v(.081, .041, .046),
-          v(2.6, .23, .013),
-          FW_SIGNAL,
-          0,
-          k * .31);
-
-   S(v(5.56, 1.12, -1), v(.97, 2.24, 1.52), iron);
-   box(l, STORE, v(.31, .93, 1.21), v(1.21, .29, 3.2), FW_SIGNAL, 0, 0);
-   B(v(4.97, 1.31, -1), v(.24, .61, .93), v(.05, .02, .09));
-   S(v(4.8, .53, 1), v(1.05, 1.06, 1.1), wood(.45));
-   box(l, BUTTON, v(.48, .18, .51), v(4, .04, .025), FW_SIGNAL, 0, 0);
-   S(BREAKER, v(.85, .98, .42), iron);
-   L(-1, add(BREAKER, v(0, .22, .22)), v(.53, .12, .08));
-   S(GENERATOR, v(2.1, 1.95, 1.22), v(.85, .34, .05));
-   for (int i = -1; i <= 1; i += 2)
-      S(v(3 + i * 2, 1.7, -23.4), v(.25, 3.6, 3.1), wood(.56));
-   S(v(3, 1.7, -25), v(4, 3.5, .2), wood(.5));
-   S(v(3, 3.56, -23.3), v(4.9, .28, 4.6), iron);
-   L(LAMP_SHED, v(3, 2.62, -22.2), v(.24, .25, .23));
-   B(v(2.4, .05, -19), v(.11, .1, 8), iron);
-   // Ten beds in five wooden double bunks.
-   for (int i = 0; i < 5; i++)
-   {
-      float x = -16.5 + i * 1.88f;
-      S(v(x, 1.03, -13.1), v(1.18, 2.06, 2.48), wood(.61));
-      for (int j = 0; j < 2; j++)
-      {
-         B(v(x, .56 + 1.2 * j, -13.1), v(1.28, .23, 2.47), v(.14, .37, .43));
-         B(v(x, .74 + 1.2 * j, -13.92), v(.91, .15, .55), snow);
-         for (int k = -1; k <= 1; k += 2)
-            B(v(x + k * .63, 1.18, -12.02 - j * 2.18), v(.105, 2.4, .105), wood(.37));
-      }
-   }
-   for (int i = 0; i < 5; i++)
-   {
-      float x = 8.7f + i * 1.93;
-      solid(l, v(x, .54, -13.96), v(1.85, 1.08, 1.33), 0);
-      part(l, i % 2 ? 27 : 26, v(x, .55, -13.96), 1.3, 0);
-      B(v(x, 2.45, -14.44), v(1.84, .96, .68), wood(1.04));
-   }
-   int n = 0;
-   for (int i = 0; i < 6; i++)
-   {
-      float x = ((float[]){-3, 2.6, -12.4, 12.3, 12, -12.2})[i], z = ((float[]){6, -7, 7, -7, 7, -6})[i];
-      place(g, n++, TABLE, x, z, 0);
-      for (int j = 0; j < 4; j++)
-         place(g, n++, CHAIR, x + (j & 1 ? .58 : -.58), z + (j < 2 ? 1.18 : -1.18), j < 2 ? PI : 0);
-   }
-   for (int i = 0; i < 2; i++)
-      place(g, n++, COUCH, i % 2 ? -16 : 16, 4.1, i ? PI / 2 : -PI / 2);
-   for (int i = 0; i < 2; i++)
-      place(g, n++, SHELF, i % 2 ? 9 : -9, 3, 0);
-   for (int i = 0; i < 4; i++)
-      place(g, n++, i % 2 ? CRATE : BARREL, -5 + i * 3.36, 12, 0);
-   place(g, n++, CANOE, 10, 21, .35);
-   place(g, n++, WOODPILE, -11, 19, 0);
-   for (int i = 0; i < 4; i++)
-   {
-      place(g, n, LOG, -6.23, -.61 + i * .4, .13 * (i % 2 ? 1 : -1));
-      g->furn[n].pos.y = g->m.prop[n].pos.y = .514;
-      n++;
-   }
-   assert(n == PROPS);
-   for (int i = 0; i < 175; i++)
-   {
-      float a = i * 2.39996f, r = 26 + noise(4 * i) * 22;
-      if (fabsf(r - 36) < 2)
-         r += 4;
-      float x = r * cosf(a), z = r * sinf(a), h = 5.3 + noise(i * 7) * 7.6;
-      if ((fabsf(x) < 22 && fabsf(z) < 20) || (fabsf(x - 3) < 5 && z < -19 && z > -30) ||
-          (fabsf(x) < 7 && z > 15 && z < 32) || (fabsf(fabsf(x) - 26) < 3 && fabsf(z - 6) < 6))
-         continue;
-      part(l, 14 + i % 3, v(x, h * .48, z), h, a);
-      if (r < 44)
-         solid(l, v(x, 1.8, z), v(.5, 4, .5), 0);
-   }
-   for (int i = 0; i < 80; i++)
-   {
-      float a = i * 2 * PI / 80, h = 7 + noise(i * 3) * 14;
-      part(l, 17, v(48 * cosf(a), h * .21f, 48 * sinf(a)), h, a);
-      float r = 24 + noise(750 + i) * 8;
-      if (fabsf(r * cosf(a)) > 5)
-         part(l, 28, v(r * cosf(a), .24, r * sinf(a)), .35 + noise(i + 99) * .7, a);
-   }
-   // Woven hearth rug, brass edging, wall panels and trestle details.
-   V red = v(.45, .051, .028), ochre = v(.92, .57, .226), teal = v(.033, .145, .146);
-   B(v(-3.37, .008, 0), v(4.25, .011, 6.2), red);
-   for (int i = -1; i <= 1; i += 2)
-   {
-      B(v(-3.37, .018, 2.89 * i), v(4.2, .009, .085), ochre);
-      B(v(-3.37 + 1.95 * i, .018, 0), v(.089, .009, 5.86), ochre);
-      for (int j = -2; j <= 2; j++)
-      {
-         box(l, v(-3.37 + i * 1.43, .019, j * 1.09), v(.42, .01, .42), ochre, FW_CONCRETE, 0, PI * .25);
-         box(l, v(-3.37 + i * 1.43, .026, j * 1.09), v(.25, .01, .25), teal, FW_CONCRETE, 0, PI * .25);
-      }
-      for (int j = 0; j < 3; j++)
-      {
-         float x = (3.22 + j * .85) * i;
-         B(v(x, 2.23, -14.78), v(.74, 1.54, .102), wood(.28));
-         B(v(x, 2.24, -14.712), v(.63, 1.38, .04), j == 1 ? red : teal);
-         B(v(x, 2.24, -14.68), v(.47, .073, .035), ochre);
-         B(v(x, 2.24, -14.68), v(.068, .55, .035), ochre);
-      }
-      for (int j = -1; j <= 1; j++)
-      {
-         B(v(i * 7.18, 1.1, j * 11.7), v(.11, .157, 4.5), wood(.33));
-         B(v(i * 7.18, .13, j * 11.7), v(.14, .21, 4.5), wood(.37));
-      }
-      for (int j = 0; j < 6; j++)
-      {
-         float x = 2.95 + j * 2.64;
-         B(v(i * x, 3.99, 15.26), v(.15, .73, .15), wood(.38));
-         part(l, 31, v(i * x, 3.53, 15.52), .48, 0);
-      }
-   }
-   for (int i = -1; i <= 1; i++)
-   {
-      float z = i * 8.8;
-      for (int j = 0; j < 8; j++)
-      {
-         float a = j * PI * .25;
-         V p = add(v(0, 3.82, z), mul(forward(a), .74));
-         box(l, p, v(.63, .108, .1), iron, FW_PANEL, 0, -a);
-         if (!(j % 2))
-            L(LAMP_HALL + 1 + i, add(p, up(.153)), v(.09, .23, .09));
-      }
-   }
-
+   // Test racks appear only in the debug equipment room.
    if (g->m.debug)
       for (int j = 0; j < 3; j++)
-      {
-         float z = -4 - j * 1.45;
-         S(v(-.86, .89, z), v(7.82, .18, 1.02), wood(.74));
-         for (int k = -1; k <= 1; k += 2)
-            S(v(-.86 + k * 3, .41, z), v(.24, .82, .8), iron);
-      }
-   for (int i = 0; i < 8; i++)
-      B(v(13 + cosf(i * .785f), 0, 25 + sinf(i * .785f)), v(.45, .45, .45), stone);
-   for (int i = 0; i < 3; i++)
-      part(l, 21, v(13 + i * 1.19, .45, 27), 1, i * .23);
-#undef B
-#undef S
-#undef L
+         for (int piece = 0; piece < 3; piece++)
+         {
+            int k = (int[]){0, -1, 1}[piece];
+            V p = v(-.86 + k * 3, k ? .41 : .89, -4 - j * 1.45);
+            V size = k ? v(.24, .82, .8) : v(7.82, .18, 1.02);
+            V tint = k ? v(.13, .17, .2) : mul(v(.56, .269, .116), .74);
+            l->solid[l->ns++] = (Wall){p, size, 0};
+            l->art[l->n++] = (fw_instance_t){.center = p, .size = size, .tint = tint, .tile = FW_CONCRETE};
+         }
 }

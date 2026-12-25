@@ -877,7 +877,7 @@ void test_tick(App *g)
    {
       case 1:
       {
-         CHECK(network_checks());
+         CHECK(network_checks(g->map));
          CHECK(weapon_motion_checks());
          CHECK(check_sights());
          for (int library = 0; library < 2; library++)

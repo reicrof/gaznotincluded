@@ -51,7 +51,7 @@ fn gameCode(b: *Build, engine: Engine, optimize: Optimize) Path {
     var it = dir.iterate();
     while (it.next(io) catch @panic("cannot enumerate src")) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".c")) continue;
-        if (std.mem.eql(u8, entry.name, "lighting_editor.c")) continue;
+        if (std.mem.eql(u8, entry.name, "lighting_editor.c") or std.mem.eql(u8, entry.name, "lodge.c")) continue;
         sources.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
     }
     std.mem.sort([]const u8, sources.items, {}, struct {
@@ -63,17 +63,17 @@ fn gameCode(b: *Build, engine: Engine, optimize: Optimize) Path {
     return b.addObject(.{ .name = "game", .root_module = m }).getEmittedBin();
 }
 
-// Only the lighting panel and its test driver use private editor types.
+// The lighting panel, GLB authoring transaction and test driver use private editor types.
 // Their layout must agree with the release SDK, even for a debug game.
-fn editorCode(b: *Build, engine: Engine, optimize: Optimize, file: []const u8) Path {
+fn editorCode(b: *Build, engine: Engine, optimize: Optimize, files: []const []const u8) Path {
     const m = module(b, optimize);
     m.addCMacro("NDEBUG", "1");
     m.addIncludePath(b.path("src"));
     m.addIncludePath(engine.source.path(b, "src"));
     m.addIncludePath(engine.source.path(b, "vendor/cgltf"));
     m.addIncludePath(engine.sdk.path(b, "include"));
-    m.addCSourceFile(.{ .file = b.path(file), .flags = flags });
-    return b.addObject(.{ .name = std.fs.path.stem(file), .root_module = m }).getEmittedBin();
+    m.addCSourceFiles(.{ .files = files, .flags = flags });
+    return b.addObject(.{ .name = std.fs.path.stem(files[0]), .root_module = m }).getEmittedBin();
 }
 
 fn executable(b: *Build, engine: Engine, optimize: Optimize, game: Path, panel: Path, testing: bool) *Build.Step.Compile {
@@ -85,7 +85,7 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: Path, panel: 
     link.addFileArg(panel);
     if (testing) {
         link.addArgs(&.{ "--wrap=fw_game_run", "--wrap=fw_window_capture", "--wrap=fw_pose_solve_two_bone" });
-        link.addFileArg(editorCode(b, engine, optimize, "tests/editor.c"));
+        link.addFileArg(editorCode(b, engine, optimize, &.{"tests/editor.c"}));
     }
     link.addFileArg(engine.sdk.path(b, "lib/libfieldwork_net.a"));
     link.addFileArg(engine.sdk.path(b, "lib/libfieldwork.a"));
@@ -138,7 +138,7 @@ pub fn build(b: *Build) void {
         b.graph.environ_map.get("FIELDWORK") orelse "../Fieldwork";
     const engine = fieldwork(b, repo);
     const game = gameCode(b, engine, optimize);
-    const panel = editorCode(b, engine, optimize, "src/lighting_editor.c");
+    const panel = editorCode(b, engine, optimize, &.{ "src/lighting_editor.c", "src/lodge.c" });
     const app = executable(b, engine, optimize, game, panel, false);
     const installed = b.addInstallArtifact(app, .{});
     const install = b.getInstallStep();

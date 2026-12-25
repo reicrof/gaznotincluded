@@ -1,22 +1,48 @@
 """Exercise F12 with isolated source, package and preference directories."""
+import json
 import os
+import struct
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 build = Path(os.environ.get("GRENVILLE_BIN", "zig-out/bin")).resolve()
+
+
+def decode(data):
+    magic, version, length, size, kind = struct.unpack_from("<4sIII4s", data)
+    assert magic == b"glTF" and version == 2 and length == len(data) and kind == b"JSON"
+    return json.loads(data[20:20 + size]), data[20 + size:]
+
+
+def encode(doc, tail):
+    raw = json.dumps(doc, sort_keys=True).encode()
+    raw += b" " * (-len(raw) % 4)
+    return struct.pack("<4sIII4s", b"glTF", 2, len(raw) + len(tail) + 20, len(raw), b"JSON") + raw + tail
+
+
+def modify(data, name, fn):
+    doc, tail = decode(data)
+    node, = [n for n in doc["nodes"] if n.get("name") == name]
+    fn(node)
+    return encode(doc, tail)
+
+
 with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     root = Path(tmp)
     checkout, package = root / "build", root / "Grenville"
+    # Restarts should see identical runtime files even if another build refreshes zig-out.
+    for folder in ("assets", "shaders"):
+        shutil.copytree(build / folder, root / folder)
     for app in (checkout, package):
         app.mkdir()
         shutil.copy2(build / "editor_test", app / "editor_test")
         for folder in ("assets", "shaders"):
-            (app / folder).symlink_to(build / folder, target_is_directory=True)
+            (app / folder).symlink_to(root / folder, target_is_directory=True)
     (root / "maps").mkdir()
     (checkout / "map-source").symlink_to("../maps", target_is_directory=True)
-    source = root / "maps/grenville.lighting"
+    source = root / "maps/grenville.glb"
     home = root / "profile"
     path = home / "Grenville/GazNotIncluded/lighting.txt"
 
@@ -32,40 +58,107 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         res = subprocess.run([build / "grenville", "--check-lighting", file], capture_output=True)
         assert res.returncode == (0 if expected else 1), res.stderr
 
-    validate("maps/grenville.lighting")
+    # Validate the real map, then give the scripted clicks predictable starting
+    # values even after a designer publishes new defaults or matrix transforms.
+    authored = Path("maps/grenville.glb")
+    validate(authored)
+    doc, tail = decode(authored.read_bytes())
+    nodes = {n.get("name"): n for n in doc["nodes"]}
+    nodes["Moonlight"]["extras"]["intensity"] = "1"
+    nodes["Powered"]["extras"]["ambient"] = "1.000"
+    nodes["Hall_north"]["extras"].update(circuit="grid", shadows="0", flicker="1", intensity="0")
+    center = nodes["Hall_center"]
+    for field in ("matrix", "rotation", "scale"):
+        center.pop(field, None)
+    center["translation"] = [0, 3, 0]
+    center["extras"].update(circuit="grid", shadows="1", pulse="0", phase="0")
+    # Unrelated metadata may push some lamp keys outside the inspector's 16 fields.
+    nodes["Hall_south"]["extras"].update({f"custom_{i}": "keep" for i in range(6)})
+    original = encode(doc, tail)
+    source.write_bytes(original)
     run("hands")
     run("characters")
     run("survivors")
     run("robots")
     run("edit")
     saved = path.read_text()
-    first = source.read_text()
-    assert "revision 1\n" in first and "moon 1\n" in first
-    assert "Hall center =" in saved and "moon 2\n" in saved
+    assert source.read_bytes() == original and "Hall center =" in saved and "moon 2\n" in saved
     assert not list(home.rglob("*.markers"))
     run("restart")
     assert saved == path.read_text()
     path.write_text(saved.replace("moon 2", "moon nan"))
     run("invalid")
     assert "moon nan" in path.read_text()
+    path.write_text(saved)
 
-    # The pre-map editor wrote unversioned personal preferences.
-    body = saved.split("\n", 2)[2]
+    # Moving furniture, changing unrelated metadata and reformatting JSON
+    # must preserve a compatible local save and survive publication.
+    moved = modify(original, "Chair_1", lambda n: n.update(translation=[-1.37, *n["translation"][1:]]))
+    moved = modify(moved, "Hall_center", lambda n: n["extras"].update(note="keep this"))
+    source.write_bytes(moved)
+    run("restart")
+    other = root / "other.glb"
+    source.write_bytes(original)
+    other.write_bytes(moved)
+    run("merge")
+    merged, tail = decode(source.read_bytes())
+    assert tail == decode(original)[1]
+    index = {n["name"]: n for n in merged["nodes"]}
+    assert index["Chair_1"]["translation"][0] == -1.37
+    assert index["Hall_center"]["extras"]["note"] == "keep this"
+    assert index["Moonlight"]["extras"]["intensity"] == "3"
+    assert index["Powered"]["extras"]["ambient"] == "1.000"
+    assert index["Hall_south"] == nodes["Hall_south"]
+
+    changed = modify(original, "Hall_center", lambda n: n["extras"].update(shadows="0"))
+    source.write_bytes(original)
+    other.write_bytes(changed)
+    run("conflict")
+    assert source.read_bytes() == changed
+    run("stale")
+    source.write_bytes(modify(original, "Hall_center", lambda n: n.update(rotation=[0, 1, 0, 0])))
+    run("stale")
+
+    # Both earlier lighting formats can be imported explicitly.
+    source.write_bytes(moved)
+    body = "".join(line for line in saved.splitlines(keepends=True)[2:] if not line.startswith("drive "))
+    path.write_text("Grenville lighting v2\nlocal 1234\n" + body)
+    run("stale")
     legacy = "Grenville lighting v1\n" + body
     path.write_text(legacy)
     run("publish")
     assert path.read_text() == legacy
-    published = source.read_text()
-    assert published == "Grenville lighting v2\nrevision 2\n" + body.replace("ambient 2 2", "ambient 2 3")
+    published = source.read_bytes()
+    before, tail = decode(moved)
+    after, new_tail = decode(published)
+    assert new_tail == tail
+    for a, b in zip(before["nodes"], after["nodes"], strict=True):
+        if a["name"] not in {"Powered", "Blackout", "Moonlight", "Fog"} and "grenville_light" not in a.get("extras", {}):
+            assert a == b
+    index = {n["name"]: n for n in after["nodes"]}
+    assert index["Hall_center"]["matrix"][13] == 7.5
+    assert index["Hall_center"]["extras"]["note"] == "keep this"
+    center = index["Hall_center"]["extras"]
+    assert center["circuit"] == "always" and center["shadows"] == "0" and float(center["pulse"]) == .5, center
+    assert index["Powered"]["extras"]["ambient"] == "3"
     validate(source)
     validate(path, False)
     (package / "maps").mkdir()
-    shipped = package / "maps/grenville.lighting"
+    shipped = package / "maps/grenville.glb"
     shutil.copy2(source, shipped)
     run("fresh", package, root / "new-player")
     path.write_text(saved)
     run("upgrade", package)
-    assert path.read_text() == saved and shipped.read_text() == published
-    shipped.write_text(published.replace("moon 2", "moon nan"))
+    assert path.read_text() == saved and shipped.read_bytes() == published
+    for name, fields in [("Moonlight", {"intensity": "nan"}), ("Hall_center", {"circuit": "bad"}),
+                         ("Hall_center", {"shadows": "3"}), ("Hall_center", {"pulse": "-1"}),
+                         ("Chair_1", {"slot": "0"})]:
+        shipped.write_bytes(modify(published, name, lambda n: n["extras"].update(fields)))
+        validate(shipped, False)
+    for name, fields in [("Log_40", {"scale": [.001] * 3}), ("Log_40", {"translation": [0, 1, 99]}),
+                         ("Player_0", {"translation": [999, .93, 0]})]:
+        shipped.write_bytes(modify(published, name, lambda n: n.update(fields)))
+        validate(shipped, False)
+    shipped.write_bytes(published[:-100])
     validate(shipped, False)
-    print("Published settings, fresh installs, upgrades and packaging validation passed")
+    print("GLB lighting, layout preservation, local compatibility, conflicts and packaging passed")

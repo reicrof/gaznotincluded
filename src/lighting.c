@@ -1,9 +1,7 @@
 #include "grenville.h"
 #include <inttypes.h>
-#include <sys/stat.h>
 
-// File order is part of the lighting format. The first seven sources share the
-// mains flicker. The eight porch lanterns have their own slower pulse.
+// Stable names keep personal saves independent of the GLB node order.
 const char *const lamp_names[LAMP_COUNT] = {
     "Hall north",
     "Hall center",
@@ -24,36 +22,6 @@ const char *const lamp_names[LAMP_COUNT] = {
     "Wave button",
     "Generator shed"};
 
-#define WARM        \
-   {                \
-      1, .485, .155 \
-   }
-const LightSettings lighting_defaults = {
-    .ambient = {1, 1},
-    .moon = 1,
-    .density = 1,
-    .fog = {{.018, .038, .083}, {.039, .075, .142}},
-    .lamps = {
-        {{0, 3.32, -8.8}, WARM, 1.26, 10},
-        {{0, 3.32, 0}, WARM, 1.26, 10},
-        {{0, 3.32, 8.8}, WARM, 1.26, 10},
-        {{-12, 3.6, -7}, WARM, 1.4, 10},
-        {{-12, 3.6, 7}, WARM, 1.4, 10},
-        {{12, 3.6, -7}, WARM, 1.4, 10},
-        {{12, 3.6, 7}, WARM, 1.4, 10},
-        {{-14.12, 2.65, -17.37}, WARM, 2.28, 6.7},
-        {{-14.12, 2.65, 17.37}, WARM, 2.28, 6.7},
-        {{-2.05, 2.65, -17.37}, WARM, 2.28, 6.7},
-        {{-2.05, 2.65, 17.37}, WARM, 2.28, 6.7},
-        {{2.05, 2.65, -17.37}, WARM, 2.28, 6.7},
-        {{2.05, 2.65, 17.37}, WARM, 2.28, 6.7},
-        {{14.12, 2.65, -17.37}, WARM, 2.28, 6.7},
-        {{14.12, 2.65, 17.37}, WARM, 2.28, 6.7},
-        {{4.42, 1.54, -1}, {.49, .14, 1}, 1.18, 3.4},
-        {{4, 1.42, 1}, {1, .033, .016}, .75, 2},
-        {{3, 2.36, -21.85}, WARM, 1.15, 6}}};
-#undef WARM
-
 bool lighting_powered(const App *g)
 {
    if (g->lighting.open && g->lighting.preview != GRID_AUTO)
@@ -69,48 +37,33 @@ const LightSettings *lighting_current(const App *g)
 fw_light_t lighting_lamp(const App *g, int i, float flicker)
 {
    Lamp p = lighting_current(g)->lamps[i];
-   fw_light_t l = {
-       .type = FW_LIGHT_POINT, .position = p.position, .color = p.color, .intensity = p.intensity, .radius = p.radius};
-   if (i < LAMP_PORCH)
-      l.intensity *= flicker;
-   if (i < LAMP_WING)
-   {
-      int j = i - 1;
-      l.position.x += .046f * sinf(g->time * 1.7f + j);
-      l.intensity *= 1 + (.085f / 1.26f) * sinf(g->time * 3.2f + j);
-      l.cast_shadows = j == 0;
-      l.shadow_key = 4 + j;
-   }
-   else if (i >= LAMP_PORCH && i < LAMP_DISPENSER)
-   {
-      int column = (i - LAMP_PORCH) / 2, side = (i - LAMP_PORCH) % 2 ? 1 : -1;
-      l.intensity *= 1 + (.12f / 2.28f) * sinf(4.2f * g->time + column * 3 + side);
-      if (column == 1)
-      {
-         l.cast_shadows = true;
-         l.shadow_key = 10 + side;
-      }
-   }
-   return l;
+   const LampAxes *r = &g->lighting.rig.lamps[i];
+   float time = g->time + g->lighting.previewTime;
+   float wave = 1 + p.pulse * sinf(time * p.frequency + p.phase);
+   return (fw_light_t){
+       .type = FW_LIGHT_POINT,
+       .position = add(p.position, mul(r->right, p.sway * sinf(time * p.swayFrequency + p.phase))),
+       .direction = r->direction,
+       .color = p.color,
+       .intensity = p.intensity * wave * (p.flicker ? flicker : 1),
+       .radius = p.radius,
+       .cast_shadows = p.shadows,
+       .shadow_key = i + 1};
 }
 
 void lighting_glass(const App *g, fw_instance_t *glass, int source)
 {
-   // Glass stays attached to its bracket even when the source moves.
-   if (lighting_powered(g))
+   // The map stores a glass tint per unit of lamp radiance. The bracket stays fixed.
+   bool powered = lighting_powered(g);
+   if (source < 0 && powered)
+      return; // Breaker indicator.
+   if (source >= 0 && (powered || !lighting_current(g)->lamps[source].grid))
    {
-      if (source < 0)
-         return;  // Breaker indicator.
-      const Lamp *base = &lighting_defaults.lamps[source];
       const Lamp *p = &lighting_current(g)->lamps[source];
       if (p->intensity > 0)
       {
-         V tint = glass->tint;
-         glass->tint =
-             mul(v(tint.x * p->color.x / base->color.x,
-                   tint.y * p->color.y / base->color.y,
-                   tint.z * p->color.z / base->color.z),
-                 p->intensity / base->intensity);
+         V t = glass->tint;
+         glass->tint = mul(v(t.x * p->color.x, t.y * p->color.y, t.z * p->color.z), p->intensity);
          return;
       }
    }
@@ -128,7 +81,7 @@ static bool color_valid(V c)
    return between(c.x, 0, 1) && between(c.y, 0, 1) && between(c.z, 0, 1);
 }
 
-static bool valid(const LightSettings *s)
+static bool lighting_valid(const LightSettings *s)
 {
    for (int i = 0; i < 2; i++)
       if (!between(s->ambient[i], 0, 4) || !color_valid(s->fog[i]))
@@ -140,16 +93,17 @@ static bool valid(const LightSettings *s)
       const Lamp *p = &s->lamps[i];
       V a = p->position;
       if (!color_valid(p->color) || !between(p->intensity, 0, 8) || !between(p->radius, .1f, 32) ||
+          !between(p->pulse, 0, 1) || !between(p->frequency, 0, 20) || !between(p->phase, -12, 12) ||
+          !between(p->sway, 0, 2) || !between(p->swayFrequency, 0, 20) ||
           !between(a.x, -45, 45) || !between(a.y, 0, 15) || !between(a.z, -45, 45))
          return false;
    }
    return true;
 }
 
-#define FORMAT "Grenville lighting v2\n"
+#define FORMAT "Grenville lighting v3\n"
 #define LEGACY "Grenville lighting v1\n"
-#define LIGHTING_FILE "grenville.lighting"
-static bool parse(const char *text, LightSettings *s)
+static bool parse(const char *text, LightSettings *s, bool rules)
 {
    int n = 0;
    if (sscanf(
@@ -185,62 +139,25 @@ static bool parse(const char *text, LightSettings *s)
               &n) != 8)
          return false;
       text += n;
-   }
-   return !*text && valid(s);
-}
-
-static uint64_t fingerprint(const char *text)
-{
-   return fw_replay_hash_bytes(UINT64_C(14695981039346656037), text, strlen(text));
-}
-
-static bool parse_map(const char *text, unsigned *revision, LightSettings *settings)
-{
-   int n = 0;
-   unsigned version;
-   if (sscanf(text, FORMAT "revision %9u\n%n", &version, &n) != 1 || !version || version > 999999999 ||
-       !parse(text + n, settings))
-      return false;
-   *revision = version;
-   return true;
-}
-
-bool lighting_check_map(const char *path)
-{
-   char text[8192];
-   LightSettings settings;
-   unsigned revision;
-   return fw_game_preferences_read(path, text, sizeof text) && parse_map(text, &revision, &settings);
-}
-
-// The directory link exists only in a source checkout. A packaged game
-// always reads the file beside the binary and never writes into its maps.
-static void load_map(Lighting *l)
-{
-   char path[4096], text[8192];
-   struct stat info;
-   bool author = fw_game_map_path("map-source", path, sizeof path) && stat(path, &info) == 0 && S_ISDIR(info.st_mode);
-   if (!fw_game_map_path(author ? "map-source/" LIGHTING_FILE : "maps/" LIGHTING_FILE, path, sizeof path))
-      return;
-   if (author)
-      strcpy(l->source, path);
-   LightSettings map;
-   if (fw_game_preferences_read(path, text, sizeof text))
-   {
-      l->mapHash = fingerprint(text);
-      if (parse_map(text, &l->revision, &map))
+      if (rules)
       {
-         l->map = map;
-         return;
+         int grid, flicker, shadows;
+         if (sscanf(text, "drive %1d %1d %1d %f %f %f %f %f\n%n",
+                    &grid, &flicker, &shadows, &p->pulse, &p->frequency, &p->phase, &p->sway, &p->swayFrequency, &n) != 8 ||
+             grid > 1 || flicker > 1 || shadows > 1)
+            return false;
+         p->grid = grid;
+         p->flicker = flicker;
+         p->shadows = shadows;
+         text += n;
       }
    }
-   l->status = "Map unavailable. Built-in lighting.";
+   return !*text && lighting_valid(s);
 }
 
 void lighting_init(Lighting *l, const char *path)
 {
-   *l = (Lighting){.map = lighting_defaults, .selected = 1};
-   load_map(l);
+   l->selected = 1;
    l->saved = l->map;
    char text[8192];
    if (path && *path && strlen(path) < sizeof l->path)
@@ -252,16 +169,20 @@ void lighting_init(Lighting *l, const char *path)
          // to silently replace the lighting of a newly shipped map.
          int n = 0;
          uint64_t hash = 0;
-         if (!strncmp(text, LEGACY, sizeof LEGACY - 1))
+         bool rules = !strncmp(text, FORMAT, sizeof FORMAT - 1);
+         if (rules)
+            sscanf(text, FORMAT "local %16" SCNx64 "\n%n", &hash, &n);
+         else if (!strncmp(text, LEGACY, sizeof LEGACY - 1))
             n = sizeof LEGACY - 1;
          else
-            sscanf(text, FORMAT "local %16" SCNx64 "\n%n", &hash, &n);
-         l->hasLocal = n && parse(text + n, &l->local);
+            sscanf(text, "Grenville lighting v2\nlocal %*16" SCNx64 "\n%n", &n);
+         l->local = l->map;
+         l->hasLocal = n && parse(text + n, &l->local, rules);
          if (!l->hasLocal)
             l->status = "Invalid local lighting file.";
-         else if (l->revision && hash == l->mapHash)
+         else if (hash && hash == l->mapHash)
             l->saved = l->local;
-         else if (l->revision)
+         else
             l->status = "Map updated. Old local save available.";
       }
    }
@@ -270,7 +191,7 @@ void lighting_init(Lighting *l, const char *path)
 
 static bool serialize(const LightSettings *s, const char *header, char *text, size_t capacity)
 {
-   if (!valid(s))
+   if (!lighting_valid(s))
       return false;
    int used = snprintf(
        text,
@@ -298,7 +219,8 @@ static bool serialize(const LightSettings *s, const char *header, char *text, si
       int n = snprintf(
           text + used,
           capacity - used,
-          "%s = %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
+          "%s = %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n"
+          "drive %d %d %d %.9g %.9g %.9g %.9g %.9g\n",
           lamp_names[i],
           a.x,
           a.y,
@@ -307,7 +229,8 @@ static bool serialize(const LightSettings *s, const char *header, char *text, si
           c.y,
           c.z,
           p->intensity,
-          p->radius);
+          p->radius,
+          p->grid, p->flicker, p->shadows, p->pulse, p->frequency, p->phase, p->sway, p->swayFrequency);
       if (n < 0 || n >= (int)capacity - used)
          return false;
       used += n;
@@ -328,24 +251,22 @@ bool lighting_save(Lighting *l)
    return true;
 }
 
-bool lighting_save_map(Lighting *l)
+// Hash only the decoded lighting, in fixture order. Ignore JSON formatting,
+// unrelated scene nodes and the binary geometry chunk.
+uint64_t lighting_hash(const LightSettings *s, const LightRig *rig)
 {
-   char text[8192], header[96];
-   l->status = "Cannot save map defaults.";
-   if (!l->source[0] || l->revision >= 999999999)
-      return false;
-   // Do not replace edits from another running copy of the editor.
-   if (l->mapHash && (!fw_game_preferences_read(l->source, text, sizeof text) || fingerprint(text) != l->mapHash))
+   char text[8192];
+   if (!serialize(s, "Grenville GLB lighting 1\n", text, sizeof text))
+      return 0;
+   uint64_t h = fw_replay_hash_bytes(UINT64_C(14695981039346656037), text, strlen(text));
+   V c = rig->moonColor, d = rig->moonDirection;
+   const float moon[] = {c.x, c.y, c.z, d.x, d.y, d.z};
+   h = fw_replay_hash_bytes(h, moon, sizeof moon);
+   for (int i = 0; i < LAMP_COUNT; ++i)
    {
-      l->status = "Map changed on disk. Restart first.";
-      return false;
+      const LampAxes *r = &rig->lamps[i];
+      const float fields[] = {r->right.x, r->right.y, r->right.z, r->direction.x, r->direction.y, r->direction.z};
+      h = fw_replay_hash_bytes(h, fields, sizeof fields);
    }
-   snprintf(header, sizeof header, FORMAT "revision %u\n", l->revision + 1);
-   if (!serialize(&l->draft, header, text, sizeof text) || !fw_game_preferences_write(l->source, text))
-      return false;
-   l->mapHash = fingerprint(text);
-   l->revision++;
-   l->map = l->saved = l->draft;
-   l->status = "Map saved. Run zig build package to ship.";
-   return true;
+   return h ? h : 1;
 }

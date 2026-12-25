@@ -38,10 +38,22 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    // between builds so the editor has one full frame to apply each click.
    if (!g->opts.characters && g->menu != WARDROBE)
    {
+      intensity = 0;
       unsigned lamps = 0, banks = 0;
+      bool emitted[LAMP_COUNT] = {0};
+      const LightSettings *settings = lighting_current(g);
       for (unsigned i = 0; i < scene->light_count; i++)
       {
          const fw_light_t *light = scene->lights + i;
+         if (light->shadow_key >= 1 && light->shadow_key <= LAMP_COUNT)
+         {
+            int i = (int)light->shadow_key - 1;
+            REQUIRE(!emitted[i] && light->type == FW_LIGHT_POINT);
+            REQUIRE(light->cast_shadows == settings->lamps[i].shadows);
+            emitted[i] = true;
+            if (i == 1)
+               intensity = light->intensity;
+         }
          if (light->shadow_key == 30 || light->shadow_key == 31)
          {
             REQUIRE(light->type == FW_LIGHT_SPOT && light->volumetric && light->cast_shadows);
@@ -54,14 +66,17 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          if (volume->shader == g->mist && volume->shape == FW_VOLUME_BOX)
             banks++;
       }
+      for (int i = 0; i < LAMP_COUNT; i++)
+         REQUIRE(emitted[i] == (settings->lamps[i].intensity > 0 &&
+                                (lighting_powered(g) || !settings->lamps[i].grid)));
       REQUIRE(g->mist && banks == 6 && lamps == (lighting_powered(g) ? 2 : 0));
+      REQUIRE(!scene->map_count);
       REQUIRE(scene->rigid && (scene->rigid[0].flags & FW_RIGID_STATIC));
    }
    if (g->opts.characters && game_runtime(g->game)->editor.open && ++tick % 2 == 0)
       preview_editor(g->game);
    ambient = scene->environment->ambient.x;
    density = scene->environment->fog_strength;
-   intensity = scene->light_count > 1 ? scene->lights[1].intensity : 0;
 }
 
 static void key(SDL_Scancode code, SDL_Keymod mod)
@@ -316,7 +331,8 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    }
    if (!strcmp(mode, "fresh") || !strcmp(mode, "upgrade"))
    {
-      REQUIRE(!l->source[0] && l->revision == 2 && l->hasLocal == !strcmp(mode, "upgrade"));
+      REQUIRE(!l->source[0] && l->mapHash && l->hasLocal == !strcmp(mode, "upgrade"));
+      REQUIRE(!l->map.lamps[1].grid && !l->map.lamps[1].shadows && l->map.lamps[1].pulse == .5f);
       REQUIRE(l->map.ambient[1] == 3 && !memcmp(&l->saved, &l->map, sizeof l->map));
       REQUIRE(l->saved.lamps[1].position.y == 7.5f && l->saved.lamps[0].position.x < -20);
       REQUIRE(ambient == .132f * 3 && density == .89f * .5f && intensity > 3);
@@ -327,8 +343,27 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    }
    // Never run save actions on a developer's actual map.
    char expected[4096];
-   snprintf(expected, sizeof expected, "%s/build/map-source/grenville.lighting", getenv("GREN_EDITOR_ROOT"));
+   snprintf(expected, sizeof expected, "%s/build/map-source/grenville.glb", getenv("GREN_EDITOR_ROOT"));
    REQUIRE(!strcmp(expected, l->source));
+   if (!strcmp(mode, "conflict") || !strcmp(mode, "merge"))
+   {
+      char path[4096];
+      snprintf(path, sizeof path, "%s/other.glb", getenv("GREN_EDITOR_ROOT"));
+      REQUIRE(rename(path, expected) == 0);
+      l->draft = l->map;
+      l->draft.moon = 3;
+      bool merge = !strcmp(mode, "merge");
+      REQUIRE(lighting_save_map(l) == merge);
+      REQUIRE(l->map.moon == (merge ? 3 : 1));
+      fw_game_exit(game, 0);
+      return;
+   }
+   if (!strcmp(mode, "stale"))
+   {
+      REQUIRE(l->hasLocal && l->local.moon == 2 && l->saved.moon == 1);
+      fw_game_exit(game, 0);
+      return;
+   }
    if (!strcmp(mode, "publish"))
    {
       switch (step++)
@@ -341,12 +376,17 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(l->open && e);
             click(e, 215, e->ui.height - 89);  // Load a legacy personal save.
             click(e, 186.25f, 215);            // Set powered brightness to 3.
+            click(e, 236, 146);                // Edit the center lamp on the Power page.
+            click(e, 63, 222);
+            click(e, 65, 257);
+            click(e, 157.5f, 296);
             click(e, 242, 106);                // Preview blackout while publishing.
             click(e, 210, e->ui.height - 54);
             break;
          case 2:
-            REQUIRE(l->revision == 2 && l->saved.ambient[1] == 3 && l->map.moon == 2);
+            REQUIRE(l->mapHash && l->saved.ambient[1] == 3 && l->map.moon == 2);
             REQUIRE(!lighting_powered(g) && g->m.power == 0);
+            click(e, 50, 146);
             click(e, 157.5f, 315);
             click(e, 100, 215);
             click(e, 40, e->ui.height - 89);  // Defaults restores the published map.
@@ -362,13 +402,14 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    }
    if (!strcmp(mode, "invalid"))
    {
-      REQUIRE(l->status && !memcmp(&l->saved, &lighting_defaults, sizeof l->saved));
+      REQUIRE(l->status && !memcmp(&l->saved, &l->map, sizeof l->saved));
       puts("Invalid lighting file rejected");
       fw_game_exit(game, 0);
       return;
    }
    if (!strcmp(mode, "restart"))
    {
+      REQUIRE(!l->saved.lamps[0].grid && l->saved.lamps[0].pulse == .5f);
       REQUIRE(l->saved.moon == 2 && l->saved.ambient[1] == 2 && l->saved.ambient[0] == 2);
       REQUIRE(l->saved.lamps[1].position.y == 7.5f && l->saved.lamps[1].intensity == 4);
       REQUIRE(l->saved.lamps[1].color.x < .25f && l->saved.fog[0].x > .2f);
@@ -389,8 +430,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          key(SDL_SCANCODE_F12, 0);
          break;
       case 1:
-         REQUIRE(!l->inspector && lighting_powered(g) && !l->revision);
-         click(e, 210, e->ui.height - 54);  // Seed the temporary map with the built-in lighting.
+         REQUIRE(!l->inspector && lighting_powered(g) && l->mapHash);
          click(e, mid, 215);
          click(e, mid, 315);
          click(e, 128.75f, 347);
@@ -402,10 +442,10 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       case 3:
          REQUIRE(!lighting_powered(g) && ambient == .018f * 2);
          click(e, mid, 418);
-         click(e, 210, 146);
+         click(e, 140, 146);
          break;
       case 4:
-         REQUIRE(l->lamps && lighting_powered(g) && l->draft.fog[0].x > .2f);
+         REQUIRE(l->page == LIGHT_LAMPS && lighting_powered(g) && l->draft.fog[0].x > .2f);
          click(e, mid, 224);
          click(e, mid, 314);
          click(e, mid, 418);
@@ -441,10 +481,17 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       case 11:
          REQUIRE(l->saved.lamps[0].radius >= 16);
          click(e, 129, 284);
+         click(e, 236, 146);  // Power
+         click(e, 63, 222);   // Always on
+         click(e, 65, 257);   // Shadows
+         click(e, 214, 257);  // Disable grid flicker
+         click(e, mid, 296);  // Pulse
          click(e, 288 - 120, 18);  // Fieldwork toolbar Save
          break;
       case 12:
-         REQUIRE(l->saved.lamps[0].position.x < -20);
+         REQUIRE(l->saved.lamps[0].position.x < -20 && l->page == LIGHT_POWER && l->previewTime > 0);
+         REQUIRE(!l->saved.lamps[0].grid && l->saved.lamps[0].shadows && !l->saved.lamps[0].flicker);
+         REQUIRE(l->saved.lamps[0].pulse == .5f);
          click(e, 34, e->ui.height - 89);
          click(e, 242, 106);
          break;
@@ -453,7 +500,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          key(SDL_SCANCODE_F12, 0);
          break;
       case 14:
-         REQUIRE(!l->open && l->preview == GRID_AUTO && lighting_powered(g) && ambient == .132f * 2);
+         REQUIRE(!l->open && l->preview == GRID_AUTO && !l->previewTime && lighting_powered(g) && ambient == .132f * 2);
          puts("F12 lighting, grid preview, save, revert and return to play passed");
          fw_game_exit(game, 0);
          break;

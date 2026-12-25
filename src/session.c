@@ -1100,10 +1100,13 @@ static bool check_wire(App *g)
 #undef VERIFY
    return true;
 }
-bool network_checks(void)
+bool network_checks(const LodgeMap *map)
 {
    App *g = calloc(1, sizeof *g);
-   bool ok = g && check_wire(g);
+   if (!g)
+      return false;
+   g->map = map;
+   bool ok = check_wire(g);
    free(g);
    return ok;
 }

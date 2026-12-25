@@ -20,10 +20,6 @@ void lobby(App *g)
       fw_net_lock(g->net, false);
    build_lodge(g, 1);
 }
-static V spawn(int j)
-{
-   return v(-1.8f + (j % 5) * .93f, .93f, 2 + 1.3f * (j / 5));
-}
 static Player starter(int role, int avatar, int bot)
 {
    Player p = {.in = 1, .joined = 1, .bot = bot, .role = role, .avatar = avatar, .stamina = 1};
@@ -41,13 +37,13 @@ V arrival_point(App *g, int i)
 {
    for (int j = 0; j < 100; j++)
    {
-      V candidate = j < 10 ? spawn((i + j) % 10) : v((j % 9 - 4) * 1.2f, .93f, 1.2f * (j / 9 - 5));
+      V candidate = j < MAXP ? g->map->spawn[(i + j) % MAXP] : v((j % 9 - 4) * 1.2f, .93f, 1.2f * (j / 9 - 5));
       if (len(flat(sub(candidate, g->m.bike.pos))) > 1.8f && standing_space(g, &candidate, i))
       {
          return candidate;
       }
    }
-   return spawn(i);
+   return g->map->spawn[i];
 }
 // The original roster fixes the lodge and wave sizes for this run.
 // Only an authenticated resume of this seat can reuse its inventory.
@@ -92,7 +88,7 @@ void start(App *g)
          int j = m->count++;
          m->bots += roster[i].bot;
          *p = starter(roster[i].role, roster[i].avatar, roster[i].bot);
-         p->pos = spawn(j);
+         p->pos = g->map->spawn[j];
       }
    update_lock(g);
    build_lodge(g, m->count);

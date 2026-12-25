@@ -128,13 +128,12 @@ static void picker(Panel *p, float y, const char *name, V *color)
    }
 }
 
-// The generated lodge has no marker hierarchy. Use the left dock as a
-// selector while editing lamps, restoring the marker tree on either other tab.
+// Restore the separate Fieldwork marker tree when leaving lamp editing.
 static bool lamp_list(App *g, LevelEditor *e, Panel *p)
 {
    Lighting *l = &g->lighting;
    float w = editor_left(e) - 6;
-   if (!l->lamps || l->inspector || w <= 0)
+   if (l->page == LIGHT_ROOM || l->inspector || w <= 0)
       return false;
    fw_ui_canvas_t *ui = &e->ui;
    fw_ui_theme_t *t = &ui->theme;
@@ -203,6 +202,32 @@ static void lamp_controls(Panel *p, LevelEditor *e)
       e->camera.pitch = .25f;
       e->camera.eye = sub(lamp->position, mul(fw_camera_forward(e->camera), 3));
    }
+   if (l->page == LIGHT_POWER)
+   {
+      const char *const circuits[] = {"Always on", "Grid"};
+      bool grid = tabs(p, (Rect){x, 211, w, 26}, circuits, 2, lamp->grid);
+      if (grid != lamp->grid)
+      {
+         lamp->grid = grid;
+         l->status = NULL;
+      }
+      if (button(p, (Rect){x, 245, w / 2 - 2, 26}, "Shadows", lamp->shadows))
+      {
+         lamp->shadows = !lamp->shadows;
+         l->status = NULL;
+      }
+      if (button(p, (Rect){x + w / 2 + 2, 245, w / 2 - 2, 26}, "Grid flicker", lamp->flicker))
+      {
+         lamp->flicker = !lamp->flicker;
+         l->status = NULL;
+      }
+      slider(p, 282, "Pulse", &lamp->pulse, 0, 1, .01f);
+      slider(p, 314, "Rate", &lamp->frequency, 0, 20, .1f);
+      slider(p, 346, "Phase", &lamp->phase, -12, 12, .1f);
+      slider(p, 378, "Sway", &lamp->sway, 0, 2, .01f);
+      slider(p, 410, "Sway rate", &lamp->swayFrequency, 0, 20, .1f);
+      return;
+   }
    slider(p, 210, "Intensity", &lamp->intensity, 0, 8, .01f);
    slider(p, 240, "Radius", &lamp->radius, .1f, 32, .1f);
    slider(p, 270, "X", &lamp->position.x, -45, 45, .05f);
@@ -235,24 +260,24 @@ static void panel(App *g, LevelEditor *e, Panel *p)
    label(p, 70, lit ? "GRID PREVIEW    /    POWERED" : "GRID PREVIEW    /    BLACKOUT", ui->theme.muted);
    const char *modes[] = {"Game", "On", "Off"};
    l->preview = tabs(p, (Rect){x, 94, w, 26}, modes, 3, l->preview);
-   const char *pages[] = {"Room", "Lamps"};
-   bool lamps = tabs(p, (Rect){x, 133, w, 28}, pages, 2, l->lamps);
-   if (lamps && !l->lamps && !lit)
+   const char *pages[] = {"Room", "Lamps", "Power"};
+   int page = tabs(p, (Rect){x, 133, w, 28}, pages, COUNT(pages), l->page);
+   if (page != LIGHT_ROOM && l->page == LIGHT_ROOM && !lit)
       l->preview = GRID_ON;
-   l->lamps = lamps;
-   if (l->lamps)
+   l->page = page;
+   if (page != LIGHT_ROOM)
       lamp_controls(p, e);
    else
       scene_controls(p, lit);
    if (bottom >= 638)
    {
-      if (l->lamps && !lit)
+      if (page != LIGHT_ROOM && !lit && l->draft.lamps[l->selected].grid)
          label(p, 496, "Preview On to see the lamps", ui->theme.accent);
       else
          label(
              p,
              496,
-             l->lamps ? "Click name to focus. Scroll to fine-tune." : "Scroll a slider to fine-tune.",
+             page != LIGHT_ROOM ? "Click name to focus. Scroll to fine-tune." : "Scroll a slider to fine-tune.",
              ui->theme.muted);
    }
 
@@ -292,7 +317,7 @@ static void panel(App *g, LevelEditor *e, Panel *p)
 static bool handles(App *g, LevelEditor *e, Panel *p)
 {
    Lighting *l = &g->lighting;
-   if (l->inspector || !l->lamps || e->flying || e->placing || e->dragging)
+   if (l->inspector || l->page == LIGHT_ROOM || e->flying || e->placing || e->dragging)
       return false;
    fw_view_t view = editor_view(g->game);
    int nearest = -1;
@@ -441,6 +466,7 @@ bool __wrap_editor_event(fw_game_t *game, const SDL_Event *event)
    {
       l->open = session->open;
       l->preview = GRID_AUTO;
+      l->previewTime = 0;
       l->drag = 0;
       if (l->open)
       {
