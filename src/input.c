@@ -55,6 +55,14 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       fw_game_exit(game, 0);
       return;
    }
+   if (g->opts.characters)
+   {
+      if (down && !e->repeat && (k == FW_KEY_A || k == FW_KEY_D))
+         g->inspected = (g->inspected + (k == FW_KEY_D ? 1 : ACTORS - 1)) % ACTORS;
+      if (down && k == FW_KEY_ESCAPE)
+         fw_game_exit(game, 0);
+      return;
+   }
    if (e->type == FW_GAME_FOCUS_LOST)
    {
       if (g->menu == GAME && !g->opts.style)

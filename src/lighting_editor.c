@@ -331,6 +331,11 @@ static bool handles(App *g, LevelEditor *e, Panel *p)
 void __wrap_editor_panel_draw(fw_game_t *game)
 {
    App *g = game->state;
+   if (g->opts.characters)
+   {
+      __real_editor_panel_draw(game);
+      return;
+   }
    LevelEditor *e = game_runtime(game)->editor.workspace;
    bool hint = !g->lighting.inspector && !e->notice[0] && !e->field && !e->right_hidden && !e->suspended;
    if (hint)
@@ -399,6 +404,8 @@ bool __wrap_editor_event(fw_game_t *game, const SDL_Event *event)
 {
    EditorSession *session = &game_runtime(game)->editor;
    App *g = game->state;
+   if (g->opts.characters)
+      return __real_editor_event(game, event);
    Lighting *l = &g->lighting;
    LevelEditor *e = session->workspace;
    bool save = false;

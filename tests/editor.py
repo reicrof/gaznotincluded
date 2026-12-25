@@ -23,7 +23,9 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     def run(mode, app=checkout, profile=home):
         env = dict(os.environ, XDG_DATA_HOME=str(profile), SDL_AUDIO_DRIVER="dummy",
                    GREN_EDITOR_TEST=mode, GREN_EDITOR_ROOT=str(root))
-        subprocess.run([app / "editor_test", "--solo", "--threaded"],
+        args = {"characters": ["--characters"], "survivors": ["--preview", "9"],
+                "robots": ["--preview", "26"]}.get(mode, ["--solo"])
+        subprocess.run([app / "editor_test", *args, "--threaded"],
                        env=env, timeout=45, check=True)
 
     def validate(file, expected=True):
@@ -31,6 +33,9 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         assert res.returncode == (0 if expected else 1), res.stderr
 
     validate("maps/grenville.lighting")
+    run("characters")
+    run("survivors")
+    run("robots")
     run("edit")
     saved = path.read_text()
     first = source.read_text()

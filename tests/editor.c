@@ -15,12 +15,27 @@
    } while (0)
 static const char *mode;
 static int step;
-static unsigned tick;
+static unsigned tick, actors;
 static float ambient, density, intensity;
 
+static void preview_editor(fw_game_t *game);
 static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    draw(ctx, scene);
+   actors = 0;
+   for (unsigned i = 0; i < scene->model_batch_count; i++)
+   {
+      const fw_model_batch_t *batch = &scene->models[i];
+      REQUIRE(batch->pick_skin && batch->solved);
+      for (unsigned j = 0; j < batch->count; j++)
+         REQUIRE(batch->solved[j]);
+      actors += batch->count;
+   }
+   // Offline F12 suspends the game's presented callback. Dispatch controls
+   // between builds so the editor has one full frame to apply each click.
+   const App *g = ctx->state;
+   if (g->opts.characters && game_runtime(g->game)->editor.open && ++tick % 2 == 0)
+      preview_editor(g->game);
    ambient = scene->environment->ambient.x;
    density = scene->environment->fog_strength;
    intensity = scene->light_count > 1 ? scene->lights[1].intensity : 0;
@@ -50,6 +65,46 @@ static void click(const LevelEditor *e, float x, float y)
    REQUIRE(SDL_PushEvent(&ev));
 }
 
+static void preview_editor(fw_game_t *game)
+{
+   App *g = game->state;
+   LevelEditor *e = game_runtime(game)->editor.workspace;
+   switch (step++ - ACTORS)
+   {
+      case 1:
+         REQUIRE(e && game_runtime(game)->editor.open);
+         click(e, 52 - (e->live_ids ? 162 : 0), e->ui.height - 14);
+         break;
+      case 2:
+         REQUIRE(e->extra.open && g->preview.active);
+         click(e, 288 - e->ui.width + 205, 16);
+         break;
+      case 3:
+         REQUIRE(g->preview.clip == 1);
+         click(e, 288 - e->ui.width + 505, 16);
+         break;
+      case 4:
+         REQUIRE(g->preview.playing);
+         click(e, 140, 55);
+         break;
+      case 5:
+         REQUIRE(g->inspected == 1);
+         click(e, 205, 110);
+         break;
+      case 6:
+         REQUIRE(g->previewAngle > 0);
+         click(e, 140, 140);
+         break;
+      case 7:
+         REQUIRE(g->previewAngle == 0);
+         break;
+      case 12:
+         REQUIRE(g->preview.time > 0);
+         key(SDL_SCANCODE_F12, 0);
+         break;
+   }
+}
+
 static void presented(fw_game_t *game, fw_frame_info_t info)
 {
    (void)info;
@@ -58,6 +113,38 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    LevelEditor *e = game_runtime(game)->editor.workspace;
    if (g->now < 8)
       return;
+   if (g->opts.style)
+   {
+      unsigned expected = g->opts.style == 9 ? 2 : 3;
+      REQUIRE(actors == expected && info.skin_pose_bytes && info.skinned_visible);
+      printf("Rendered %u solved characters in preview %d\n", actors, g->opts.style);
+      fw_game_exit(game, 0);
+      return;
+   }
+   if (g->opts.characters)
+   {
+      REQUIRE(actors == 1 && info.skin_pose_bytes && info.skinned_visible);
+      if (step < ACTORS)
+      {
+         REQUIRE(g->inspected == step);
+         key(SDL_SCANCODE_D, 0);
+         step++;
+         return;
+      }
+      switch (step++ - ACTORS)
+      {
+         case 0:
+            REQUIRE(g->inspected == 0);
+            key(SDL_SCANCODE_F12, 0);
+            break;
+         case 13:
+            REQUIRE(!g->preview.active && !game_runtime(game)->editor.open);
+            puts("Eleven rigs, F12 animation selection, playback and model switching passed");
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
    if (!strcmp(mode, "fresh") || !strcmp(mode, "upgrade"))
    {
       REQUIRE(!l->source[0] && l->revision == 2 && l->hasLocal == !strcmp(mode, "upgrade"));

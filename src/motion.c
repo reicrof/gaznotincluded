@@ -63,10 +63,6 @@ static V socket(Pose3 p, float x, float y, float z)
 {
    return shift(p, x, y, z).origin;
 }
-static void joint(Models *m, V p, float r)
-{
-   mesh(m, 89, uniform(frame(p, v(1, 0, 0), up(1), v(0, 0, -1)), r));
-}
 typedef struct
 {
    Pose3 hand[2];
@@ -313,20 +309,8 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
       m.batch[i].tint = v(1.57, 1.51, 1.43);
 }
 
-// Character meshes are separated at the original skeleton's pivots during
-// offline conversion. Both feet and wrists follow two-link chains in world space.
-static Pose3 boneY(V base, V end, V rightAxis, float rest, float width)
-{
-   V y = mul(sub(base, end), 1 / rest);
-   V z = unit(cross(rightAxis, y)), x = unit(cross(y, z));
-   return (Pose3){base, mul(x, width), y, mul(z, width), {0}};
-}
-static Pose3 boneX(V base, V end, V upAxis, float rest, int side, float width)
-{
-   V x = mul(sub(end, base), side / rest);
-   V z = unit(cross(x, upAxis)), y = unit(cross(z, x));
-   return (Pose3){base, x, mul(y, width), mul(z, width), {0}};
-}
+// The weapon owns both hand targets, including the moving magazine. The
+// character rig owns limb lengths, skinning and the final world-space sockets.
 static void character(
     Models *m,
     int i,
@@ -340,13 +324,11 @@ static void character(
 {
    const App *g = m->g;
    float scale = height / 1.8f, t = g->time;
-   Gait gait = g->gait[i];
+   Gait gait = p || r ? g->gait[i] : (Gait){0};
    float stride = gait.stride, w = gait.weight * (1 - gait.air);
    float dip = .026 * w * cosf(2 * stride) - .033 * gait.air + .006 * sinf(t * 2.6 + i);
    bool fallen = p && !p->hp, seated = p && p->seat;
    Pose3 base = uniform(frame(feet, right(yaw), up(1), forward(yaw)), scale);
-   if (fallen)
-      base = tilt(shift(base, 0, .18, -.77), 1.48);
    Pose3 torso = shift(base, .026 * w * sinf(stride), dip - (seated ? .22 : 0), 0);
    float brace = r ? ease(windup(r)) : 0, slam = 0;
    if (r && r->kind == HEAVY)
@@ -362,67 +344,39 @@ static void character(
    float hit = r ? clamp(r->flash / .12f, 0, 1) : 0;
    if (hit > 0)
       torso = shift(bank(torso, .06f * hit), 0, 0, -.086f * hit);
-   int model = 100 + avatar * 12;
-   mesh(m, model, torso);
    float pitch = p ? p->pitch : .29f * hit;
-   Pose3 head = tilt(shift(torso, 0, 1.569, -.005), clamp(pitch, -.65, .65) * .73f);
-   mesh(m, model + 1, head);
-   if (mounts)
-   {
-      mounts->visor = socket(head, 0, .064f, .142f);
-      mounts->chest = socket(torso, 0, 1.31f, .15f);
-   }
    int id = p ? p->gear[p->sel].type : 0;
    bool armed = p && id && id <= AXE && !fallen && p->seat != 1 && !p->hold;
+   Character actor = {
+       .index = i,
+       .avatar = avatar,
+       .firstPart = m->n,
+       .body = {.position = feet, .scale = scale, .yaw = -yaw},
+       .player = p,
+       .robot = r,
+       .armed = armed,
+       .reload = armed ? reload_time(p, id) : 0,
+       .hipOffset = r ? mul(sub(torso.origin, feet), 1 / scale) : up(seated ? -.22f : 0)};
    Aim aim = {0};
    if (armed)
    {
-      float k = p->kick / .15, sw = sinf(p->swipe * PI / .32), load = reload_time(p, id);
+      float k = p->kick / .15, sw = sinf(p->swipe * PI / .32), load = actor.reload;
       Pose3 grip =
           tilt(shift(torso, .155, 1.30 + .14 * p->aim, .308 + .116 * sw), pitch * .68 + handling[id].rise * k * k);
       float gunLength = .91f * (id == AXE ? .745f : item[id].length);
       Pose3 gun = shift(grip, 0, stock[id].drop * gunLength, -stock[id].grip * gunLength);
-      int first = m->n;
       aim = weapon(m, bank(gun, -.46 * sinf(load * PI)), id, .91, load, k, sw, clamp(p->charge / .7, 0, 1));
-      // Bring the entire assembly into reach, preserving the hand offsets on
-      // the moving magazine, the fore-end and the trigger throughout the stroke.
-      V offset = ZERO;
-      for (int j = 0; j < 2; j++)
-      {
-         int sign = j ? -1 : 1;
-         V shoulder = socket(torso, sign * .19, 1.39, -.045);
-         V reach = sub(add(wrist(aim.hand[j], sign), offset), shoulder);
-         float excess = len(reach) - .647f * scale;
-         if (excess > 0)
-            offset = sub(offset, mul(unit(reach), excess));
-      }
-      for (int j = first; j < m->n; j++)
-         m->poses[j].origin = add(m->poses[j].origin, offset);
-      for (int j = 0; j < 2; j++)
-         aim.hand[j].origin = add(aim.hand[j].origin, offset);
    }
    for (int j = 0; j < 2; j++)
    {
       int sign = j ? -1 : 1;
       float arc = stride + (j ? PI : 0);
-      V hip = socket(torso, sign * .103, .837, -.02);
-      V ankle = socket(
-          base,
-          sign * .13,
-          .064 + w * .133 * fmaxf(0, cosf(arc)) + gait.air * (j ? .16 : .08),
-          seated ? .36 : -.035 + gait.air * (j ? -.14 : .11));
-      ankle = add(ankle, mul(gait.travel, w * (avatar == 0 ? .141f : .274f) * sinf(arc)));
-      fw_ik_chain_t leg;
-      fw_ik_two_bone(hip, ankle, socket(base, sign * .16, .49, .48), .406 * scale, .393 * scale, &leg);
-      mesh(m, model + 6 + j, boneY(hip, leg.joint, base.x, .402, scale));
-      mesh(m, model + 8 + j, boneY(leg.joint, leg.end, base.x, .38, scale));
-      Pose3 shoe = base;
-      shoe.origin = leg.end;
-      mesh(m, model + 10 + j, tilt(shoe, w * .16 * cosf(arc)));
-      if (r)
-         joint(m, leg.joint, .058 * scale);
-      V shoulder = socket(torso, sign * .19, 1.39, -.045);
-      Pose3 palm = shift(torso, sign * .265, .814, .134 - .15f * w * sinf(arc));
+      if (seated)
+         actor.goals[2 + j] = (fw_ik_target_t){
+             .position = socket(base, sign * .13f, .1f, .36f),
+             .pole = socket(base, sign * .16f, .49f, .48f),
+             .weight = 1};
+      Pose3 palm;
       if (r)
       {
          float lift = 0, reach = 0, spread = 0;
@@ -445,40 +399,26 @@ static void character(
          }
          else if (r->kind == LASER)
             lift = .24f * brace;
-         palm = shift(torso, sign * (.298f + spread), 1.02f + lift, .27f + reach + .16f * w * sinf(arc));
+         palm = tilt(shift(torso, sign * (.298f + spread), 1.02f + lift, .27f + reach + .16f * w * sinf(arc)), -1.11f);
       }
-      if (p && p->hold)
-         palm = shift(torso, sign * .22, 1.24, .57);
-      if (armed)
+      else if (p && p->hold && !fallen)
+         palm = tilt(shift(torso, sign * .22, 1.24, .57), -1.11f);
+      else if (armed)
          palm = aim.hand[j];
-      else if (!j && p && id > AXE && !fallen && p->seat != 1 && !p->hold)
+      else if (!j && p && id > AXE && !fallen && p->seat != 1)
       {
          float eat = id == APPLE ? sinf(PI * reload_time(p, id)) : 0;
          palm = shift(torso, .192 - .116 * eat, 1.13 + .39 * eat, .34 - .193 * eat);
          handheld(m, id, palm);
       }
       else
-         palm = tilt(palm, -1.11f);
-      fw_ik_chain_t arm;
-      V target = wrist(palm, sign);
-      fw_ik_two_bone(shoulder, target, socket(torso, sign * .367, .95, -.12), .347 * scale, .306 * scale, &arm);
-      palm.origin = add(palm.origin, sub(arm.end, target));
-      V a = unit(sub(arm.joint, shoulder));
-      V hint = fabsf(dot(a, unit(base.y))) > .84 ? mul(base.z, -1) : base.y;
-      mesh(m, model + 2 + j, boneX(shoulder, arm.joint, hint, .339, sign, scale));
-      V b = unit(sub(arm.end, arm.joint));
-      mesh(
-          m,
-          model + 4 + j,
-          boneX(arm.joint, arm.end, fabsf(dot(b, unit(base.y))) > .84 ? mul(base.z, -1) : base.y, .274, sign, scale));
-      if (mounts)
-      {
-         joint(m, arm.joint, .048f * scale);
-         mounts->wrist[j] = arm.end;
-         mounts->elbow[j] = arm.joint;
-      }
-      glove(m, palm, sign, aim);
+         continue;  // Free hands follow the clip.
+      V pole = socket(torso, sign * .39f, .95f, -.12f);
+      // In bind space the fingers extend along +/-X and the thumb toward -Z.
+      Pose3 hand = {.origin = wrist(palm, sign), .x = mul(palm.z, -sign), .y = mul(palm.x, sign), .z = mul(palm.y, -1)};
+      actor.goals[j] = fw_ik_hand_target(hand, ZERO, pole);
    }
+   skin_character(m, &actor, mounts);
 }
 void survivor(Models *m, int index, V feet, float yaw, float height, const Player *p, int avatar)
 {
@@ -488,7 +428,7 @@ RobotPose automaton(Models *m, int index, const Robot *r)
 {
    float h = botHeight(r->kind);
    RobotPose mounts;
-   character(m, index, sub(r->pos, up(h * .5)), r->yaw, h, NULL, 10, r, &mounts);
+   character(m, index, sub(r->pos, up(h * .5)), r->yaw, h, NULL, AVATARS, r, &mounts);
    return mounts;
 }
 

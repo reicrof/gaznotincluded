@@ -744,7 +744,7 @@ void test_tick(App *g)
          CHECK(network_checks());
          for (int library = 0; library < 2; library++)
          {
-            FILE *f = fopen(library ? "assets/motion.glb" : "assets/grenville.glb", "rb");
+            FILE *f = fopen(library ? "assets/equipment.glb" : "assets/grenville.glb", "rb");
             CHECK(f);
             fseek(f, 0, SEEK_END);
             long n = ftell(f);
@@ -757,7 +757,7 @@ void test_tick(App *g)
             const char *err = fw_part_decode_colliders(data, n, g->game->frame, &parts, &count);
             if (err)
                fprintf(stderr, "%s\n", err);
-            CHECK(!err && count == (library ? 142 : 72));
+            CHECK(!err && count == (library ? 10 : 59));
             free(data);
             printf("Decoded %u parts\n", count);
          }
@@ -800,11 +800,11 @@ void test_tick(App *g)
          }
          g->opts.headless = false;
          visuals_tick(g);
-         unsigned flakes = fw_particles_count(g->dust, g->now);
+         unsigned flakes = fw_particles_count(g->game->level);
          burst_fx(g, (Effect){.kind = 4});
          g->opts.headless = true;
          CHECK(flakes > 0);
-         CHECK(fw_particles_count(g->dust, g->now) >= flakes + 109);
+         CHECK(fw_particles_count(g->game->level) >= flakes + 109);
 
          break;
       case 20:
@@ -1329,4 +1329,56 @@ void coop_check(App *g)
    }
    if (pick >= 0 && g->now % 16 == 0)
       g->local.actions |= DOWN;
+}
+
+// Validate the staged libraries without opening a window or touching installed assets.
+bool check_assets(const char *directory)
+{
+   fw_alloc_t *arena = fw_alloc_create("rig", 64u << 20, 0);
+   fw_alloc_t *frame = fw_alloc_create("decode", 128u << 20, 0);
+   bool ok = true;
+   char path[4096];
+   for (int i = -1; i < ACTORS; i++)
+   {
+      fw_alloc_reset(arena);
+      fw_alloc_reset(frame);
+      char name[32] = "grenville.glb";
+      if (i >= 0)
+         snprintf(name, sizeof name, "actor%02d.glb", i);
+      if (snprintf(path, sizeof path, "%s/%s", directory, name) >= (int)sizeof path)
+      {
+         ok = false;
+         break;
+      }
+      FILE *file = fopen(path, "rb");
+      if (!file)
+      {
+         perror(path);
+         ok = false;
+         break;
+      }
+      long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+      rewind(file);
+      void *data = size > 0 && size <= (32L << 20) ? fw_alloc_push_uninit(frame, size) : NULL;
+      ok = data && fread(data, 1, size, file) == (size_t)size;
+      fclose(file);
+      if (ok && i < 0)
+      {
+         unsigned count;
+         const fw_part_colliders_t *parts;
+         const char *error = fw_part_decode_colliders(data, size, frame, &parts, &count);
+         if (error)
+            fprintf(stderr, "%s\n", error);
+         ok = !error && count == 59;
+      }
+      else if (ok)
+         ok = check_character(data, size, arena, frame, path);
+      if (!ok)
+         break;
+   }
+   fw_alloc_release(frame);
+   fw_alloc_release(arena);
+   if (!ok)
+      fprintf(stderr, "Invalid Grenville asset %s\n", path);
+   return ok;
 }

@@ -57,8 +57,7 @@ static bool init(fw_game_t *game)
    if (!g->opts.headless)
       fw_game_preferences_path("Grenville", "GazNotIncluded", "lighting.txt", lighting_path, sizeof lighting_path);
    lighting_init(&g->lighting, lighting_path);
-   g->dust = fw_particles_create(game->level, (fw_particle_limits_t){24576, 4096});
-   if (!g->dust)
+   if (!fw_particles_create(game->level, (fw_particle_limits_t){24576, 4096}, &g->particleTick))
       return false;
    if (!g->opts.headless && !media(g))
       return false;
@@ -78,8 +77,8 @@ static bool init(fw_game_t *game)
    if (g->opts.style == 9)
       for (int i = 1; i <= 2; i++)
       {
-         g->m.player[i] = (Player){.in = 1, .joined = 1, .ready = 1};
-         g->cmd[i] = (Cmd){.role = SUPPORT, .avatar = i == 1 ? 2 : 0, .yaw = PI};
+         g->m.player[i] = (Player){.in = 1, .joined = 1};
+         g->cmd[i] = (Cmd){.role = SUPPORT, .avatar = i == 1 ? 2 : 0, .yaw = PI, .actions = READY};
       }
    if (g->opts.style == 5)
    {
@@ -165,7 +164,14 @@ static void update(fw_game_t *game, bool paused)
    if (g->lighting.open && !g->net)
       return;
    g->now++;
+   g->particleTick++;
    g->time += DT;
+   if (g->opts.characters)
+   {
+      if (g->opts.frames && g->now >= (unsigned)g->opts.frames)
+         fw_game_exit(game, 0);
+      return;
+   }
    if (g->ttl)
       g->ttl--;
    if (g->leave)
@@ -244,7 +250,7 @@ static void update(fw_game_t *game, bool paused)
          self(g)->gear[0] = equip(M4);
       g->mouse[1] = true;
    }
-   if (g->opts.style == 9 && g->now >= 5)
+   if (g->opts.style == 9 && g->now >= 5 && g->reg)
    {
       if (g->now == 5)
       {
@@ -319,6 +325,8 @@ static void shutdown_game(fw_game_t *game)
 }
 int main(int argc, char **argv)
 {
+   if (argc == 3 && !strcmp(argv[1], "--check-assets"))
+      return check_assets(argv[2]) ? 0 : 1;
    if (argc == 3 && !strcmp(argv[1], "--check-lighting"))
    {
       if (lighting_check_map(argv[2]))
@@ -341,6 +349,8 @@ int main(int argc, char **argv)
          o.headless = true;
       else if (!strcmp(a, "--threaded"))
          o.threaded = true;
+      else if (!strcmp(a, "--characters"))
+         o.characters = true;
       else if (!strcmp(a, "--solo"))
          o.solo = true;
       else if (!strcmp(a, "--host"))
@@ -388,7 +398,8 @@ int main(int argc, char **argv)
          return 2;
       }
    }
-   if ((o.playtest && (o.test || o.autoPlay || o.style || o.frames || o.solo || o.code || (o.host && !o.cert))) ||
+   if ((o.characters && (o.headless || o.style || o.solo || o.host || o.code || o.connect)) ||
+       (o.playtest && (o.test || o.autoPlay || o.style || o.frames || o.solo || o.code || (o.host && !o.cert))) ||
        (o.autoPlay && (!o.headless || (!o.cert && !o.connect && !o.directoryPort))) ||
        (o.directoryPort && (!o.roots || (!o.host && !o.code) || o.connect || o.cert)) || (o.relay && !o.code) ||
        ((o.test || o.style) && (o.host || o.connect || o.code)) || (o.solo && (o.host || o.connect || o.code)) ||
@@ -409,7 +420,7 @@ int main(int argc, char **argv)
        .resizable = true,
        .instance_capacity = 10000,
        .frame_bytes = 64u << 20,
-       .live_session = true,
+       .live_session = !o.characters,
        .threaded_physics = o.threaded,
        .fixed_frame = o.test || (o.playtest && !o.host && !o.connect),
        .hdr = &hdr};
@@ -423,6 +434,9 @@ int main(int argc, char **argv)
        .camera = camera,
        .build_scene = draw,
        .overlay = overlay,
+       .editor_tool = o.characters ? character_tool : NULL,
+       .editor_tool_label = "Animation",
+       .editor_select = o.characters ? select_character : NULL,
        .shutdown = shutdown_game};
    return o.headless ? fw_game_run_headless(&config, &module, &o) : fw_game_run(&config, &module, &o);
 }

@@ -13,9 +13,9 @@ bool spatial_mode(App *g, bool headphones)
 bool media(App *g)
 {
    const fw_part_library_t *lib = fw_renderer_load_parts(g->game->renderer, "assets/grenville.glb");
-   const fw_part_library_t *rig = fw_renderer_load_parts(g->game->renderer, "assets/motion.glb");
-   g->winter = fw_renderer_load_particle_atlas(g->game->renderer, "assets/winter.png", 4, 2);
-   if (!lib || !rig || !g->winter)
+   const fw_part_library_t *equipment = fw_renderer_load_parts(g->game->renderer, "assets/equipment.glb");
+   if (!lib || !equipment || !load_characters(g) ||
+       !fw_renderer_load_particle_atlas(g->game->renderer, "assets/winter.png", 4, 2))
    {
       fprintf(stderr, "Could not load the lodge library\n");
       return false;
@@ -24,8 +24,8 @@ bool media(App *g)
    {
       char name[48];
       snprintf(name, sizeof name, "part%d", i);
-      g->model[i] = fw_part_find(i >= 84 ? rig : lib, name);
-      if ((i <= 34 || (i >= 36 && i <= 45) || (i >= 84 && i <= 93) || (i >= 100 && i < 232)) && !g->model[i])
+      g->model[i] = fw_part_find(i >= 84 ? equipment : lib, name);
+      if ((i <= 34 || i == 49 || (i >= 80 && i <= 93)) && !g->model[i])
       {
          fprintf(stderr, "Missing %s\n", name);
          return false;
@@ -103,6 +103,8 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
    (void)alpha;
    App *g = game->state;
    Player *p = self(g);
+   if (g->opts.characters)
+      return (fw_camera_t){.eye = {0, 1.15, 3.1}, .pitch = -.08, .vertical_fov = .84};
    if (g->menu == WARDROBE && !g->lighting.open)
    {
       float aspect = fw_game_viewport(game).aspect;
@@ -243,7 +245,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    const Match *m = &g->m;
    fw_alloc_t *f = ctx->frame;
    const Lodge *l = &g->lodge;
-   Models models = {.g = g, .frame = f, .capacity = 2200, .poses = fw_alloc_push_struct_array(f, Pose3, 2200)};
+   Models models = {
+       .g = g, .scene = scene, .frame = f, .capacity = 2200, .poses = fw_alloc_push_struct_array(f, Pose3, 2200)};
    Stage stage = {
        .box = fw_alloc_push_struct_array(f, fw_instance_t, 3800),
        .lamp = fw_alloc_push_struct_array(f, fw_light_t, 100)};
@@ -274,18 +277,22 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    scene->local_shadow_resolution = 256;
    scene->local_shadow_interval = 2;
    scene->shadow_distance = 35;
-   if (g->menu == WARDROBE && !g->lighting.open)
+   if (g->opts.characters || (g->menu == WARDROBE && !g->lighting.open))
    {
       env->ambient = v(.57, .61, .68);
       env->atmosphere_tint = v(.14, .28, .31);
       env->fog_strength = 0;
       env->sun.cast_shadows = false;
-      for (int i = 0; i < 10; i++)
+      if (g->opts.characters)
+      {
+         inspect_character(&models);
+         return;
+      }
+      for (int i = 0; i < AVATARS; i++)
       {
          V p = v(1.76 * (i % 5 - 2), i < 5 ? 50.23 : 47.93, 0);
-         mesh(&models, 36 + i, basis(p, v(1.7, 1.69 + .005 * sinf(2 * g->time + i), 1.7), .21f * sinf(g->time + i)));
+         survivor(&models, i, p, PI + .21f * sinf(g->time + i), 1.7f, NULL, i);
       }
-      scene->parts = grouped(&models);
       return;
    }
    for (int i = 0; i < l->nm; i++)
@@ -358,11 +365,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
            .z = mul(nose, 2.25f)});
    if (!m->phase && g->menu == ROOM)
    {
-      mesh(
-          &models,
-          36 + g->local.avatar,
-          basis(
-              v(-4.38, .012, 2.59), v(1.95, 1.95 + .007 * sinf(2 * g->time), 1.95), -1.37 + .045 * sinf(g->time * .7)));
+      survivor(&models, 0, v(-4.38, .012, 2.59), 1.60f + .045f * sinf(g->time * .7), 1.95, NULL, g->local.avatar);
       lamp(s, v(-2.7, 2, 1.3), v(1, .8, .6), 1.75, 4);
    }
    if (m->phase)
@@ -486,7 +489,6 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    }
    atmosphere(ctx, scene);
    particles(s, g);
-   scene->particles = (fw_particle_draw_t){.system = g->dust, .atlas = g->winter, .tick = g->now, .alpha = ctx->alpha};
    fw_rigid_batch_t *b = fw_scene_rigid_batches(scene, f, 2);
    fw_instance_t *art = fw_alloc_push_struct_array(f, fw_instance_t, l->n);
    memcpy(art, l->art, sizeof(*art) * l->n);

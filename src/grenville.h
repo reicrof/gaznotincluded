@@ -70,6 +70,8 @@ static inline float noise(unsigned n)
 enum
 {
    MAXP = 10,
+   AVATARS = 10,
+   ACTORS = AVATARS + 1,
    ENEMIES = 40,
    PROPS = 44,
    DROPS = 128,
@@ -331,7 +333,8 @@ enum
 typedef struct
 {
    int clients;
-   bool playtest, defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest, continuity;
+   bool characters, playtest, defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest,
+       continuity;
    int frames, style;
    const char *connect, *code, *cert, *key, *roots;
    int port, directoryPort;
@@ -339,7 +342,7 @@ typedef struct
 typedef struct
 {
    V last, travel;
-   float stride, weight, air;
+   float stride, weight, air, speed, airborne, landing, down, hurt, health;
    int foot;
 } Gait;
 
@@ -443,7 +446,7 @@ typedef struct
 {
    fw_game_t *game;
    Lighting lighting;
-   fw_particle_system_t *dust;
+   uint64_t particleTick;
    Gait gait[MAXP + ENEMIES];
    float swayX, swayY, lastYaw, lastPitch, drawTime;
    int shown, seenHits, seenKills;
@@ -476,8 +479,11 @@ typedef struct
    char code[26], notice[128];
    int ttl;
    fw_ui_canvas_t ui;
-   const fw_particle_atlas_t *winter;
    const fw_part_t *model[240];
+   struct CharacterRig *actors;
+   fw_editor_animation_t preview;
+   int inspected;
+   float previewAngle;
    fw_audio_t *audio;
    const fw_audio_clip_t *sounds[SOUNDS];
    fw_alloc_t *acousticArena;
@@ -606,6 +612,11 @@ void receive(App *g);
 void go(App *g, int menu);
 void message(App *g, const char *msg);
 void control(App *g);
+bool check_assets(const char *directory);
+bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path);
+bool load_characters(App *g);
+void character_tool(fw_game_t *game, fw_editor_tool_t *tool);
+bool select_character(fw_game_t *game, const fw_scene_hit_t *hit);
 void event(fw_game_t *game, const fw_game_event_t *e);
 void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out);
 fw_camera_t camera(const fw_game_t *game, float alpha);

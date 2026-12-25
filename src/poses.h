@@ -9,6 +9,9 @@ typedef struct
    int n, capacity;
    const App *g;
    fw_alloc_t *frame;
+   fw_scene_draw_t *scene;
+   fw_model_batch_t *batches;
+   struct ActorBatch *actors[ACTORS];
 } Models;
 V display_muzzle(App *g, V origin);
 void mesh(Models *m, int id, Pose3 pose);
@@ -18,5 +21,18 @@ typedef struct
 {
    V visor, chest, wrist[2], elbow[2];
 } RobotPose;
+typedef struct
+{
+   int index, avatar, firstPart;
+   fw_model_instance_t body;
+   fw_ik_target_t goals[4];  // Right hand, left hand, right foot, left foot.
+   const Player *player;
+   const Robot *robot;
+   V hipOffset;
+   float reload;
+   bool armed;
+} Character;
+void skin_character(Models *m, const Character *actor, RobotPose *mounts);
+void inspect_character(Models *m);
 RobotPose automaton(Models *m, int index, const Robot *r);
 V drone_pose(Models *m, const Robot *r);

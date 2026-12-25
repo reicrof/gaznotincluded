@@ -107,10 +107,11 @@ In a solo five-wave trial the Support player needed 37 shots for 30 kills. The s
 
 ## Source checkout
 
-Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. Override it with `FIELDWORK=/absolute/path`. The Makefile takes an isolated archive of the pinned Fieldwork revision and applies the matching changes in `engine/fieldwork.patch`. It uses the existing Linux SDK dependencies. The patch mirrors changes already applied to the shared engine. Do not apply it a second time there.
+Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. Override it with `FIELDWORK=/absolute/path`. The Makefile takes an isolated archive of the pinned Fieldwork revision and applies the matching changes in `engine/fieldwork.patch`. It uses the existing Linux SDK dependencies. The patch stays in Grenville’s isolated build directory. The shared checkout stays untouched.
 
-- `make test` runs deterministic headless game checks. `./Play.sh --test --threaded` repeats them with threaded physics.
-- `make test-editor` opens the Vulkan editor with temporary preferences, exercises the lighting controls with a temporary map, and checks local saves, publishing, upgrades, fresh installs and invalid files. Run it after changing the Fieldwork pin.
+- `make reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
+- `make test` validates every rig, runs deterministic game checks with both physics modes and completes the five-wave defense.
+- `make test-editor` checks all eleven rigs and the F12 animation inspector, exercises the lighting controls with a temporary map, and checks local saves, publishing, upgrades, fresh installs and invalid files. Run it after changing the Fieldwork pin.
 - `./Play.sh --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
 - `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1 using Fieldwork's development certificates in build/release/local-net. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
 - `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
@@ -124,7 +125,9 @@ Build with `make -j6`. The default sibling checkout is `$HOME/code/Fieldwork`. O
 
 ## Motion and effects
 
-Fieldwork provides two-bone inverse kinematics and the animated night sky and fog. The game owns the grip points, hand poses, stride, sway and reload timing in `src/motion.c` and `src/effects.c`. Each gun has a trigger grip, a support point, a magazine or chamber location and a muzzle. Changing a cosmetic grip does not change the host's hit tests.
+Run `./Play.sh --characters` to inspect the ten survivors and ground robot. Use **A** and **D** to switch models. Press **F12**, then select **Animation** or click the character. Step through 31 clips, scrub the timeline, turn the model and select individual bones. Press F12 again to return, then Escape to quit.
+
+Fieldwork renders 50-joint skins and solves contacts. Grenville blends motion by movement direction and speed, then layers upper-body actions and finger grips. Weapon parts move with the hands during reloads. Robot gear follows the solved skeleton. First-person hands keep Grenville's own poses. See `src/characters.c`, `src/motion.c` and `src/effects.c`. Each gun has a trigger grip, a support point, a magazine or chamber location and a muzzle. Changing a cosmetic grip does not change the host's hit tests.
 
 The two porches use the same layout for the visible timbers, stone bases and physical obstacles. The checks cover both entrances, the shooting surfaces on all twenty posts and bases, and a player walking into a post. The fine decorative hardware has no separate colliders.
 
@@ -138,6 +141,6 @@ The scene uses Fieldwork particles for windblown snow, low mist, smoke, flames, 
 
 This is a new game implementation built from the design documents. The GLB libraries combine offline conversions of the project's art with new gloves, sleeves and moving parts. The WAV effects are offline conversions of the project's recordings. No Unity runtime, project metadata, source scenes or music are included. Keep these project assets internal.
 
-Characters use articulated mesh sections and procedural IK. Extreme poses may reveal seams or clipping. The feet follow the stride cycle and do not yet plant against individual steps or slopes. The cloud layer and distance fog are shader effects. Local mist, fire smoke, grenade plumes, generator steam and shafts of moonlight use the Fieldwork volume shaders. Preview 27 shows the porch and preview 28 shows the blackout. See [engine follow-up](ENGINE_NOTES.md).
+The converted characters use skeletal animation. Extreme weapon angles can still cause clipping. Feet follow the baked stride without terrain-specific planting on steps or slopes. The cloud layer and distance fog are shader effects. Local mist, fire smoke, grenade plumes, generator steam and shafts of moonlight use the Fieldwork volume shaders. Preview 27 shows the porch and preview 28 shows the blackout. See [engine follow-up](ENGINE_NOTES.md).
 
 The ATV uses a game-side suspension model with bounded pitch and roll. It can jump but cannot flip over. Chassis, weapon and melee queries use samples, so very narrow contacts may be missed. Local tests cover simulated poor network conditions and a local relay. Public internet routing, play between physical machines, subjective audio levels and final balance need human playtesting.

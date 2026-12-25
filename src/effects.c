@@ -4,11 +4,11 @@
 static void emit_at(App *g, V at, fw_particle_burst_t b)
 {
    b.seed ^= g->now * 1987u + (unsigned)(at.x * 131 + at.z * 139 + 50000);
-   fw_particles_emit(g->dust, g->now, at, b);
+   fw_particles_emit(g->game->level, at, b);
 }
 void burst_fx(App *g, Effect e)
 {
-   if (!g->dust || g->opts.headless)
+   if (!g->game || g->opts.headless)
       return;
    if (e.kind == 5)
    {
@@ -157,17 +157,26 @@ static void flame(App *g, V p, float width, int id)
 }
 static void update_gait(Gait *g, V pos, bool active)
 {
-   float vertical = fabsf(pos.y - g->last.y);
+   float rise = pos.y - g->last.y, vertical = fabsf(rise);
    V delta = flat(sub(pos, g->last));
    float step = len(delta);
    g->last = pos;
    if (!active || step > .81 || vertical > .6)
    {
-      g->weight = g->air = 0;
+      g->weight = g->air = g->speed = g->airborne = g->landing = 0;
       g->travel = ZERO;
       return;
    }
-   float tuck = clamp((vertical - .032f) * 24, 0, 1);
+   g->speed += (step / DT - g->speed) * .16f;
+   g->landing = fmaxf(0, g->landing - DT);
+   if (rise > .043f || (g->airborne > 0 && (vertical > .012f || g->airborne < .34f)))
+      g->airborne += DT;
+   else if (g->airborne)
+   {
+      g->landing = .24f;
+      g->airborne = 0;
+   }
+   float tuck = g->airborne ? 1 : 0;
    g->air += (tuck - g->air) * (tuck > g->air ? .31 : .082);
    if (step > .001)
    {
@@ -181,7 +190,11 @@ void visuals_tick(App *g)
    for (int i = 0; i < MAXP; i++)
    {
       Player *p = &g->m.player[i];
-      update_gait(g->gait + i, p->pos, p->hp && p->in && !p->seat);
+      Gait *pose = g->gait + i;
+      update_gait(pose, p->pos, p->hp && p->in && !p->seat);
+      pose->down = p->in && !p->hp ? fminf(1, pose->down + DT) : 0;
+      pose->hurt = p->hp && p->hp < pose->health ? .42f : fmaxf(0, pose->hurt - DT);
+      pose->health = p->in ? p->hp : 0;
    }
    for (int i = 0; i < ENEMIES; i++)
       update_gait(g->gait + MAXP + i, g->m.enemy[i].pos, g->m.enemy[i].hp);

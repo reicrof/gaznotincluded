@@ -914,6 +914,18 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
    g->ui.artwork_width = 1024;
    g->ui.artwork_height = 896;
    out->ui = &g->ui;
+   if (g->opts.characters)
+   {
+      label(
+          g,
+          22,
+          22,
+          PAPER,
+          "CHARACTER %02d / %02d     A D   Change model     F12   Animation     ESC   Exit",
+          g->inspected + 1,
+          ACTORS);
+      return;
+   }
    if (playing(g))
       viewmodel(g, view, out);
    switch (g->menu)
