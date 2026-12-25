@@ -1,7 +1,11 @@
 // Only the test executable installs this presented callback. Route synthetic
 // input through SDL and inspect what the game actually hands to the renderer.
 #include <fieldwork/game_internal.h>
-#include <fieldwork/editor_internal.h>
+#define RELOAD EDITOR_RELOAD
+#define GRID EDITOR_GRID
+#include <fieldwork/editor_controls.h>
+#undef RELOAD
+#undef GRID
 #include "poses.h"
 
 #define REQUIRE(cond)                                                   \
@@ -115,7 +119,14 @@ static void preview_editor(fw_game_t *game)
    {
       case 1:
          REQUIRE(e && game_runtime(game)->editor.open);
-         click(e, 52 - (e->live_ids ? 162 : 0), e->ui.height - 14);
+         for (int i = 0; i < e->control_count; ++i)
+            if (e->commands[i] == GAME_TOOL)
+            {
+               fw_ui_rect_t r = e->controls[i];
+               click(e, r.x + r.w / 2 - e->ui.width + 288, r.y + r.h / 2);
+               return;
+            }
+         REQUIRE(false);
          break;
       case 2:
          REQUIRE(e->extra.open && g->preview.active);
@@ -189,6 +200,28 @@ fw_ik_result_t __wrap_fw_pose_solve_two_bone(fw_pose_t *pose, fw_ik_binding_t ch
       }
    }
    return result;
+}
+
+// Capture the actual three roster layouts with identical input in separate processes.
+static void layout_update(fw_game_t *game, bool paused)
+{
+   App *g = game->state;
+   if (!g->sim->now)
+   {
+      g->sim->m.debug = 1;
+      g->sim->m.bots = atoi(getenv("GREN_LAYOUT")) - 1;
+   }
+   if (g->sim->now >= 8 && g->sim->now <= 10)
+      g->sim->m.power = g->sim->now - 7;
+   game_update(game, paused);
+}
+
+static void layout_overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)
+{
+   overlay(game, view, scene, out);
+   App *g = game->state;
+   if (g->sim->now >= 8 && g->sim->now <= 11)
+      fw_renderer_capture_next(game->renderer, true);
 }
 
 static void hands_update(fw_game_t *game, bool paused)
@@ -291,6 +324,24 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    LevelEditor *e = game_runtime(game)->editor.workspace;
    if (g->sim->now < 8)
       return;
+   if (!strcmp(mode, "layout"))
+   {
+      unsigned count = atoi(getenv("GREN_LAYOUT"));
+      REQUIRE(g->sim->m.count == (int)count && g->sim->lodge.doors == (count > 6 ? 4 : count > 3 ? 3 : 2));
+      REQUIRE(g->sim->m.power == (int)g->sim->now - 8);
+      char path[4096];
+      int n = snprintf(path, sizeof path, "%s/lodge-%u-%d.rgba", getenv("GREN_EDITOR_ROOT"), count, g->sim->m.power);
+      REQUIRE(n > 0 && (size_t)n < sizeof path);
+      size_t bytes = (size_t)info.width * info.height * 4;
+      fw_alloc_tmp_t tmp = fw_alloc_tmp_begin(game->frame);
+      void *pixels = fw_alloc_push(game->frame, bytes);
+      REQUIRE(fw_renderer_read_capture(game->renderer, info.width, info.height, pixels, bytes));
+      REQUIRE(SDL_SaveFile(path, pixels, bytes));
+      fw_alloc_tmp_end(&tmp);
+      if (g->sim->now == 11)
+         fw_game_exit(game, 0);
+      return;
+   }
    if (!strcmp(mode, "hands"))
    {
       REQUIRE(info.skin_pose_bytes);
@@ -538,6 +589,12 @@ int __wrap_fw_game_run_on_display(fw_game_display_t *display, const fw_game_conf
    {
       test = *module;
       replay_test_setup(&test, replay);
+   }
+   else if (!strcmp(mode, "layout"))
+   {
+      game_update = module->fixed_update;
+      test.fixed_update = layout_update;
+      test.overlay = layout_overlay;
    }
    else if (!strcmp(mode, "hands"))
    {

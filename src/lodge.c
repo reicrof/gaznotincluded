@@ -296,7 +296,7 @@ static bool decode(EditorDocument *doc, LodgeMap *map, MapLighting *lights)
 static bool stage(EditorFile *file, const char *path, EditorDocument *edits, LodgeMap *map, MapLighting *lights)
 {
    char error[256];
-   if (!editor_file_stage(file, path, edits, error, sizeof error))
+   if (!editor_file_stage(file, path, edits, (fw_component_catalog_t){0}, error, sizeof error))
    {
       fprintf(stderr, "%s: %s\n", path, error);
       return false;

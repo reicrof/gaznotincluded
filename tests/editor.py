@@ -62,6 +62,17 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     # values even after a designer publishes new defaults or matrix transforms.
     authored = Path("maps/grenville.glb")
     validate(authored)
+    if os.environ.get("GREN_CAPTURE"):
+        output = Path(os.environ["GREN_CAPTURE"]).resolve()
+        output.mkdir(exist_ok=True, parents=True)
+        source.write_bytes(authored.read_bytes())
+        for count in ("1", "4", "10"):
+            os.environ["GREN_LAYOUT"] = count
+            run("layout")
+        for image in root.glob("lodge-*.rgba"):
+            shutil.copy2(image, output)
+        assert len(list(root.glob("lodge-*.rgba"))) == 12
+        print("Captured all four grid states for the three lodge layouts")
     doc, tail = decode(authored.read_bytes())
     nodes = {n.get("name"): n for n in doc["nodes"]}
     nodes["Moonlight"]["extras"]["intensity"] = "1"
