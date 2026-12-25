@@ -116,8 +116,8 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: Path, panel: 
     link.addFileArg(game);
     link.addFileArg(panel);
     if (testing) {
-        link.addArgs(&.{ "--wrap=fw_game_run", "--wrap=fw_window_capture", "--wrap=fw_pose_solve_two_bone" });
-        link.addFileArg(editorCode(b, engine, optimize, &.{"tests/editor.c"}));
+        link.addArgs(&.{ "--wrap=fw_game_run_on_display", "--wrap=fw_window_capture", "--wrap=fw_pose_solve_two_bone" });
+        link.addFileArg(editorCode(b, engine, optimize, &.{ "tests/editor.c", "tests/replay.c" }));
     }
     link.addFileArg(engine.sdk.path(b, "lib/libfieldwork_net.a"));
     link.addFileArg(engine.sdk.path(b, "lib/libfieldwork.a"));
@@ -221,12 +221,23 @@ pub fn build(b: *Build) void {
     tests.dependOn(&launch(b, &.{ "--test", "--threaded" }).step);
     tests.dependOn(&launch(b, &.{"--defense"}).step);
 
+    const audit = b.addSystemCommand(&.{ "python3", "-B" });
+    audit.addFileArg(engine.source.path(b, "tools/audit_world.py"));
+    audit.addFileArg(game);
+    audit.addFileArg(panel);
+    audit.setName("Check checkpoint ownership");
+    tests.dependOn(&audit.step);
+
     const driver = executable(b, engine, optimize, game, panel, true);
-    const editor = b.addSystemCommand(&.{ "python3", "-B", "tests/editor.py" });
-    editor.step.dependOn(install);
-    editor.step.dependOn(&b.addInstallArtifact(driver, .{}).step);
-    editor.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
-    b.step("test-editor", "Run offscreen Vulkan, animation and F12 editor tests").dependOn(&editor.step);
+    const installed_driver = b.addInstallArtifact(driver, .{});
+    for ([_][]const u8{ "editor", "replay" }) |suite| {
+        const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });
+        test_cmd.step.dependOn(install);
+        if (std.mem.eql(u8, suite, "replay")) test_cmd.step.dependOn(&audit.step);
+        test_cmd.step.dependOn(&installed_driver.step);
+        test_cmd.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
+        b.step(b.fmt("test-{s}", .{suite}), b.fmt("Run offscreen {s} tests", .{suite})).dependOn(&test_cmd.step);
+    }
 
     const coop = b.addSystemCommand(&.{ "python3", "-B", "tests/coop.py" });
     coop.step.dependOn(install);

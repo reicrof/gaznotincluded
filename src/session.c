@@ -302,11 +302,11 @@ void close_net(App *g)
    g->net = NULL;
    g->guest = false;
    g->connected = false;
-   g->me = 0;
+   g->sim->me = 0;
    memset(&g->mp, 0, sizeof g->mp);
    g->mp.lastRole = g->mp.lastAvatar = -1;
    memset(g->peers, 0, sizeof g->peers);
-   memset(g->cmd, 0, sizeof g->cmd);
+   memset(g->sim->cmd, 0, sizeof g->sim->cmd);
 }
 bool network(App *g)
 {
@@ -362,8 +362,8 @@ void emit(App *g, Effect e, int except)
    uint8_t data[48];
    Wire w = {{data, sizeof data, 0, false}, false};
    number(&w, EFFECT_PACKET, 1);
-   number(&w, g->m.run, 4);
-   number(&w, g->now, 4);
+   number(&w, g->sim->m.run, 4);
+   number(&w, g->sim->now, 4);
    visual(&w, &e);
    for (int i = 1; i < MAXP; i++)
       if (g->peers[i] && i != except)
@@ -377,21 +377,21 @@ static void send_objects(App *g)
       uint8_t data[FW_NET_PAYLOAD];
       Wire w = {{data, sizeof data, 0, false}, false};
       number(&w, page, 1);
-      number(&w, g->m.run, 4);
-      number(&w, g->now, 4);
+      number(&w, g->sim->m.run, 4);
+      number(&w, g->sim->now, 4);
       size_t header = w.stream.pos;
-      objects(&w, &g->m, page);
+      objects(&w, &g->sim->m, page);
       if (w.stream.bad)
          continue;
       ScenePage *prev = &g->mp.pages[page];
       size_t size = w.stream.pos - header;
-      if (g->now - prev->tick < 15 && size == prev->size && !memcmp(prev->data, data + header, size))
+      if (g->sim->now - prev->tick < 15 && size == prev->size && !memcmp(prev->data, data + header, size))
          continue;
-      prev->tick = g->now;
+      prev->tick = g->sim->now;
       prev->size = size;
       memcpy(prev->data, data + header, size);
       for (int i = 1; i < MAXP; i++)
-         if (g->peers[i] && g->m.player[i].in)
+         if (g->peers[i] && g->sim->m.player[i].in)
             fw_net_send_datagram(g->net, g->peers[i], data, w.stream.pos);
    }
 }
@@ -401,7 +401,7 @@ static void receive_objects(App *g, fw_net_message_t *e)
    Wire w = {{e->data, e->size, 0, false}, true};
    int page = number(&w, 0, 1);
    unsigned run = number(&w, 0, 4), stamp = number(&w, 0, 4);
-   if (w.stream.bad || !g->connected || !playing(g) || run != g->m.run)
+   if (w.stream.bad || !g->connected || !playing(g) || run != g->sim->m.run)
       return;
    if (page == EFFECT_PACKET)
    {
@@ -424,16 +424,16 @@ static void receive_objects(App *g, fw_net_message_t *e)
       g->mp.propBlend = SEND_INTERVAL;
    }
    else if (page == 1)
-      memcpy(g->m.area, next.area, sizeof next.area);
+      memcpy(g->sim->m.area, next.area, sizeof next.area);
    else
    {
       int offset = (page - 2) * LOOT_PER_PAGE;
       for (int i = offset; i < offset + LOOT_PER_PAGE; i++)
       {
-         Drop old = g->m.loot[i];
-         g->mp.target.loot[i] = g->m.loot[i] = next.loot[i];
+         Drop old = g->sim->m.loot[i];
+         g->mp.target.loot[i] = g->sim->m.loot[i] = next.loot[i];
          if (old.gear.type == next.loot[i].gear.type && old.born == next.loot[i].born)
-            g->m.loot[i].pos = old.pos;
+            g->sim->m.loot[i].pos = old.pos;
       }
       g->mp.lootBlend[page - 2] = SEND_INTERVAL;
    }
@@ -453,25 +453,25 @@ static size_t pack_frame(Match *m, int seat, float vy, bool grounded, uint8_t da
 }
 void transmit(App *g)
 {
-   if (!g->net || g->guest || g->now % SEND_INTERVAL)
+   if (!g->net || g->guest || g->sim->now % SEND_INTERVAL)
       return;
    bool sent = false;
    for (int i = 1; i < MAXP; i++)
    {
-      if (!g->peers[i] || !g->m.player[i].in)
+      if (!g->peers[i] || !g->sim->m.player[i].in)
          continue;
       float vy = 0;
       bool grounded = false;
-      if (playing(g) && g->m.player[i].hp && !g->m.player[i].seat)
+      if (playing(g) && g->sim->m.player[i].hp && !g->sim->m.player[i].seat)
       {
-         vy = fw_entity_velocity(g->reg, g->pawn[i]).y;
-         fw_solid_contacts_t touches = fw_body_solid_contacts(body(g, g->pawn[i]));
+         vy = fw_entity_velocity(g->reg, g->sim->pawn[i]).y;
+         fw_solid_contacts_t touches = fw_body_solid_contacts(body(g, g->sim->pawn[i]));
          for (unsigned j = 0; j < touches.count; j++)
             grounded |= touches.items[j].normal.y > .62f;
       }
       uint8_t data[FW_NET_PAYLOAD];
-      size_t n = pack_frame(&g->m, i, vy, grounded, data);
-      if (n && fw_net_publish(g->net, g->peers[i], g->now, g->mp.input[i], data, n))
+      size_t n = pack_frame(&g->sim->m, i, vy, grounded, data);
+      if (n && fw_net_publish(g->net, g->peers[i], g->sim->now, g->mp.input[i], data, n))
          sent = true;
       else
          g->mp.rejected++;
@@ -494,19 +494,19 @@ static void snapshot(App *g, fw_net_message_t *e)
    if (!fw_net_done(w.stream) || seat < 1 || seat >= MAXP || !next.player[seat].in)
       return;
    bool change =
-       !g->connected || seat != g->me || next.run != g->m.run || (next.phase == LOBBY) != (g->m.phase == LOBBY);
+       !g->connected || seat != g->sim->me || next.run != g->sim->m.run || (next.phase == LOBBY) != (g->sim->m.phase == LOBBY);
    if (change)
    {
-      if (!g->connected && g->me > 0)
+      if (!g->connected && g->sim->me > 0)
       {
          message(g, next.phase == WAVE ? "Reconnected. A teammate can revive you." : "Reconnected");
          if (next.phase >= PREP && next.phase < WIN)
             go(g, GAME);
       }
-      g->m.debug = next.debug;
+      g->sim->m.debug = next.debug;
       build_lodge(g, next.count);
       guest_acoustics(g, next.phase != LOBBY);
-      memset(g->fx, 0, sizeof g->fx);
+      memset(g->sim->fx, 0, sizeof g->sim->fx);
       if (g->game)
          fw_decals_clear(g->game->level);
       memset(&mp->prediction, 0, sizeof mp->prediction);
@@ -515,18 +515,18 @@ static void snapshot(App *g, fw_net_message_t *e)
       mp->lastAvatar = mp->lastRole = -1;
       mp->propBlend = 0;
       memset(mp->lootBlend, 0, sizeof mp->lootBlend);
-      g->local.actions = g->local.buy = g->local.slot = 0;
+      g->sim->local.actions = g->sim->local.buy = g->sim->local.slot = 0;
    }
-   memcpy(next.prop, change ? g->m.prop : mp->target.prop, sizeof next.prop);
+   memcpy(next.prop, change ? g->sim->m.prop : mp->target.prop, sizeof next.prop);
    if (!change)
    {
-      memcpy(next.area, g->m.area, sizeof next.area);
+      memcpy(next.area, g->sim->m.area, sizeof next.area);
       memcpy(next.loot, mp->target.loot, sizeof next.loot);
-      unsigned gap = g->now - mp->arrived;
+      unsigned gap = g->sim->now - mp->arrived;
       if (gap > mp->maxGap)
          mp->maxGap = gap;
    }
-   mp->arrived = g->now;
+   mp->arrived = g->sim->now;
    mp->lastFrame = e->tick;
    mp->target = next;
    if (!change && playing(g) && next.phase < WIN)
@@ -534,7 +534,7 @@ static void snapshot(App *g, fw_net_message_t *e)
       // Smooth only transforms. Apply ownership, inventory and damage immediately.
       for (int i = 0; i < MAXP; i++)
       {
-         Player *a = &g->m.player[i], *b = &next.player[i];
+         Player *a = &g->sim->m.player[i], *b = &next.player[i];
          if (a->in && b->in && a->seat == b->seat && !!a->hp == !!b->hp)
          {
             b->pos = a->pos;
@@ -542,27 +542,27 @@ static void snapshot(App *g, fw_net_message_t *e)
             b->pitch = a->pitch;
          }
       }
-      if (g->m.wave == next.wave)
+      if (g->sim->m.wave == next.wave)
          for (int i = 0; i < ENEMIES; i++)
          {
-            Robot *a = &g->m.enemy[i], *b = &next.enemy[i];
+            Robot *a = &g->sim->m.enemy[i], *b = &next.enemy[i];
             if (a->hp && b->hp && a->kind == b->kind)
             {
                b->pos = a->pos;
                b->yaw = a->yaw;
             }
          }
-      memcpy(next.prop, g->m.prop, sizeof next.prop);
-      memcpy(next.loot, g->m.loot, sizeof next.loot);
-      next.bike.pos = g->m.bike.pos;
-      next.bike.yaw = g->m.bike.yaw;
-      next.bike.pitch = g->m.bike.pitch;
-      next.bike.roll = g->m.bike.roll;
+      memcpy(next.prop, g->sim->m.prop, sizeof next.prop);
+      memcpy(next.loot, g->sim->m.loot, sizeof next.loot);
+      next.bike.pos = g->sim->m.bike.pos;
+      next.bike.yaw = g->sim->m.bike.yaw;
+      next.bike.pitch = g->sim->m.bike.pitch;
+      next.bike.roll = g->sim->m.bike.roll;
    }
-   bool resetPose = change || !playing(g) || next.phase >= WIN || !next.player[seat].hp || !g->m.player[seat].hp ||
-                    g->m.player[seat].seat != next.player[seat].seat;
-   g->m = next;
-   g->me = seat;
+   bool resetPose = change || !playing(g) || next.phase >= WIN || !next.player[seat].hp || !g->sim->m.player[seat].hp ||
+                    g->sim->m.player[seat].seat != next.player[seat].seat;
+   g->sim->m = next;
+   g->sim->me = seat;
    g->connected = true;
    mp->blend = SEND_INTERVAL;
    mp->prediction.vertical = vertical;
@@ -596,7 +596,7 @@ static Request pop_request(Requests *q)
 }
 static bool current(App *g, Request r)
 {
-   return r.run == g->m.run && (r.lobby ? g->m.phase == LOBBY : playing(g));
+   return r.run == g->sim->m.run && (r.lobby ? g->sim->m.phase == LOBBY : playing(g));
 }
 static void host_command(App *g, int i, fw_net_message_t *e)
 {
@@ -607,11 +607,11 @@ static void host_command(App *g, int i, fw_net_message_t *e)
       unsigned run = number(&w, 0, 4);
       Cmd c = {0};
       motion(&w, &c);
-      if (!fw_net_done(w.stream) || run != g->m.run || !playing(g) || e->tick <= mp->input[i])
+      if (!fw_net_done(w.stream) || run != g->sim->m.run || !playing(g) || e->tick <= mp->input[i])
          return;
       mp->input[i] = e->tick;
       mp->continuous[i] = c;
-      mp->heard[i] = g->now;
+      mp->heard[i] = g->sim->now;
    }
    else if (e->kind == FW_NET_EVENT)
    {
@@ -624,14 +624,14 @@ static void host_command(App *g, int i, fw_net_message_t *e)
 static void apply_command(App *g, int i)
 {
    Multiplayer *mp = &g->mp;
-   Cmd *c = &g->cmd[i];
+   Cmd *c = &g->sim->cmd[i];
    if (playing(g))
    {
-      if (g->now - mp->heard[i] > 15)
+      if (g->sim->now - mp->heard[i] > 15)
          mp->continuous[i] = (Cmd){.yaw = c->yaw, .pitch = c->pitch};
       *c = mp->continuous[i];
-      c->role = g->m.player[i].role;
-      c->avatar = g->m.player[i].avatar;
+      c->role = g->sim->m.player[i].role;
+      c->avatar = g->sim->m.player[i].avatar;
    }
    Requests *q = &mp->requests[i];
    while (q->count)
@@ -662,7 +662,7 @@ static int free_slot(App *g)
    int recycled = MAXP;
    for (int i = 1; i < MAXP; i++)
    {
-      Player *p = g->m.player + i;
+      Player *p = g->sim->m.player + i;
       if (g->peers[i] || p->in)
          continue;
       if (!p->joined)
@@ -674,26 +674,26 @@ static int free_slot(App *g)
 void update_lock(App *g)
 {
    if (g->net && !g->guest)
-      fw_net_lock(g->net, g->m.phase >= WIN || free_slot(g) == MAXP);
+      fw_net_lock(g->net, g->sim->m.phase >= WIN || free_slot(g) == MAXP);
 }
 // A seat can be assigned again after the transport releases its reservation.
 // Never award the new occupant credit for an earlier player's projectiles.
 static void detach_attacks(App *g, int i)
 {
    for (int j = 0; j < BULLETS; j++)
-      if (g->round[j].owner == i)
-         g->round[j].left = 0;
+      if (g->sim->round[j].owner == i)
+         g->sim->round[j].left = 0;
    for (int j = 0; j < DROPS; j++)
-      if (g->m.loot[j].owner == i)
-         g->m.loot[j].owner = 255;
+      if (g->sim->m.loot[j].owner == i)
+         g->sim->m.loot[j].owner = 255;
    for (int j = 0; j < FIELDS; j++)
-      if (g->m.area[j].owner == i)
-         g->m.area[j].owner = -1;
+      if (g->sim->m.area[j].owner == i)
+         g->sim->m.area[j].owner = -1;
 }
 static void drop_peer(App *g, int i, bool left)
 {
-   Player *p = g->m.player + i;
-   g->cmd[i] = (Cmd){0};
+   Player *p = g->sim->m.player + i;
+   g->sim->cmd[i] = (Cmd){0};
    g->mp.requests[i] = (Requests){0};
    g->mp.continuous[i] = (Cmd){0};
    g->mp.path[i] = FW_NET_PATH_NONE;
@@ -706,15 +706,15 @@ static void drop_peer(App *g, int i, bool left)
    p->load = p->charge = p->throwTime = 0;
    if (p->seat)
    {
-      g->m.bike.seats[p->seat - 1] = 0;
+      g->sim->m.bike.seats[p->seat - 1] = 0;
       p->seat = 0;
    }
-   if (playing(g) && g->pawn[i].value)
+   if (playing(g) && g->sim->pawn[i].value)
    {
       p->hp = 0;
-      fw_entity_teleport(g->reg, g->pawn[i], v(-48, -6, i), &ZERO);
+      fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48, -6, i), &ZERO);
    }
-   if (left && g->m.phase == LOBBY)
+   if (left && g->sim->m.phase == LOBBY)
       *p = (Player){0};
    if (left)
       update_lock(g);
@@ -735,7 +735,7 @@ static void observe(App *g, int i)
                                                         : "pending";
       printf("Peer %d path=%s\n", i, path);
    }
-   if (g->opts.netStats && (g->now % 180 == 0 || g->m.phase >= WIN))
+   if (g->opts.netStats && (g->sim->now % 180 == 0 || g->sim->m.phase >= WIN))
    {
       printf(
           "Net peer=%d rtt=%.1fms jitter=%.1fms queued=%u peak=%u rejected=%u sent=%llu received=%llu",
@@ -751,7 +751,7 @@ static void observe(App *g, int i)
          printf(
              " ack=%.1fms age=%u ticks maxGap=%u ticks maxCorrection=%.3fm snaps=%u",
              mp->ackSamples ? mp->ackMs / mp->ackSamples : 0,
-             g->now - mp->arrived,
+             g->sim->now - mp->arrived,
              mp->maxGap,
              mp->maxCorrection,
              mp->snaps);
@@ -763,9 +763,9 @@ void receive(App *g)
    if (!g->net)
       return;
    Multiplayer *mp = &g->mp;
-   if (!g->guest && mp->lastRun != g->m.run)
+   if (!g->guest && mp->lastRun != g->sim->m.run)
    {
-      mp->lastRun = g->m.run;
+      mp->lastRun = g->sim->m.run;
       memset(mp->continuous, 0, sizeof mp->continuous);
       memset(mp->pages, 0, sizeof mp->pages);
    }
@@ -791,7 +791,7 @@ void receive(App *g)
                if (e.size == 1 && e.data[0] == 1)
                {
                   message(g, "Room is full or the game has ended");
-                  g->leave = true;
+                  g->sim->leave = true;
                }
                break;
             case FW_NET_LOST:
@@ -799,9 +799,9 @@ void receive(App *g)
                g->connected = false;
                mp->prediction = (Prediction){0};
                mp->requests[0] = (Requests){0};
-               g->local.actions = g->local.buy = g->local.slot = 0;
-               memset(g->mouse, 0, sizeof g->mouse);
-               memset(g->keys, 0, sizeof g->keys);
+               g->sim->local.actions = g->sim->local.buy = g->sim->local.slot = 0;
+               memset(g->sim->mouse, 0, sizeof g->sim->mouse);
+               memset(g->sim->keys, 0, sizeof g->sim->keys);
                message(g, "Connection interrupted. Reconnecting...");
                break;
             default:
@@ -815,21 +815,21 @@ void receive(App *g)
       if (i == MAXP && e.kind == FW_NET_JOIN)
       {
          i = free_slot(g);
-         if (i == MAXP || g->m.phase >= WIN)
+         if (i == MAXP || g->sim->m.phase >= WIN)
          {
             // A join may already be in flight when the host locks the room.
             fw_net_send_event(g->net, e.peer, (uint8_t[]){1}, 1);
             continue;
          }
          g->peers[i] = e.peer;
-         if (g->m.player[i].joined)
+         if (g->sim->m.player[i].joined)
             detach_attacks(g, i);
          arrive(g, i, false);
          update_lock(g);
       }
       if (i >= MAXP)
          continue;
-      Player *p = g->m.player + i;
+      Player *p = g->sim->m.player + i;
       if (e.kind == FW_NET_RESUMED && !p->in)
          arrive(g, i, true);
       if (e.kind == FW_NET_LEFT || e.kind == FW_NET_LOST)
@@ -839,10 +839,10 @@ void receive(App *g)
    }
    if (!g->guest)
       for (int i = 1; i < MAXP; i++)
-         if (g->peers[i] && g->m.player[i].in)
+         if (g->peers[i] && g->sim->m.player[i].in)
             apply_command(g, i);
    for (int i = 0; i < MAXP; i++)
-      if (g->peers[i] && (mp->path[i] == FW_NET_PATH_NONE || g->now % 30 == 0))
+      if (g->peers[i] && (mp->path[i] == FW_NET_PATH_NONE || g->sim->now % 30 == 0))
          observe(g, i);
    fw_net_stats_t stats = fw_net_stats(g->net, 0);
    if (stats.state == FW_NET_FAILED)
@@ -850,7 +850,7 @@ void receive(App *g)
       fprintf(stderr, "Session failed: %s\n", stats.reason);
       message(g, stats.reason);
       close_net(g);
-      g->m = (Match){0};
+      g->sim->m = (Match){0};
       lobby(g);
       go(g, HOME);
       if (g->opts.headless)
@@ -862,13 +862,13 @@ void send_cmd(App *g, Cmd c)
 {
    if (c.buy)
    {
-      c.wallet = g->m.balance;
+      c.wallet = g->sim->m.balance;
       c.revision = self(g)->revision;
-      c.purchases = g->m.purchases;
+      c.purchases = g->sim->m.purchases;
    }
    if (!g->guest)
    {
-      g->cmd[0] = c;
+      g->sim->cmd[0] = c;
       return;
    }
    if (!g->connected)
@@ -877,11 +877,11 @@ void send_cmd(App *g, Cmd c)
       sight_angles(&c);
    Multiplayer *mp = &g->mp;
    Requests *q = &mp->requests[0];
-   bool lobby = g->m.phase == LOBBY;
+   bool lobby = g->sim->m.phase == LOBBY;
    bool changed = lobby && (c.role != mp->lastRole || c.avatar != mp->lastAvatar);
    if (changed || c.actions || c.slot || c.buy)
    {
-      Request r = {g->m.run, ++mp->requestId, lobby, c};
+      Request r = {g->sim->m.run, ++mp->requestId, lobby, c};
       if (enqueue(q, r))
       {
          mp->lastRole = c.role;
@@ -914,12 +914,12 @@ void send_cmd(App *g, Cmd c)
       return;
    uint8_t data[FW_NET_INPUT_BYTES];
    Wire w = {{data, sizeof data, 0, false}, false};
-   number(&w, g->m.run, 4);
+   number(&w, g->sim->m.run, 4);
    motion(&w, &c);
    uint64_t seq = ++mp->seq;
    if (!fw_net_send_input(g->net, seq, data, w.stream.pos))
       mp->rejected++;
-   mp->prediction.history[seq % INPUT_HISTORY] = (Sample){seq, g->now, c};
+   mp->prediction.history[seq % INPUT_HISTORY] = (Sample){seq, g->sim->now, c};
    client_tick(g, c);
 }
 
@@ -975,16 +975,16 @@ static bool check_wire(App *g)
    VERIFY(!g->connected);
    msg.size++;
    snapshot(g, &msg);
-   VERIFY(g->connected && g->me == 1 && g->m.player[9].avatar == 9);
-   VERIFY(g->m.enemy[39].kind == DRONE && g->m.enemy[39].target == MAXP - 1);
+   VERIFY(g->connected && g->sim->me == 1 && g->sim->m.player[9].avatar == 9);
+   VERIFY(g->sim->m.enemy[39].kind == DRONE && g->sim->m.enemy[39].target == MAXP - 1);
    VERIFY(
-       g->m.bike.powering && fabsf(g->m.bike.slip - .75f) < .01f && g->m.bike.pitch == .234f &&
-       g->m.bike.roll == -.147f);
+       g->sim->m.bike.powering && fabsf(g->sim->m.bike.slip - .75f) < .01f && g->sim->m.bike.pitch == .234f &&
+       g->sim->m.bike.roll == -.147f);
    VERIFY(
-       g->m.lastBuyer == 8 && g->m.lastItem == HEAL && g->m.purchases == 12 && g->m.deposits == 371 &&
+       g->sim->m.lastBuyer == 8 && g->sim->m.lastItem == HEAL && g->sim->m.purchases == 12 && g->sim->m.deposits == 371 &&
        self(g)->revision == 700);
-   VERIFY(g->m.enemy[39].rest == 1.32f && g->m.enemy[39].pos.z == -36 && self(g)->gear[4].type == AK);
-   VERIFY(!g->m.player[2].gear[4].type && held(g->m.player + 2)->type == PISTOL);
+   VERIFY(g->sim->m.enemy[39].rest == 1.32f && g->sim->m.enemy[39].pos.z == -36 && self(g)->gear[4].type == AK);
+   VERIFY(!g->sim->m.player[2].gear[4].type && held(g->sim->m.player + 2)->type == PISTOL);
    for (int i = 0; i < SCENE_PAGES; i++)
    {
       Wire w = {{msg.data, sizeof msg.data, 0, false}, false};
@@ -997,15 +997,15 @@ static bool check_wire(App *g)
       receive_objects(g, &msg);
       VERIFY(g->mp.pages[i].tick == 101);
    }
-   VERIFY(g->mp.target.prop[43].pos.z == -43 && g->m.area[23].type == FIRE && g->m.loot[127].gear.type == SAW);
+   VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
    msg.data[8] = 100;  // older page
-   g->m.loot[127].gear.type = EMPTY;
+   g->sim->m.loot[127].gear.type = EMPTY;
    receive_objects(g, &msg);
-   VERIFY(!g->m.loot[127].gear.type);
+   VERIFY(!g->sim->m.loot[127].gear.type);
    msg.data[8] = 102;
    msg.data[4] = 6;  // earlier run
    receive_objects(g, &msg);
-   VERIFY(!g->m.loot[127].gear.type);
+   VERIFY(!g->sim->m.loot[127].gear.type);
 
    // Guest motion and feedback lead the host. An acknowledgment must neither
    // replay an already consumed stride nor kick the pistol twice.
@@ -1013,7 +1013,7 @@ static bool check_wire(App *g)
    Cmd step = {.move = 1, .actions = DOWN};
    g->mp.seq = 1;
    g->mp.prediction.history[1] = (Sample){1, 10, step};
-   g->now = 10;
+   g->sim->now = 10;
    client_tick(g, step);
    VERIFY(self(g)->pos.z < prev.z && self(g)->kick > 0 && g->mp.prediction.feedbackCount == 1);
    VERIFY(held(self(g))->ammo == 7 && self(g)->shots == 17 && g->mp.target.player[1].pos.z == prev.z);
@@ -1055,12 +1055,12 @@ static bool check_wire(App *g)
    VERIFY(input.size == 10);
    host_command(g, 1, &input);
    apply_command(g, 1);
-   VERIFY(g->cmd[1].move == -1 && g->cmd[1].strafe == 1 && g->cmd[1].fire);
-   VERIFY(!g->cmd[1].buy && !g->cmd[1].actions);
-   g->now += 16;
+   VERIFY(g->sim->cmd[1].move == -1 && g->sim->cmd[1].strafe == 1 && g->sim->cmd[1].fire);
+   VERIFY(!g->sim->cmd[1].buy && !g->sim->cmd[1].actions);
+   g->sim->now += 16;
    host_command(g, 1, &input);
    apply_command(g, 1);
-   VERIFY(!g->cmd[1].move && !g->cmd[1].fire);
+   VERIFY(!g->sim->cmd[1].move && !g->sim->cmd[1].fire);
    Request push = {.run = m.run, .id = 123, .cmd = {.actions = PUSH | DROP_WEAPON | FREE, .toss = 1}};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    request(&data, &push);
@@ -1082,27 +1082,27 @@ static bool check_wire(App *g)
    r.cmd.buy = SMOKE;
    VERIFY(enqueue(q, r));
    apply_command(g, 1);
-   VERIFY(g->cmd[1].buy == FRAG);
+   VERIFY(g->sim->cmd[1].buy == FRAG);
    apply_command(g, 1);
-   VERIFY(g->cmd[1].buy == SMOKE && !q->count);
+   VERIFY(g->sim->cmd[1].buy == SMOKE && !q->count);
    r.id++;
    VERIFY(enqueue(q, r));
-   g->m.run++;
+   g->sim->m.run++;
    apply_command(g, 1);
-   VERIFY(!g->cmd[1].buy && !q->count);
-   g->m.run--;
+   VERIFY(!g->sim->cmd[1].buy && !q->count);
+   g->sim->m.run--;
    m.run++;
    m.player[1].shots = 0;
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    snapshot(g, &msg);
-   VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->m.loot[1].gear.type);
+   VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->sim->m.loot[1].gear.type);
 #undef VERIFY
    return true;
 }
 bool network_checks(const LodgeMap *map)
 {
-   App *g = calloc(1, sizeof *g);
+   App *g = test_app();
    if (!g)
       return false;
    g->map = map;

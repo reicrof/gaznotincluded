@@ -20,8 +20,8 @@ static V landing(App *g, int i, const Quad *q)
 }
 void damage_player(App *g, int i, int dmg, V from)
 {
-   Player *p = &g->m.player[i];
-   if (!p->in || !p->hp || p->shield > 0 || g->m.invulnerable)
+   Player *p = &g->sim->m.player[i];
+   if (!p->in || !p->hp || p->shield > 0 || g->sim->m.invulnerable)
       return;
    p->hp = fmaxf(0, p->hp - dmg);
    p->shield = 1;
@@ -33,7 +33,7 @@ void damage_player(App *g, int i, int dmg, V from)
       p->hold = p->load = p->charge = p->throwTime = p->gripTime = 0;
       if (p->seat)
       {
-         Quad *q = &g->m.bike;
+         Quad *q = &g->sim->m.bike;
          q->seats[p->seat - 1] = 0;
          p->pos = landing(g, i, q);
       }
@@ -45,13 +45,13 @@ void damage_player(App *g, int i, int dmg, V from)
             p->pos = add(ground.point, up(.92f));
       }
       p->seat = 0;
-      fw_entity_teleport(g->reg, g->pawn[i], v(-48 + i, -5, 0), &ZERO);
+      fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48 + i, -5, 0), &ZERO);
    }
    cue(g, p->pos, p->pos, 3, 6);
 }
 void damage_bot(App *g, int i, int dmg, int owner)
 {
-   Robot *r = &g->m.enemy[i];
+   Robot *r = &g->sim->m.enemy[i];
    if (r->hp <= 0)
       return;
    r->hp = fmaxf(0, r->hp - dmg);
@@ -59,7 +59,7 @@ void damage_bot(App *g, int i, int dmg, int owner)
    if (!r->hp)
    {
       if (owner >= 0)
-         g->m.player[owner].kills++;
+         g->sim->m.player[owner].kills++;
       drop_item(g, equip(CORE), r->pos, up(2.7), -1, false);
       cue(g, r->pos, r->pos, 4, r->kind == BOMB && owner < 0 ? 4 : 5);
    }
@@ -103,13 +103,13 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee)
       return false;
    if (h.what == PROP)
    {
-      fw_body_t *b = body(g, g->furn[h.index].id);
-      fw_body_push(b, mul(look(&g->m.player[owner]), fw_body_mass(b) * (melee ? 1.65f : .58f)), h.point);
+      fw_body_t *b = body(g, g->sim->furn[h.index].id);
+      fw_body_push(b, mul(look(&g->sim->m.player[owner]), fw_body_mass(b) * (melee ? 1.65f : .58f)), h.point);
    }
    if (h.what == BOT)
    {
       damage_bot(g, h.index, melee ? melee : h.part ? item[gun].head : item[gun].body, owner);
-      cue(g, h.point, h.point, 2, g->m.enemy[h.index].hp ? 17 : -1);
+      cue(g, h.point, h.point, 2, g->sim->m.enemy[h.index].hp ? 17 : -1);
    }
    else if (h.what == MAP && !melee)
       cue(g, h.point, h.normal, FX_BULLET, -1);
@@ -122,12 +122,12 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
    int pick = -1, oldest = -1, active = 0;
    for (int i = 0; i < DROPS; i++)
    {
-      Drop *d = &g->m.loot[i];
+      Drop *d = &g->sim->m.loot[i];
       if (!d->gear.type && pick < 0)
          pick = i;
       if (d->armed)
          active++;
-      if (d->gear.type == CORE && (oldest < 0 || d->born < g->m.loot[oldest].born))
+      if (d->gear.type == CORE && (oldest < 0 || d->born < g->sim->m.loot[oldest].born))
          oldest = i;
    }
    if (armed && active >= 64)
@@ -136,8 +136,8 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
       pick = oldest;
    if (pick >= 0)
    {
-      g->m.loot[pick] = (Drop){
-          .born = g->m.ticks,
+      g->sim->m.loot[pick] = (Drop){
+          .born = g->sim->m.ticks,
           .pos = pos,
           .vel = vel,
           .gear = gear,
@@ -157,22 +157,22 @@ static void blast(App *g, Drop *d, const Hit *contact)
    {
       for (int j = 0; j < ENEMIES; j++)
       {
-         Robot *r = &g->m.enemy[j];
+         Robot *r = &g->sim->m.enemy[j];
          if (r->hp && len(sub(c, r->pos)) < 4 && clear(g, c, r->pos))
             damage_bot(g, j, 3, d->owner < MAXP ? d->owner : -1);
       }
       for (int i = 0; i < PROPS; i++)
       {
-         V delta = sub(g->m.prop[i].pos, c);
+         V delta = sub(g->sim->m.prop[i].pos, c);
          if (len(delta) < 4 && cast(g, c, unit(delta), len(delta), 0, -1).what != MAP)
-            fw_body_push(body(g, g->furn[i].id), mul(unit(delta), 9), g->m.prop[i].pos);
+            fw_body_push(body(g, g->sim->furn[i].id), mul(unit(delta), 9), g->sim->m.prop[i].pos);
       }
    }
    else
       for (int i = 0; i < FIELDS; i++)
-         if (!g->m.area[i].type)
+         if (!g->sim->m.area[i].type)
          {
-            g->m.area[i] = (Field){c, t == SMOKE ? 10 : 8, t, d->owner < MAXP ? d->owner : -1};
+            g->sim->m.area[i] = (Field){c, t == SMOKE ? 10 : 8, t, d->owner < MAXP ? d->owner : -1};
             break;
          }
    // A bottle can break on a wall. Timed charges leave soot only when
@@ -197,8 +197,8 @@ static bool deposit(App *g, Drop *d, V from, V to)
    if (len(sub(STORE, point)) > 1.55f || !clear(g, point, intake))
       return false;
    *d = (Drop){0};
-   g->m.balance++;
-   g->m.deposits++;
+   g->sim->m.balance++;
+   g->sim->m.deposits++;
    cue(g, point, intake, 7, 11);
    return true;
 }
@@ -206,7 +206,7 @@ void projectiles(App *g)
 {
    for (int i = 0; i < BULLETS; i++)
    {
-      Round *r = &g->round[i];
+      Round *r = &g->sim->round[i];
       if (r->left <= 0)
          continue;
       float ds = fminf(r->left, item[r->gun].speed * DT);
@@ -214,7 +214,7 @@ void projectiles(App *g)
       if (hit.what)
       {
          if (impact(g, hit, r->owner, r->gun, 0))
-            g->m.player[r->owner].hits++;
+            g->sim->m.player[r->owner].hits++;
          r->left = 0;
       }
       else
@@ -223,7 +223,7 @@ void projectiles(App *g)
    }
    for (int i = 0; i < DROPS; i++)
    {
-      Drop *d = &g->m.loot[i];
+      Drop *d = &g->sim->m.loot[i];
       if (!d->gear.type)
          continue;
       V c = d->pos;
@@ -261,7 +261,7 @@ void projectiles(App *g)
    bool burned[ENEMIES] = {0};
    for (int i = 0; i < FIELDS; i++)
    {
-      Field *f = &g->m.area[i];
+      Field *f = &g->sim->m.area[i];
       if (!f->type)
          continue;
       if ((f->time -= DT) <= 0)
@@ -269,10 +269,10 @@ void projectiles(App *g)
          f->type = 0;
          continue;
       }
-      if (f->type == FIRE && g->m.ticks % 60 == 0)
+      if (f->type == FIRE && g->sim->m.ticks % 60 == 0)
          for (int j = 0; j < ENEMIES; j++)
          {
-            Robot *r = &g->m.enemy[j];
+            Robot *r = &g->sim->m.enemy[j];
             if (!burned[j] && r->hp && len(sub(r->pos, f->pos)) <= 2.5f && clear(g, f->pos, r->pos))
             {
                damage_bot(g, j, 1, f->owner);
@@ -283,8 +283,8 @@ void projectiles(App *g)
 }
 void weapons(App *g, int i)
 {
-   Player *p = &g->m.player[i];
-   Cmd *c = &g->cmd[i];
+   Player *p = &g->sim->m.player[i];
+   Cmd *c = &g->sim->cmd[i];
    Gear *w = held(p);
    int gun = w->type;
    const Spec *s = &item[gun];
@@ -411,7 +411,7 @@ void weapons(App *g, int i)
       return;
    }
    V aim = p->aim ? d : unit(sub(cast(g, o, d, s->range, BOT, -1).point, muzzle));
-   unsigned seed = 1237u * g->m.ticks + i * 31u;
+   unsigned seed = 1237u * g->sim->m.ticks + i * 31u;
    Hit hits[9];
    bool scored = false;
    for (int j = 0; j < s->pellets; j++)
@@ -420,9 +420,9 @@ void weapons(App *g, int i)
       if (s->speed)
       {
          for (int k = 0; k < BULLETS; k++)
-            if (g->round[k].left <= 0)
+            if (g->sim->round[k].left <= 0)
             {
-               g->round[k] = (Round){muzzle, dir, s->range, gun, i, p->aim};
+               g->sim->round[k] = (Round){muzzle, dir, s->range, gun, i, p->aim};
                break;
             }
       }

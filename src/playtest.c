@@ -5,17 +5,17 @@
 static void look_at(App *g, V destination)
 {
    V d = unit(sub(destination, eye(self(g))));
-   g->yaw = atan2f(d.x, -d.z);
-   g->pitch = asinf(clamp(d.y, -.997f, .997f));
+   g->sim->yaw = atan2f(d.x, -d.z);
+   g->sim->pitch = asinf(clamp(d.y, -.997f, .997f));
 }
 static bool walk_to(App *g, V destination)
 {
    V d = flat(sub(destination, self(g)->pos));
    if (len(d) < .12f)
       return true;
-   g->yaw = atan2f(d.x, -d.z);
-   g->pitch = 0;
-   g->keys[FW_KEY_W] = true;
+   g->sim->yaw = atan2f(d.x, -d.z);
+   g->sim->pitch = 0;
+   g->sim->keys[FW_KEY_W] = true;
    return false;
 }
 
@@ -37,11 +37,11 @@ static void restore(App *g)
    if (i == 2 || i == 5)
    {
       int level = i == 2 ? 1 : 2;
-      if (g->m.power <= level)
+      if (g->sim->m.power <= level)
       {
          look_at(g, i == 2 ? BREAKER : GENERATOR);
-         if (g->m.power == level)
-            g->local.actions |= USE;
+         if (g->sim->m.power == level)
+            g->sim->local.actions |= USE;
          return;
       }
    }
@@ -51,7 +51,7 @@ static void restore(App *g)
 static void resupply(App *g)
 {
    Player *p = self(g);
-   const Match *m = &g->m;
+   const Match *m = &g->sim->m;
    unsigned elapsed = m->ticks - g->trial.since;
    // Try one reachable core in the central hall. Leave time to return
    // to the counter even if the way out is obstructed.
@@ -78,7 +78,7 @@ static void resupply(App *g)
          else
          {
             look_at(g, pick->pos);
-            g->local.actions |= USE;
+            g->sim->local.actions |= USE;
          }
          return;
       }
@@ -94,24 +94,24 @@ static void resupply(App *g)
       if (held(p)->type == CORE && elapsed < 1600)
       {
          if (p->throwTime < .4f)
-            g->keys[FW_KEY_Q] = true;
+            g->sim->keys[FW_KEY_Q] = true;
          else
-            g->local.actions |= DROP;
+            g->sim->local.actions |= DROP;
          return;
       }
       if (p->sel)
-         g->local.slot = 1;
+         g->sim->local.slot = 1;
       if (p->action != ACT_SHOP && elapsed < 1800)
          return;
       if (m->balance >= item[AMMO].price && reserve(p, &p->gear[0]) <= 14 && p->action == ACT_SHOP)
-         g->local.buy = AMMO;
+         g->sim->local.buy = AMMO;
       g->trial.step++;
       return;
    }
    if (g->trial.step == 4 && walk_to(g, v(-1.8, 0, 2)))
       g->trial.step++;
    if (g->trial.step >= 5 && !p->load && reload_pocket(p, held(p)) >= 0)
-      g->local.actions |= RELOAD;
+      g->sim->local.actions |= RELOAD;
 }
 
 static void defend(App *g)
@@ -119,12 +119,12 @@ static void defend(App *g)
    Player *p = self(g);
    if (p->sel)
    {
-      g->local.slot = 1;
+      g->sim->local.slot = 1;
       return;
    }
    if (!held(p)->ammo && !p->load && reserve(p, held(p)))
    {
-      g->local.actions |= RELOAD;
+      g->sim->local.actions |= RELOAD;
       return;
    }
    if (p->load || p->cool > 0)
@@ -133,7 +133,7 @@ static void defend(App *g)
    V target = ZERO;
    for (int i = 0; i < ENEMIES; i++)
    {
-      const Robot *r = g->m.enemy + i;
+      const Robot *r = g->sim->m.enemy + i;
       if (!r->hp)
          continue;
       V head = add(r->pos, up(botHeight(r->kind) * .35f));
@@ -146,19 +146,19 @@ static void defend(App *g)
    if (best < 26)
    {
       look_at(g, target);
-      g->mouse[3] = true;
-      if (held(p)->ammo && g->now % 6 == 0)
-         g->local.actions |= DOWN;
+      g->sim->mouse[3] = true;
+      if (held(p)->ammo && g->sim->now % 6 == 0)
+         g->sim->local.actions |= DOWN;
       else if (!held(p)->ammo && best < 1.55f)
-         g->local.actions |= BASH;
+         g->sim->local.actions |= BASH;
    }
 }
 
 void playtest(App *g)
 {
-   const Match *m = &g->m;
+   const Match *m = &g->sim->m;
    Player *p = self(g);
-   if (g->now > 54000 || (m->phase == WAVE && m->ticks - g->trial.since > 9000) || m->debug || m->bots ||
+   if (g->sim->now > 54000 || (m->phase == WAVE && m->ticks - g->trial.since > 9000) || m->debug || m->bots ||
        m->invulnerable)
    {
       fprintf(stderr, "Playtest stalled or assisted on wave %d at tick %u\n", m->wave, m->ticks);
@@ -177,7 +177,7 @@ void playtest(App *g)
       {
          if (g->connected && !p->ready && !g->readyRun)
          {
-            g->local.actions |= READY;
+            g->sim->local.actions |= READY;
             g->readyRun = 1;
          }
       }
@@ -187,11 +187,11 @@ void playtest(App *g)
          for (int i = 1; i < MAXP; i++)
             ready += m->player[i].in && m->player[i].ready;
          if (!g->net || ready == g->opts.clients)
-            g->local.actions |= GO;
+            g->sim->local.actions |= GO;
       }
       return;
    }
-   g->keys[FW_KEY_W] = g->keys[FW_KEY_Q] = g->mouse[3] = false;
+   g->sim->keys[FW_KEY_W] = g->sim->keys[FW_KEY_Q] = g->sim->mouse[3] = false;
    if (g->trial.phase != m->phase)
    {
       unsigned duration = m->ticks - g->trial.since;
@@ -243,9 +243,9 @@ void playtest(App *g)
              hits,
              shots,
              m->balance);
-         g->testStart = g->now;
+         g->testStart = g->sim->now;
       }
-      if (g->guest || !g->net || g->now - g->testStart >= 90)
+      if (g->guest || !g->net || g->sim->now - g->testStart >= 90)
          fw_game_exit(g->game, m->phase == WIN && m->wave == 5 ? 0 : 1);
       return;
    }
@@ -258,5 +258,5 @@ void playtest(App *g)
    else if (!g->guest)
       resupply(g);
    else if (!p->load && reload_pocket(p, held(p)) >= 0)
-      g->local.actions |= RELOAD;
+      g->sim->local.actions |= RELOAD;
 }

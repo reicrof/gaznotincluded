@@ -51,7 +51,7 @@ void surface_mark(App *g, Effect e)
 // Emit on simulation ticks only. Additional views and shadow passes sample the same burst history.
 static void emit_at(App *g, V at, fw_particle_burst_t b)
 {
-   b.seed ^= g->now * 1987u + (unsigned)(at.x * 131 + at.z * 139 + 50000);
+   b.seed ^= g->sim->now * 1987u + (unsigned)(at.x * 131 + at.z * 139 + 50000);
    fw_particles_emit(g->game->level, at, b);
 }
 void burst_fx(App *g, Effect e)
@@ -150,10 +150,10 @@ void burst_fx(App *g, Effect e)
 }
 static void flame(App *g, V p, float width, int id)
 {
-   if ((g->now + id) % 3)
+   if ((g->sim->now + id) % 3)
       return;
    float w = width * .5;
-   V base = add(p, v(w * (noise(g->now + id) - .5), 0, w * 1.8 * (noise(g->now + 31 * id + 9) - .5)));
+   V base = add(p, v(w * (noise(g->sim->now + id) - .5), 0, w * 1.8 * (noise(g->sim->now + 31 * id + 9) - .5)));
    emit_at(
        g,
        base,
@@ -188,7 +188,7 @@ static void flame(App *g, V p, float width, int id)
            .color = {3.33, 1.21, .126},
            .opacity = .62,
            .fade_out = .65});
-   if ((g->now + id) % 12 == 0)
+   if ((g->sim->now + id) % 12 == 0)
       emit_at(
           g,
           base,
@@ -237,56 +237,56 @@ void visuals_tick(App *g)
 {
    for (int i = 0; i < MAXP; i++)
    {
-      Player *p = &g->m.player[i];
-      Gait *pose = g->gait + i;
+      Player *p = &g->sim->m.player[i];
+      Gait *pose = g->sim->gait + i;
       update_gait(pose, p->pos, p->hp && p->in && !p->seat);
       pose->down = p->in && !p->hp ? fminf(1, pose->down + DT) : 0;
       pose->hurt = p->hp && p->hp < pose->health ? .42f : fmaxf(0, pose->hurt - DT);
       pose->health = p->in ? p->hp : 0;
    }
    for (int i = 0; i < ENEMIES; i++)
-      update_gait(g->gait + MAXP + i, g->m.enemy[i].pos, g->m.enemy[i].hp);
+      update_gait(g->sim->gait + MAXP + i, g->sim->m.enemy[i].pos, g->sim->m.enemy[i].hp);
    Player *p = self(g);
-   bool same = g->seenRun == g->m.run && playing(g);
-   g->hitTime = same && p->hits > g->seenHits ? .14f : fmaxf(0, g->hitTime - DT);
-   g->killTime = same && p->kills > g->seenKills ? .26f : fmaxf(0, g->killTime - DT);
-   g->seenHits = p->hits;
-   g->seenKills = p->kills;
-   Match *m = &g->m;
-   g->receiptTime = same ? fmaxf(0, g->receiptTime - DT) : 0;
-   if (same && m->purchases != g->seenPurchases)
+   bool same = g->sim->seenRun == g->sim->m.run && playing(g);
+   g->sim->hitTime = same && p->hits > g->sim->seenHits ? .14f : fmaxf(0, g->sim->hitTime - DT);
+   g->sim->killTime = same && p->kills > g->sim->seenKills ? .26f : fmaxf(0, g->sim->killTime - DT);
+   g->sim->seenHits = p->hits;
+   g->sim->seenKills = p->kills;
+   Match *m = &g->sim->m;
+   g->sim->receiptTime = same ? fmaxf(0, g->sim->receiptTime - DT) : 0;
+   if (same && m->purchases != g->sim->seenPurchases)
    {
       snprintf(
-          g->receipt,
-          sizeof g->receipt,
+          g->sim->receipt,
+          sizeof g->sim->receipt,
           "P%d   %s   -%d cores",
           1 + m->lastBuyer,
           item[m->lastItem].name,
           m->debug ? 0 : item[m->lastItem].price);
-      g->receiptTime = 2.2f;
+      g->sim->receiptTime = 2.2f;
    }
-   else if (same && m->deposits > g->seenDeposits)
+   else if (same && m->deposits > g->sim->seenDeposits)
    {
       snprintf(
-          g->receipt, sizeof g->receipt, "+%u deposited    /    %d shared", m->deposits - g->seenDeposits, m->balance);
-      g->receiptTime = 1.5f;
+          g->sim->receipt, sizeof g->sim->receipt, "+%u deposited    /    %d shared", m->deposits - g->sim->seenDeposits, m->balance);
+      g->sim->receiptTime = 1.5f;
    }
-   if (same && p->refused != g->seenRefused)
+   if (same && p->refused != g->sim->seenRefused)
    {
-      snprintf(g->receipt, sizeof g->receipt, "Order declined. Check stock and balance.");
-      g->receiptTime = 2.2f;
+      snprintf(g->sim->receipt, sizeof g->sim->receipt, "Order declined. Check stock and balance.");
+      g->sim->receiptTime = 2.2f;
    }
-   g->seenRefused = p->refused;
-   g->seenPurchases = m->purchases;
-   g->seenDeposits = m->deposits;
-   g->seenRun = g->m.run;
+   g->sim->seenRefused = p->refused;
+   g->sim->seenPurchases = m->purchases;
+   g->sim->seenDeposits = m->deposits;
+   g->sim->seenRun = g->sim->m.run;
    hands_tick(g, same);
    if (g->opts.headless)
       return;
    flame(g, v(-5.94, .62, -.35), .94, 0);
    flame(g, v(-6.06, .62, .34), .95, 1);
    flame(g, v(13, .2, 25), 1.04, 1);
-   if (g->now % 6 == 0)
+   if (g->sim->now % 6 == 0)
    {
       emit_at(
           g,
@@ -307,17 +307,17 @@ void visuals_tick(App *g)
               .color = {.21, .265, .36},
               .flags = FW_PARTICLE_ALPHA});
    }
-   float wind = gust(g->time);
+   float wind = gust(g->sim->time);
    // Wind-blown snow outside the roof perimeter. The ground shader handles drifting mist.
    for (unsigned i = 0; i < 4; i++)
    {
-      float a = (noise(g->now * 4 + i) - .5) * 76;
+      float a = (noise(g->sim->now * 4 + i) - .5) * 76;
       V spot = i < 2 ? v(a, 10 + (i + 1) * .72, i ? 24 : -26) : v(i == 2 ? 26 : -28, 12, a);
       if (i < 2 || fabsf(a) < 24)
       {
          // Start with some flakes below the eaves during the initial seconds.
-         if (g->now < 300 && i % 2 == g->now % 2)
-            spot.y = 1.8f + noise(g->now * 17 + i) * 8.2f;
+         if (g->sim->now < 300 && i % 2 == g->sim->now % 2)
+            spot.y = 1.8f + noise(g->sim->now * 17 + i) * 8.2f;
          emit_at(
              g,
              spot,
@@ -339,10 +339,10 @@ void visuals_tick(App *g)
                  .flags = FW_PARTICLE_ALPHA});
       }
    }
-   if (g->now % 3 == 0)
+   if (g->sim->now % 3 == 0)
    {
-      float x = -18 + 36 * noise(g->now + 203);
-      V flurry = v(x, 2.6f + noise(g->now + 249) * 2.7f, (g->now % 2 ? -1 : 1) * 19.5f);
+      float x = -18 + 36 * noise(g->sim->now + 203);
+      V flurry = v(x, 2.6f + noise(g->sim->now + 249) * 2.7f, (g->sim->now % 2 ? -1 : 1) * 19.5f);
       emit_at(
           g,
           flurry,
@@ -362,10 +362,10 @@ void visuals_tick(App *g)
               .fade_out = .23f,
               .flags = FW_PARTICLE_ALPHA});
    }
-   if (g->now % 12 == 0)
+   if (g->sim->now % 12 == 0)
       for (int j = -1; j <= 1; j++)
       {
-         if (g->m.power == 1 || g->m.power == 2)
+         if (g->sim->m.power == 1 || g->sim->m.power == 2)
             continue;
          emit_at(
              g,
@@ -385,10 +385,10 @@ void visuals_tick(App *g)
       }
    for (int i = 0; i < FIELDS; i++)
    {
-      Field *f = g->m.area + i;
+      Field *f = g->sim->m.area + i;
       if (f->type == FIRE)
          flame(g, f->pos, 3, i + 2);
-      if (f->type == SMOKE && g->now % 8 == 0)
+      if (f->type == SMOKE && g->sim->now % 8 == 0)
          emit_at(
              g,
              add(f->pos, up(.64)),

@@ -5,17 +5,17 @@ void lobby(App *g)
    release_world(g);
    fw_decals_clear(g->game->level);
    Player old[MAXP];
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    memcpy(old, m->player, sizeof old);
    unsigned id = m->run;
-   *m = (Match){.waves = g->local.waves, .run = id, .debug = m->debug};
+   *m = (Match){.waves = g->sim->local.waves, .run = id, .debug = m->debug};
    for (int i = 0; i < MAXP; i++)
       if (!i || (old[i].in && !old[i].bot))
          m->player[i] = (Player){
              .in = 1,
              .joined = 1,
-             .role = i ? old[i].role : g->local.role,
-             .avatar = i ? old[i].avatar : g->local.avatar};
+             .role = i ? old[i].role : g->sim->local.role,
+             .avatar = i ? old[i].avatar : g->sim->local.avatar};
    if (g->net && !g->guest)
       fw_net_lock(g->net, false);
    build_lodge(g, 1);
@@ -38,7 +38,7 @@ V arrival_point(App *g, int i)
    for (int j = 0; j < 100; j++)
    {
       V candidate = j < MAXP ? g->map->spawn[(i + j) % MAXP] : v((j % 9 - 4) * 1.2f, .93f, 1.2f * (j / 9 - 5));
-      if (len(flat(sub(candidate, g->m.bike.pos))) > 1.8f && standing_space(g, &candidate, i))
+      if (len(flat(sub(candidate, g->sim->m.bike.pos))) > 1.8f && standing_space(g, &candidate, i))
       {
          return candidate;
       }
@@ -49,12 +49,12 @@ V arrival_point(App *g, int i)
 // Only an authenticated resume of this seat can reuse its inventory.
 void arrive(App *g, int i, bool returning)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player *p = &m->player[i];
    if (!returning || !p->joined)
       *p = starter(SUPPORT, i, 0);
    p->in = 1;
-   g->cmd[i] = (Cmd){.role = p->role, .avatar = p->avatar};
+   g->sim->cmd[i] = (Cmd){.role = p->role, .avatar = p->avatar};
    if (!playing(g))
       return;
    p->pos = arrival_point(g, i);
@@ -66,7 +66,7 @@ void arrive(App *g, int i, bool returning)
 }
 void start(App *g)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player roster[MAXP];
    memcpy(roster, m->player, sizeof roster);
    int remaining = m->debug ? m->bots : 0;
@@ -78,8 +78,8 @@ void start(App *g)
       }
    *m = (Match){
        .phase = PREP, .waves = m->waves, .debug = m->debug, .run = m->run + 1, .clock = 3600, .bike.pos = {0, .56, 21}};
-   memset(g->round, 0, sizeof g->round);
-   memset(g->fx, 0, sizeof g->fx);
+   memset(g->sim->round, 0, sizeof g->sim->round);
+   memset(g->sim->fx, 0, sizeof g->sim->fx);
    fw_decals_clear(g->game->level);
    for (int i = 0; i < MAXP; i++)
       if (roster[i].in)
@@ -100,7 +100,7 @@ void start(App *g)
 }
 void begin_wave(App *g)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    if (m->phase != PREP && m->phase != BREAK)
       return;
    m->phase = WAVE;
@@ -147,8 +147,8 @@ static V twist(V a, float *q)
 }
 static void carry(App *g, int i, Hit h)
 {
-   Player *p = &g->m.player[i];
-   Cmd *c = &g->cmd[i];
+   Player *p = &g->sim->m.player[i];
+   Cmd *c = &g->sim->cmd[i];
    if (!c->use || (c->actions & CANCEL))
    {
       if (p->hold)
@@ -166,21 +166,21 @@ static void carry(App *g, int i, Hit h)
    if (!p->hold && p->action == ACT_PROP && (p->gripTime += DT) >= .18f)
    {
       for (int j = 0; j < MAXP; j++)
-         if (g->m.player[j].hold == h.index + 1)
+         if (g->sim->m.player[j].hold == h.index + 1)
             return;
       p->hold = h.index + 1;
       p->throwTime = 0;
-      Pose a = g->m.prop[h.index];
+      Pose a = g->sim->m.prop[h.index];
       a.q[3] *= -1;
-      g->grip[i] = twist(sub(h.point, a.pos), a.q);
+      g->sim->grip[i] = twist(sub(h.point, a.pos), a.q);
    }
    if (!p->hold)
       return;
    int j = p->hold - 1;
-   Pose pose = g->m.prop[j];
-   Furniture *f = &g->furn[j];
+   Pose pose = g->sim->m.prop[j];
+   Furniture *f = &g->sim->furn[j];
    fw_body_t *b = body(g, f->id);
-   V grip = add(pose.pos, twist(g->grip[i], pose.q));
+   V grip = add(pose.pos, twist(g->sim->grip[i], pose.q));
    V delta = sub(add(eye(p), mul(look(p), 1.68)), grip);
    bool large = f->kind == TABLE || f->kind == COUCH || f->kind == SHELF || f->kind == CANOE || f->kind == WOODPILE;
    V reach = sub(grip, eye(p));
@@ -214,7 +214,7 @@ static void carry(App *g, int i, Hit h)
          V velocity = fw_entity_velocity(g->reg, f->id);
          // Limit release speed at the next publication, including the
          // gravity step that follows this queued impulse.
-         V freeFall = add(velocity, mul(fw_physics_gravity(g->world), DT));
+         V freeFall = add(velocity, mul(fw_physics_gravity(g->sim->world), DT));
          V next = add(freeFall, mul(look(p), 6 * strength));
          float cap = f->kind == CHAIR || f->kind == LOG ? 8 : 6;
          push = sub(mul(unit(next), fminf(cap, len(next))), freeFall);
@@ -226,9 +226,9 @@ static void carry(App *g, int i, Hit h)
 }
 void interact(App *g, int i)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player *p = &m->player[i];
-   Cmd *c = &g->cmd[i];
+   Cmd *c = &g->sim->cmd[i];
    Quad *q = &m->bike;
    float best = 2;
    V o = eye(p), d = look(p);
@@ -245,7 +245,7 @@ void interact(App *g, int i)
                q->seats[p->seat - 1] = 0;
                p->seat = 0;
                p->pos = pos;
-               fw_entity_teleport(g->reg, g->pawn[i], pos, &ZERO);
+               fw_entity_teleport(g->reg, g->sim->pawn[i], pos, &ZERO);
                break;
             }
          }
@@ -370,7 +370,7 @@ void interact(App *g, int i)
          r->pos = spot;
          r->hp = (maxhp(r) + 1) / 2;
          r->shield = 2;
-         fw_entity_teleport(g->reg, g->pawn[j], r->pos, &ZERO);
+         fw_entity_teleport(g->reg, g->sim->pawn[j], r->pos, &ZERO);
          break;
       }
       case ACT_RIDE:
@@ -381,7 +381,7 @@ void interact(App *g, int i)
          q->seats[j] = i + 1;
          p->seat = j + 1;
          p->throwTime = p->charge = p->gripTime = 0;
-         fw_entity_teleport(g->reg, g->pawn[i], v(48, i + 10, 0), &ZERO);
+         fw_entity_teleport(g->reg, g->sim->pawn[i], v(48, i + 10, 0), &ZERO);
          break;
       default:
          return;
@@ -407,13 +407,13 @@ V walk_velocity(Player *p, const Cmd *c)
 }
 static void player_tick(App *g, int i)
 {
-   Player *p = &g->m.player[i];
-   Cmd *c = &g->cmd[i];
+   Player *p = &g->sim->m.player[i];
+   Cmd *c = &g->sim->cmd[i];
    p->yaw = c->yaw;
    p->pitch = c->pitch;
    if (p->seat)
    {
-      float heading = g->m.bike.yaw + (p->seat == 2 ? PI : 0);
+      float heading = g->sim->m.bike.yaw + (p->seat == 2 ? PI : 0);
       p->yaw = heading + clamp(remainderf(c->yaw - heading, PI * 2), -1.4835, 1.4835);
    }
    p->kick = fmaxf(0, p->kick - DT);
@@ -453,21 +453,21 @@ static void player_tick(App *g, int i)
    if (p->seat)
       return;
    V speed = walk_velocity(p, c);
-   speed.y = fw_entity_velocity(g->reg, g->pawn[i]).y;
-   fw_solid_contacts_t contacts = fw_body_solid_contacts(body(g, g->pawn[i]));
+   speed.y = fw_entity_velocity(g->reg, g->sim->pawn[i]).y;
+   fw_solid_contacts_t contacts = fw_body_solid_contacts(body(g, g->sim->pawn[i]));
    for (unsigned j = 0; j < contacts.count; j++)
       if (contacts.items[j].normal.y > .62f && !p->jump && (c->actions & JUMP))
       {
-         speed.y = sqrtf(-2 * fw_physics_gravity(g->world).y);
+         speed.y = sqrtf(-2 * fw_physics_gravity(g->sim->world).y);
          p->jump = .25;
       }
-   fw_entity_set_velocity(g->reg, g->pawn[i], speed);
+   fw_entity_set_velocity(g->reg, g->sim->pawn[i], speed);
 }
 // Helpers use the ordinary player commands and can be downed and revived.
 static void companion(App *g, int i)
 {
-   Player *p = g->m.player + i;
-   Cmd *c = g->cmd + i;
+   Player *p = g->sim->m.player + i;
+   Cmd *c = g->sim->cmd + i;
    *c = (Cmd){.role = SUPPORT};
    if (!p->hp)
       return;
@@ -476,7 +476,7 @@ static void companion(App *g, int i)
    bool assist = false;
    for (int j = 0; j < MAXP; j++)
    {
-      Player *friend = g->m.player + j;
+      Player *friend = g->sim->m.player + j;
       if (!friend->in || friend->hp)
          continue;
       V down = add(friend->pos, up(-.49));
@@ -491,7 +491,7 @@ static void companion(App *g, int i)
    if (!assist)
       for (int j = 0; j < ENEMIES; j++)
       {
-         Robot *r = &g->m.enemy[j];
+         Robot *r = &g->sim->m.enemy[j];
          if (!r->hp)
             continue;
          V head = add(r->pos, up(.33 * botHeight(r->kind)));
@@ -522,7 +522,7 @@ static void companion(App *g, int i)
       else if (best < 28)
       {
          c->ads = 1;
-         if ((g->m.ticks + i) % 22 == 0)
+         if ((g->sim->m.ticks + i) % 22 == 0)
             c->actions |= DOWN;
       }
       else
@@ -541,9 +541,9 @@ static void companion(App *g, int i)
 }
 static void debug_command(App *g)
 {
-   Match *m = &g->m;
-   int action = g->debugCmd;
-   g->debugCmd = 0;
+   Match *m = &g->sim->m;
+   int action = g->sim->debugCmd;
+   g->sim->debugCmd = 0;
    if (!m->debug || !playing(g))
       return;
    switch (action)
@@ -569,15 +569,15 @@ static void debug_command(App *g)
 }
 void simulate(App *g)
 {
-   Match *m = &g->m;
-   Cmd *h = g->cmd;
+   Match *m = &g->sim->m;
+   Cmd *h = g->sim->cmd;
    if (m->phase == LOBBY)
    {
       bool ready = true;
       for (int i = 0; i < MAXP; i++)
          if (m->player[i].in)
          {
-            Cmd *c = &g->cmd[i];
+            Cmd *c = &g->sim->cmd[i];
             Player *p = &m->player[i];
             if (p->role != c->role || p->avatar != c->avatar)
                p->ready = 0;
@@ -665,5 +665,5 @@ void simulate(App *g)
    else if (h->actions & STOP)
       lobby(g);
    for (int i = 0; i < MAXP; i++)
-      g->cmd[i].actions = g->cmd[i].slot = g->cmd[i].buy = 0;
+      g->sim->cmd[i].actions = g->sim->cmd[i].slot = g->sim->cmd[i].buy = 0;
 }

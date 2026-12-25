@@ -26,7 +26,7 @@ bool lighting_powered(const App *g)
 {
    if (g->lighting.open && g->lighting.preview != GRID_AUTO)
       return g->lighting.preview == GRID_ON;
-   return g->m.power == 0 || g->m.power == 3;
+   return g->sim->m.power == 0 || g->sim->m.power == 3;
 }
 
 const LightSettings *lighting_current(const App *g)
@@ -38,7 +38,7 @@ fw_light_t lighting_lamp(const App *g, int i, float flicker)
 {
    Lamp p = lighting_current(g)->lamps[i];
    const LampAxes *r = &g->lighting.rig.lamps[i];
-   float time = g->time + g->lighting.previewTime;
+   float time = g->sim->time + g->lighting.previewTime;
    float wave = 1 + p.pulse * sinf(time * p.frequency + p.phase);
    return (fw_light_t){
        .type = FW_LIGHT_POINT,

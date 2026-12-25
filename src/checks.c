@@ -4,34 +4,45 @@
    {                                                                                      \
       if (!(x))                                                                           \
       {                                                                                   \
-         fprintf(stderr, "Check failed on tick %u, line %d: %s\n", g->now, __LINE__, #x); \
+         fprintf(stderr, "Check failed on tick %u, line %d: %s\n", g->sim->now, __LINE__, #x); \
          fw_game_exit(g->game, 1);                                                        \
          return;                                                                          \
       }                                                                                   \
       g->checks++;                                                                        \
    } while (0)
+// Standalone math and wire checks have no game runtime to supply a level.
+App *test_app(void)
+{
+   typedef struct { App host; Simulation sim; } Fixture;
+   Fixture *f = calloc(1, sizeof *f);
+   if (!f)
+      return NULL;
+   f->host.sim = &f->sim;
+   return &f->host;
+}
+
 static bool weapon_motion_checks(void)
 {
-   App *app = calloc(1, sizeof *app);
+   App *app = test_app();
    if (!app)
       return false;
    Player *p = self(app);
    p->hp = 1;
-   WeaponMotion *s = &app->weaponMotion;
+   WeaponMotion *s = &app->sim->weaponMotion;
    float lag[FIELD + 1] = {0};
    bool ok = true;
    for (int id = PISTOL; id <= FIELD; id++)
    {
       p->gear[0] = equip(id);
-      app->yaw = PI - .01f;
+      app->sim->yaw = PI - .01f;
       hands_tick(app, false);
       ok &= len(s->offset) == 0 && len(s->velocity) == 0;
-      app->yaw = -PI + .01f;
+      app->sim->yaw = -PI + .01f;
       hands_tick(app, true);
       ok &= s->offset.x < 0 && s->offset.x > -.005f;
       for (int i = 0; i < 8; i++)
       {
-         app->yaw += .025f;
+         app->sim->yaw += .025f;
          hands_tick(app, true);
       }
       lag[id] = -s->offset.x;
@@ -49,7 +60,7 @@ static bool weapon_motion_checks(void)
       ok &= first > 0 && peak > first && peak < 1.1f && rebound && len(s->offset) < .001f;
    }
    ok &= lag[SAW] > lag[M4] && lag[M4] > lag[NINE];
-   app->gait[0].landing = .24f;
+   app->sim->gait[0].landing = .24f;
    hands_tick(app, true);
    ok &= s->offset.y < 0;
    p->gear[0] = equip(AXE);
@@ -72,7 +83,7 @@ static void audio_checks(App *g)
    CHECK(spatial_mode(g, true));
    guest_acoustics(g, true);
    CHECK(g->acousticWorld);
-   g->m.bike = (Quad){.pos = {0, .5, 21}, .speed = 9, .grounded = true, .seats = {1, 0}, .powering = true, .slip = .7f};
+   g->sim->m.bike = (Quad){.pos = {0, .5, 21}, .speed = 9, .grounded = true, .seats = {1, 0}, .powering = true, .slip = .7f};
    sound(g);
    for (int i = 0; i < COUNT(g->motor); i++)
       CHECK(fw_audio_playing(g->audio, g->motor[i]));
@@ -80,13 +91,13 @@ static void audio_checks(App *g)
    CHECK(fw_audio_playing(g->audio, g->generator));
    fw_audio_playback_t generator = g->generator, motor[MOTOR_LAYERS];
    memcpy(motor, g->motor, sizeof(motor));
-   int power = g->m.power;
+   int power = g->sim->m.power;
    Field saved[FIELDS];
-   memcpy(saved, g->m.area, sizeof(saved));
+   memcpy(saved, g->sim->m.area, sizeof(saved));
    for (int i = 0; i < FIELDS; i++)
-      g->m.area[i] = (Field){.type = FIRE, .time = 8, .pos = v(i - 12, 0, 2)};
-   g->m.power = 1;
-   g->m.bike.speed = 0;
+      g->sim->m.area[i] = (Field){.type = FIRE, .time = 8, .pos = v(i - 12, 0, 2)};
+   g->sim->m.power = 1;
+   g->sim->m.bike.speed = 0;
    sound(g);
    CHECK(g->generator == generator && fw_audio_playing(g->audio, generator));
    CHECK(!memcmp(motor, g->motor, sizeof(motor)));
@@ -97,39 +108,39 @@ static void audio_checks(App *g)
          CHECK(g->flames[i] != g->flames[j]);
    }
    fw_audio_playback_t fire = g->flames[1];
-   g->m.area[0] = (Field){0};
-   g->m.area[1].time = .5f;
-   g->m.power = 3;
-   g->m.bike.powering = false;
-   g->m.bike.speed = 12;
+   g->sim->m.area[0] = (Field){0};
+   g->sim->m.area[1].time = .5f;
+   g->sim->m.power = 3;
+   g->sim->m.bike.powering = false;
+   g->sim->m.bike.speed = 12;
    sound(g);
    CHECK(g->flames[1] == fire && fw_audio_playing(g->audio, fire));
    CHECK(g->generator == generator && fw_audio_playing(g->audio, generator));
    for (int i = 0; i < MOTOR_LAYERS; ++i)
       CHECK(g->motor[i] == motor[i] && fw_audio_playing(g->audio, motor[i]));
    CHECK(fw_audio_playing(g->audio, g->wind) && fw_audio_playing(g->audio, g->hearth));
-   g->m.power = power;
-   memcpy(g->m.area, saved, sizeof(saved));
+   g->sim->m.power = power;
+   memcpy(g->sim->m.area, saved, sizeof(saved));
    CHECK(spatial_mode(g, false));
    guest_acoustics(g, false);
-   g->m.bike = (Quad){.pos = {0, .56f, 21}};
+   g->sim->m.bike = (Quad){.pos = {0, .56f, 21}};
    sound(g);
-   fw_audio_configure_occlusion(g->audio, g->world, NULL);
+   fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
    printf("All %d audio assets, HRTF, ambience layers and guest occlusion passed\n", SOUNDS);
 }
 
 static void furniture_checks(App *g)
 {
-   Match *m = &g->m, original = *m;
+   Match *m = &g->sim->m, original = *m;
    Player *p = m->player, *mate = p + 1;
    p->role = ASSAULT;
    p->pos = v(0, .9, 2);
    // Switching between two nearby targets must restart the grab timer.
-   fw_entity_teleport(g->reg, g->furn[1].id, v(-.5, .54, .66), &ZERO);
-   fw_entity_teleport(g->reg, g->furn[2].id, v(.5, .54, .66), &ZERO);
+   fw_entity_teleport(g->reg, g->sim->furn[1].id, v(-.5, .54, .66), &ZERO);
+   fw_entity_teleport(g->reg, g->sim->furn[2].id, v(.5, .54, .66), &ZERO);
    sync_props(g);
    p->pos = v(0, .9, 2);
-   g->cmd[0] = g->cmd[1] = (Cmd){.use = 1};
+   g->sim->cmd[0] = g->sim->cmd[1] = (Cmd){.use = 1};
    for (int i = 1; i <= 2; i++)
    {
       aim(p, add(m->prop[i].pos, up(-.05)));
@@ -147,28 +158,28 @@ static void furniture_checks(App *g)
       interact(g, 1);
    CHECK(!mate->hold);
    // Publish the grab impulse before calculating the throw, as in a live tick.
-   fw_physics_step(g->world);
+   fw_physics_step(g->sim->world);
    sync_props(g);
    p->pos = v(0, .9, 2);
    p->throwTime = .45f;
-   g->cmd[0].actions = DROP;
+   g->sim->cmd[0].actions = DROP;
    interact(g, 0);
    CHECK(!p->hold && held(p)->type == PISTOL);
-   fw_physics_step(g->world);
-   V velocity = fw_entity_velocity(g->reg, g->furn[2].id);
+   fw_physics_step(g->sim->world);
+   V velocity = fw_entity_velocity(g->reg, g->sim->furn[2].id);
    printf("Chair speed %.3f\n", len(velocity));
    CHECK(len(velocity) > 2 && len(velocity) <= 8.001f);
    *m = original;
    reset_world(g);
-   g->cmd[0] = g->cmd[1] = (Cmd){0};
+   g->sim->cmd[0] = g->sim->cmd[1] = (Cmd){0};
 }
 
 static void vehicle_checks(App *g)
 {
-   Match *m = &g->m, original = *m;
+   Match *m = &g->sim->m, original = *m;
    Player *p = m->player;
    Quad *q = &m->bike;
-   Cmd *cmd = g->cmd;
+   Cmd *cmd = g->sim->cmd;
    for (int i = 0; i < 60; i++)
       drive(g);
    printf("ATV y %.3f vy %.3f grounded %d\n", q->pos.y, q->vy, q->grounded);
@@ -239,13 +250,13 @@ static void vehicle_checks(App *g)
    Player *mate = p + 1;
    mate->pos = add(p->pos, v(0, 0, 1.25));
    aim(mate, add(p->pos, up(-.49)));
-   g->cmd[1].actions = USE;
-   fw_entity_teleport(g->reg, g->furn[35].id, add(p->pos, v(.44, .5, 0)), &ZERO);
+   g->sim->cmd[1].actions = USE;
+   fw_entity_teleport(g->reg, g->sim->furn[35].id, add(p->pos, v(.44, .5, 0)), &ZERO);
    sync_props(g);
    mate->pos = add(p->pos, v(0, 0, 1.25));
    interact(g, 1);
    CHECK(!p->hp);
-   fw_entity_teleport(g->reg, g->furn[35].id, g->furn[35].pos, &ZERO);
+   fw_entity_teleport(g->reg, g->sim->furn[35].id, g->sim->furn[35].pos, &ZERO);
    sync_props(g);
    mate->pos = add(p->pos, v(0, 0, 1.25));
    interact(g, 1);
@@ -262,7 +273,7 @@ static void vehicle_checks(App *g)
    p->pos = seat_pos(q, 0);
    damage_player(g, 0, 10, q->pos);
    CHECK(!p->hp && p->pos.y < 1 && p->pos.z < 10 && standing_space(g, &p->pos, 0));
-   g->cmd[1] = (Cmd){0};
+   g->sim->cmd[1] = (Cmd){0};
    *m = original;
    reset_world(g);
    *cmd = (Cmd){0};
@@ -270,7 +281,7 @@ static void vehicle_checks(App *g)
 
 static void trade_checks(App *g)
 {
-   Match *m = &g->m, original = *m;
+   Match *m = &g->sim->m, original = *m;
    Player *p = m->player;
    m->balance = 40;
    p->pos = v(3.45, .91, -1);
@@ -292,7 +303,7 @@ static void trade_checks(App *g)
    send_cmd(g, (Cmd){.buy = AK});
    interact(g, 0);
    CHECK(p->gear[2].type == AK && m->balance == 30 && m->purchases == 2);
-   g->cmd[0] = (Cmd){0};
+   g->sim->cmd[0] = (Cmd){0};
    CHECK(buy(g, p, GAS) && buy(g, p, HEAL) && buy(g, p, REFILL) && !m->balance);
    held(p)->mag[0] = held(p)->mag[1] = 0;
    m->phase = WAVE;
@@ -310,13 +321,13 @@ static void trade_checks(App *g)
    {
       p->gear[0] = equip(i ? CORE : APPLE);
       p->throwTime = .45f;
-      g->cmd[0].actions = DROP;
+      g->sim->cmd[0].actions = DROP;
       interact(g, 0);
    }
    CHECK(m->loot[0].gear.type == APPLE && m->loot[1].gear.type == CORE);
    CHECK(m->loot[0].vel.y == m->loot[1].vel.y && fabsf(6 * m->loot[0].vel.z - m->loot[1].vel.z) < .001f);
    *m = original;
-   g->cmd[0] = (Cmd){0};
+   g->sim->cmd[0] = (Cmd){0};
    CHECK(drop_item(g, equip(CORE), v(4.25, 1.3, -1), ZERO, -1, false));
    CHECK(drop_item(g, equip(CORE), v(5.95, 1.3, -1), ZERO, 0, false));
    projectiles(g);
@@ -331,9 +342,9 @@ static void trade_checks(App *g)
 }
 static void inventory_checks(App *g)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player *p = m->player, *mate = p + 1;
-   Cmd *c = g->cmd;
+   Cmd *c = g->sim->cmd;
    CHECK(m->count == 2 && mate->hp == 5 && held(mate)->type == AXE);
    p->pos = v(2, .9, -12.9);
    aim(p, BREAKER);
@@ -364,12 +375,12 @@ static void inventory_checks(App *g)
    for (int t = 0; t < 25; t++)
       interact(g, 0);
    hands_tick(g, false);
-   CHECK(g->hands.toss >= .4f && !g->hands.release);
+   CHECK(g->sim->hands.toss >= .4f && !g->sim->hands.release);
    c->toss = 0;
    c->actions = DROP;
    interact(g, 0);
    hands_tick(g, true);
-   CHECK(!held(p)->type && g->hands.release > 0);
+   CHECK(!held(p)->type && g->sim->hands.release > 0);
    for (int t = 0; t < 10; t++)
       projectiles(g);
    CHECK(m->balance == 11);
@@ -387,7 +398,7 @@ static void inventory_checks(App *g)
    CHECK(drop_item(g, equip(M4), pos, ZERO, -1, false));
    aim(p, pos);
    aim(mate, pos);
-   g->cmd[1].actions = USE;
+   g->sim->cmd[1].actions = USE;
    interact(g, 0);
    interact(g, 1);
    CHECK(held(p)->type == M4 && held(mate)->type == AXE && !m->loot[0].gear.type);
@@ -432,7 +443,7 @@ static void inventory_checks(App *g)
    p->sel = 0;
    p->cool = 0;
    hands_tick(g, true);
-   CHECK(!g->hands.release && g->drawTime > 0);
+   CHECK(!g->sim->hands.release && g->sim->drawTime > 0);
    c->actions = DOWN;
    weapons(g, 0);
    CHECK(p->load == 2);
@@ -440,9 +451,9 @@ static void inventory_checks(App *g)
    for (int t = 0; t < 122; t++)
       weapons(g, 0);
    hands_tick(g, true);
-   CHECK(p->hp == 4.5 && !p->gear[0].type && !g->hands.release);
+   CHECK(p->hp == 4.5 && !p->gear[0].type && !g->sim->hands.release);
    V location = m->prop[1].pos;
-   fw_body_t *b = body(g, g->furn[1].id);
+   fw_body_t *b = body(g, g->sim->furn[1].id);
    CHECK(fw_body_mass(b) > 0 && fw_body_push(b, v(.18, .12, .3), add(location, up(.22))));
    CHECK(!fw_body_push(b, v(NAN, 0, 0), location));
    for (int gun = PISTOL; gun <= FIELD; gun++)
@@ -455,10 +466,10 @@ static void inventory_checks(App *g)
       m->enemy[0] = (Robot){.pos = add(p->pos, v(0, 0, -2.8)), .hp = 12};
       int before = p->hits;
       aim(p, add(m->enemy[0].pos, up(.22)));
-      int startFx = g->nextFx;
+      int startFx = g->sim->nextFx;
       weapons(g, 0);
-      CHECK(p->aim && !p->load && g->nextFx >= startFx + 2);
-      Effect tracer = g->fx[(startFx + 1) % COUNT(g->fx)];
+      CHECK(p->aim && !p->load && g->sim->nextFx >= startFx + 2);
+      Effect tracer = g->sim->fx[(startFx + 1) % COUNT(g->sim->fx)];
       CHECK(tracer.kind == 1 && len(sub(tracer.a, add(eye(p), mul(look(p), .42f)))) < .00001f);
       CHECK(len(sub(unit(sub(tracer.b, tracer.a)), look(p))) < .00001f);
       if (item[gun].speed)
@@ -466,7 +477,7 @@ static void inventory_checks(App *g)
          bool centered = false;
          for (int k = 0; k < BULLETS; k++)
          {
-            Round r = g->round[k];
+            Round r = g->sim->round[k];
             if (r.left > 0 && r.gun == gun && !r.owner)
                centered |= r.centered && len(sub(r.pos, tracer.a)) < .00001f && len(sub(r.dir, look(p))) < .00001f;
          }
@@ -521,7 +532,7 @@ static void inventory_checks(App *g)
    hands_tick(g, false);
    weapons(g, 0);
    hands_tick(g, true);
-   CHECK(held(p)->n == 2 && !g->hands.release);
+   CHECK(held(p)->n == 2 && !g->sim->hands.release);
    *held(p) = equip(PISTOL);
    c->ads = 1;
    marks = fw_decals_count(g->game->level);
@@ -534,7 +545,7 @@ static void inventory_checks(App *g)
    hands_tick(g, false);
    weapons(g, 0);
    hands_tick(g, true);
-   CHECK(held(p)->n == 1 && g->hands.release > 0);
+   CHECK(held(p)->n == 1 && g->sim->hands.release > 0);
    printf("Host rules, all twelve weapons, axe, grenade fields and recovery passed\n");
 }
 
@@ -542,15 +553,15 @@ static void advance_enemies(App *g, int ticks)
 {
    for (int t = 0; t < ticks; t++)
    {
-      g->m.ticks++;
+      g->sim->m.ticks++;
       enemies(g);
    }
 }
 
 static void enemy_checks(App *g)
 {
-   Match original = g->m;
-   Match *m = &g->m;
+   Match original = g->sim->m;
+   Match *m = &g->sim->m;
    Player *p = m->player, *mate = p + 1;
    Robot *r = m->enemy;
    // The closer survivor is behind the west wall. A visible survivor
@@ -574,7 +585,7 @@ static void enemy_checks(App *g)
    CHECK(r->timer > 0 && mate->hp == 5);
    advance_enemies(g, 1);
    CHECK(mate->hp == 4 && r->rest > 1.19f);
-   CHECK(g->fx[(g->nextFx - 1) % COUNT(g->fx)].kind == 3);
+   CHECK(g->sim->fx[(g->sim->nextFx - 1) % COUNT(g->sim->fx)].kind == 3);
 
    // A center ray fits beside the post but the beam edge would hit it.
    // Reposition instead of repeatedly firing into the same doorway.
@@ -628,9 +639,9 @@ static void enemy_checks(App *g)
    *r = (Robot){.kind = DRONE, .hp = 3, .pos = {0, 1.65, 0}};
    advance_enemies(g, 33);
    CHECK(r->timer > 0 && p->hp == 4);
-   int before = g->nextFx;
+   int before = g->sim->nextFx;
    advance_enemies(g, 1);
-   CHECK(p->hp == 2 && g->nextFx - before == 10 && r->pos.z == 0);
+   CHECK(p->hp == 2 && g->sim->nextFx - before == 10 && r->pos.z == 0);
    advance_enemies(g, 1);
    CHECK(r->pos.z > .82 && r->pos.z < .84);
    advance_enemies(g, 14);
@@ -695,7 +706,7 @@ static void enemy_checks(App *g)
 
    // Let an actual table settle across the south opening. A walker
    // must make it around the lodge to the remaining north entrance.
-   fw_entity_teleport(g->reg, g->furn[0].id, v(0, .42, 15), &ZERO);
+   fw_entity_teleport(g->reg, g->sim->furn[0].id, v(0, .42, 15), &ZERO);
    sync_props(g);
    for (int i = 0; i < 45; i++)
       paths(g);
@@ -715,25 +726,25 @@ static void enemy_checks(App *g)
        r->pos.x,
        r->pos.z,
        north,
-       fw_nav_status(g->agent[0]));
+       fw_nav_status(bot_agent(g, 0)));
    CHECK(north && len(sub(r->pos, goal)) <= 1);
    // Barricade the other door too. An approach from off-axis has to
    // reach a real opening and apply force to the furniture.
-   fw_entity_teleport(g->reg, g->furn[5].id, v(0, .42, -15), &ZERO);
+   fw_entity_teleport(g->reg, g->sim->furn[5].id, v(0, .42, -15), &ZERO);
    sync_props(g);
    for (int i = 0; i < 45; i++)
       paths(g);
    *r = (Robot){.kind = HEAVY, .hp = 12, .pos = {5, 1.35, 20}};
-   int contact = g->nextFx;
-   for (int i = 0; i < 1100 && g->nextFx == contact; i++)
+   int contact = g->sim->nextFx;
+   for (int i = 0; i < 1100 && g->sim->nextFx == contact; i++)
    {
       m->ticks++;
       paths(g);
       pursue(g, r, goal, 1);
    }
-   CHECK(g->nextFx > contact && r->pos.z > 15.5f && fabsf(r->pos.x) < 1.2f);
-   fw_entity_teleport(g->reg, g->furn[5].id, g->furn[5].pos, &ZERO);
-   fw_entity_teleport(g->reg, g->furn[0].id, g->furn[0].pos, &ZERO);
+   CHECK(g->sim->nextFx > contact && r->pos.z > 15.5f && fabsf(r->pos.x) < 1.2f);
+   fw_entity_teleport(g->reg, g->sim->furn[5].id, g->sim->furn[5].pos, &ZERO);
+   fw_entity_teleport(g->reg, g->sim->furn[0].id, g->sim->furn[0].pos, &ZERO);
    sync_props(g);
    *r = (Robot){.kind = HEAVY, .hp = 12, .pos = {0, 1.35, 19}};
    for (int i = 0; i < 360; i++)
@@ -752,7 +763,7 @@ static void enemy_checks(App *g)
 // isolates route failures from ammunition, damage and aim.
 static bool siege_check(App *g)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    m->debug = 0;
    build_lodge(g, 10);
    reset_world(g);
@@ -802,7 +813,7 @@ static bool siege_check(App *g)
                 r->pos.x,
                 r->pos.y,
                 r->pos.z,
-                fw_nav_status(g->agent[i]),
+                fw_nav_status(bot_agent(g, i)),
                 r->goal.x,
                 r->goal.z);
       }
@@ -814,16 +825,16 @@ static bool siege_check(App *g)
 
 void test_tick(App *g)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player *p = m->player;
    if (g->testStart)
    {
-      switch (g->now - g->testStart)
+      switch (g->sim->now - g->testStart)
       {
          case 1:
             m->player[1] = (Player){.in = 1, .joined = 1, .ready = 1};
-            g->local.role = SUPPORT;
-            g->local.actions = GO;
+            g->sim->local.role = SUPPORT;
+            g->sim->local.actions = GO;
             break;
          case 3:
             furniture_checks(g);
@@ -833,28 +844,28 @@ void test_tick(App *g)
             inventory_checks(g);
             break;
          case 4:
-            CHECK(len(fw_body_velocity_at(body(g, g->furn[1].id), m->prop[1].pos)) > .01f);
+            CHECK(len(fw_body_velocity_at(body(g, g->sim->furn[1].id), m->prop[1].pos)) > .01f);
             m->phase = LOSS;
-            g->local.actions = STOP;
+            g->sim->local.actions = STOP;
             break;
          case 5:
-            CHECK(m->phase == LOBBY && !g->world);
+            CHECK(m->phase == LOBBY && !g->sim->world);
             m->player[1] = (Player){0};
-            g->local.actions = FREE | TOOL;
+            g->sim->local.actions = FREE | TOOL;
             break;
          case 6:
             CHECK(m->debug && m->bots == 1);
             m->bots = 9;
-            g->local.actions = GO;
+            g->sim->local.actions = GO;
             break;
          case 7:
-            CHECK(m->count == 10 && m->bots == 9 && g->lodge.doors == 4 && g->lodge.windows == 6);
-            g->debugCmd = 1;
+            CHECK(m->count == 10 && m->bots == 9 && g->sim->lodge.doors == 4 && g->sim->lodge.windows == 6);
+            g->sim->debugCmd = 1;
             break;
          case 8:
             damage_player(g, 0, 99, ZERO);
             CHECK(p->hp == 6);
-            g->debugCmd = 3;
+            g->sim->debugCmd = 3;
             break;
          case 9:
             CHECK(m->phase == WAVE && left(g) == 20);
@@ -873,7 +884,7 @@ void test_tick(App *g)
       }
       return;
    }
-   switch (g->now)
+   switch (g->sim->now)
    {
       case 1:
       {
@@ -902,7 +913,7 @@ void test_tick(App *g)
          for (int i = 1; i <= 10; i++)
          {
             build_lodge(g, i);
-            CHECK(g->lodge.doors == (i <= 3 ? 2 : i <= 6 ? 3 : 4));
+            CHECK(g->sim->lodge.doors == (i <= 3 ? 2 : i <= 6 ? 3 : 4));
          }
          for (int i = 1; i <= FIELD; i++)
          {
@@ -912,16 +923,16 @@ void test_tick(App *g)
             reload_done(p, &w);
             CHECK(w.ammo == item[i].cap);
          }
-         g->local.actions = GO;
-         g->local.waves = 2;
+         g->sim->local.actions = GO;
+         g->sim->local.waves = 2;
          break;
       }
       case 2:
-         CHECK(g->world && m->phase == PREP && p->hp == 6 && held(p)->type == PISTOL);
+         CHECK(g->sim->world && m->phase == PREP && p->hp == 6 && held(p)->type == PISTOL);
          const char *driver = getenv("SDL_AUDIODRIVER");
          if (driver && !strcmp(driver, "dummy"))
             audio_checks(g);
-         printf("Lodge %d walls, %d boxes, %d meshes\n", g->lodge.ns, g->lodge.n, g->lodge.nm);
+         printf("Lodge %d walls, %d boxes, %d meshes\n", g->sim->lodge.ns, g->sim->lodge.n, g->sim->lodge.nm);
          for (int sign = -1; sign <= 1; sign += 2)
          {
             CHECK(clear(g, v(0, 1.43, sign * 18.2), v(0, 1.43, sign * 14.2)));
@@ -947,22 +958,22 @@ void test_tick(App *g)
          break;
       case 20:
          CHECK(p->pos.y > .84 && p->pos.y < 1);
-         g->local.actions = JUMP;
+         g->sim->local.actions = JUMP;
          break;
       case 40:
          printf("Jump y %.3f\n", p->pos.y);
          CHECK(p->pos.y > 1.55);
          break;
       case 64:
-         fw_entity_teleport(g->reg, g->pawn[0], v(2.05, .92, 18.6), &ZERO);
-         g->keys[FW_KEY_W] = true;
+         fw_entity_teleport(g->reg, g->sim->pawn[0], v(2.05, .92, 18.6), &ZERO);
+         g->sim->keys[FW_KEY_W] = true;
          break;
       case 90:
          printf("Porch collision z %.3f\n", p->pos.z);
          CHECK(p->pos.z > 17.09 && p->pos.z < 17.45);
-         CHECK(g->gait[0].stride > 0);
-         g->keys[FW_KEY_W] = false;
-         fw_entity_teleport(g->reg, g->pawn[0], v(-1.8, .92, 2), &ZERO);
+         CHECK(g->sim->gait[0].stride > 0);
+         g->sim->keys[FW_KEY_W] = false;
+         fw_entity_teleport(g->reg, g->sim->pawn[0], v(-1.8, .92, 2), &ZERO);
          break;
       case 100:
       {
@@ -971,12 +982,12 @@ void test_tick(App *g)
          m->enemy[0].pos = add(p->pos, v(0, 0, -4));
          Hit h = cast(g, eye(p), look(p), 12, BOT, -1);
          CHECK(h.what == BOT && h.part);
-         g->local.actions = DOWN;
+         g->sim->local.actions = DOWN;
          break;
       }
       case 104:
          CHECK(p->shots == 1 && p->hits == 1 && p->kills == 1);
-         g->local.actions = RELOAD;
+         g->sim->local.actions = RELOAD;
          break;
       case 205:
          CHECK(held(p)->ammo == 7 && reserve(p, held(p)) == 27);
@@ -996,12 +1007,12 @@ void test_tick(App *g)
          break;
       case 311:
          CHECK(m->phase == WIN);
-         g->local.actions = STOP;
+         g->sim->local.actions = STOP;
          break;
       case 312:
-         CHECK(!g->world && m->phase == LOBBY);
-         g->local.role = ENGINEER;
-         g->local.actions = GO;
+         CHECK(!g->sim->world && m->phase == LOBBY);
+         g->sim->local.role = ENGINEER;
+         g->sim->local.actions = GO;
          break;
       case 315:
          CHECK(held(p)->type == FIELD && m->run == 2);
@@ -1009,33 +1020,33 @@ void test_tick(App *g)
          break;
       case 316:
          CHECK(m->phase == LOSS);
-         g->local.actions = STOP;
+         g->sim->local.actions = STOP;
          break;
       case 317:
-         g->local.actions = GO;
+         g->sim->local.actions = GO;
          break;
       case 318:
          begin_wave(g);
          break;
       default:
-         if (g->now > 318 && m->phase == LOSS)
+         if (g->sim->now > 318 && m->phase == LOSS)
          {
             printf("Contact robots reached the spawn and knocked out the player in %.1fs\n", m->ticks * DT);
             CHECK(m->ticks > 420);
-            g->local.actions = STOP;
-            g->testStart = g->now;
+            g->sim->local.actions = STOP;
+            g->testStart = g->sim->now;
          }
-         else if (g->now > 318 && !(g->now % 600))
+         else if (g->sim->now > 318 && !(g->sim->now % 600))
          {
             printf(
                 "tick %d HP %.1f bot positions %.1f, %.1f and %.1f, %.1f\n",
-                g->now,
+                g->sim->now,
                 p->hp,
                 m->enemy[0].pos.x,
                 m->enemy[0].pos.z,
                 m->enemy[1].pos.x,
                 m->enemy[1].pos.z);
-            CHECK(g->now < 3600);
+            CHECK(g->sim->now < 3600);
          }
          break;
    }
@@ -1045,11 +1056,11 @@ void test_tick(App *g)
 // The test accelerates breaks and replenishes supplies between waves.
 void defense_check(App *g)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player *p = &m->player[0];
    if (m->phase == LOBBY)
    {
-      g->local.actions = GO;
+      g->sim->local.actions = GO;
       return;
    }
    if (m->phase == WIN)
@@ -1058,7 +1069,7 @@ void defense_check(App *g)
       fw_game_exit(g->game, 0);
       return;
    }
-   if (m->phase == LOSS || g->now - g->testStart > 5000)
+   if (m->phase == LOSS || g->sim->now - g->testStart > 5000)
    {
       fprintf(stderr, "Wave %d failed at %.1fs, HP %.2f\n", m->wave, m->ticks * DT, p->hp);
       for (int i = 0; i < ENEMIES; i++)
@@ -1073,14 +1084,14 @@ void defense_check(App *g)
                 r->pos.x,
                 r->pos.y,
                 r->pos.z,
-                fw_nav_status(g->agent[i]));
+                fw_nav_status(bot_agent(g, i)));
          }
       fw_game_exit(g->game, 1);
       return;
    }
    if (m->phase == PREP || m->phase == BREAK)
    {
-      g->testStart = g->now;
+      g->testStart = g->sim->now;
       printf("Starting wave %d with %d kills at tick %u\n", m->wave + 1, p->kills, m->ticks);
       refill(p, false);
       m->clock = 1;
@@ -1088,7 +1099,7 @@ void defense_check(App *g)
    }
    if (!held(p)->ammo)
    {
-      g->local.actions = RELOAD;
+      g->sim->local.actions = RELOAD;
       return;
    }
    V o = eye(p);
@@ -1103,11 +1114,11 @@ void defense_check(App *g)
       if (dist >= best || !clear(g, o, pos))
          continue;
       best = dist;
-      g->yaw = atan2f(dir.x, -dir.z);
-      g->pitch = asinf(dir.y / dist);
+      g->sim->yaw = atan2f(dir.x, -dir.z);
+      g->sim->pitch = asinf(dir.y / dist);
    }
    if (best < 28)
-      g->local.actions = DOWN;
+      g->sim->local.actions = DOWN;
 }
 
 // Two real networked runs. The fixture positions the party, shortens breaks
@@ -1116,50 +1127,50 @@ static void face(App *g, V target)
 {
    Player p = *self(g);
    aim(&p, target);
-   g->yaw = p.yaw;
-   g->pitch = p.pitch;
+   g->sim->yaw = p.yaw;
+   g->sim->pitch = p.pitch;
 }
 
 // The Python fixture starts peers after the host has begun combat and
 // drops traffic until Fieldwork reports the two connection losses.
 void continuity_check(App *g)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player *p = m->player + 1, *fresh = p + 1;
-   CHECK(g->now < 3600);
+   CHECK(g->sim->now < 3600);
    if (g->guest)
    {
       if (g->testStart)
       {
-         unsigned t = g->now - g->testStart;
-         if (g->me == 2 && t == 35)
+         unsigned t = g->sim->now - g->testStart;
+         if (g->sim->me == 2 && t == 35)
          {
-            g->keys[FW_KEY_Q] = false;
-            g->local.actions = DROP;
+            g->sim->keys[FW_KEY_Q] = false;
+            g->sim->local.actions = DROP;
          }
          if (t > 70)
          {
-            CHECK(held(self(g))->type == (g->me == 1 ? EMPTY : PISTOL) && m->bike.pos.x > 2.f);
+            CHECK(held(self(g))->type == (g->sim->me == 1 ? EMPTY : PISTOL) && m->bike.pos.x > 2.f);
             fw_game_exit(g->game, 0);
          }
          return;
       }
       if (!g->connected)
          return;
-      CHECK(m->count == 1 && g->lodge.doors == 2);
-      if (g->me == 1 && m->phase == WAVE && p->hp && !g->coopSteps)
+      CHECK(m->count == 1 && g->sim->lodge.doors == 2);
+      if (g->sim->me == 1 && m->phase == WAVE && p->hp && !g->coopSteps)
       {
-         g->local.actions |= DOWN;
+         g->sim->local.actions |= DOWN;
          g->coopSteps = 1;
       }
       if (m->phase == BREAK && fresh->in && p->in && p->hp == 6 && fresh->hp == 6)
       {
          Player *local = self(g);
          CHECK(local->role == SUPPORT && held(local)->type == PISTOL);
-         CHECK(local->shots == (g->me == 1) && local->kills == (g->me == 1));
-         CHECK(held(local)->ammo == (g->me == 1 ? 6 : 7));
-         CHECK((local->gear[2].type == APPLE) == (g->me == 1));
-         if (g->me == 1)
+         CHECK(local->shots == (g->sim->me == 1) && local->kills == (g->sim->me == 1));
+         CHECK(held(local)->ammo == (g->sim->me == 1 ? 6 : 7));
+         CHECK((local->gear[2].type == APPLE) == (g->sim->me == 1));
+         if (g->sim->me == 1)
          {
             face(g, m->player[0].pos);
             event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_DOWN, .key = FW_KEY_G});
@@ -1168,17 +1179,17 @@ void continuity_check(App *g)
          else
          {
             face(g, m->bike.pos);
-            g->local.actions = PUSH;
-            g->keys[FW_KEY_Q] = true;
+            g->sim->local.actions = PUSH;
+            g->sim->keys[FW_KEY_Q] = true;
          }
          printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
-         g->testStart = g->now;
+         g->testStart = g->sim->now;
       }
       return;
    }
    if (m->phase == LOBBY)
    {
-      g->local.actions = GO;
+      g->sim->local.actions = GO;
       return;
    }
    if (m->phase == PREP)
@@ -1195,7 +1206,7 @@ void continuity_check(App *g)
             break;
          CHECK(!p->hp && !p->kills && m->count == 1 && left(g) == 2);
          face(g, add(p->pos, up(-.49f)));
-         g->local.actions = USE;
+         g->sim->local.actions = USE;
          g->coopSteps++;
          break;
       case 1:
@@ -1221,7 +1232,7 @@ void continuity_check(App *g)
             break;
          CHECK(!p->hp && p->kills == 1 && p->shots == 1 && held(p)->ammo == 6 && p->gear[2].type == APPLE);
          face(g, add(p->pos, up(-.49f)));
-         g->local.actions = USE;
+         g->sim->local.actions = USE;
          g->coopSteps++;
          break;
       case 4:
@@ -1249,7 +1260,7 @@ void continuity_check(App *g)
          m->player[0].gear[0] = equip(AXE);
          CHECK(fresh->hp == 6 && held(fresh)->ammo == 7 && !fresh->kills && !fresh->gear[2].type);
          printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
-         g->testStart = g->now;
+         g->testStart = g->sim->now;
          g->coopSteps++;
          break;
       case 8:
@@ -1258,14 +1269,14 @@ void continuity_check(App *g)
             {
                CHECK(!held(p)->type && m->loot[i].gear.ammo == 6);
                face(g, m->loot[i].pos);
-               g->local.actions = USE;
+               g->sim->local.actions = USE;
                g->coopSteps++;
                break;
             }
-         CHECK(g->now - g->testStart < 100);
+         CHECK(g->sim->now - g->testStart < 100);
          break;
       default:
-         if (g->now - g->testStart > 100)
+         if (g->sim->now - g->testStart > 100)
          {
             CHECK(held(self(g))->type == PISTOL && held(self(g))->ammo == 6);
             printf("Host picked up the guest's six-round pistol\n");
@@ -1278,7 +1289,7 @@ void continuity_check(App *g)
 
 void coop_check(App *g)
 {
-   Match *m = &g->m;
+   Match *m = &g->sim->m;
    Player *p = self(g);
    unsigned t = m->ticks;
    if (!g->guest && m->phase == WAVE && t % 900 == 0 && left(g) <= 3)
@@ -1295,9 +1306,9 @@ void coop_check(App *g)
                 r->pos.x,
                 r->pos.y,
                 r->pos.z,
-                fw_nav_status(g->agent[j]));
+                fw_nav_status(bot_agent(g, j)));
       }
-   if (g->now > 24000)
+   if (g->sim->now > 24000)
    {
       fprintf(stderr, "Co-op timeout in run %u wave %d with %d enemies\n", m->run, m->wave, left(g));
       fw_game_exit(g->game, 8);
@@ -1311,7 +1322,7 @@ void coop_check(App *g)
       {
          if (!p->ready && g->readyRun != m->run + 1)
          {
-            g->local.actions |= READY;
+            g->sim->local.actions |= READY;
             g->readyRun = m->run + 1;
          }
       }
@@ -1321,13 +1332,13 @@ void coop_check(App *g)
          if (*code && !g->testStart)
          {
             printf("Room %s\n", code);
-            g->testStart = g->now;
+            g->testStart = g->sim->now;
          }
          int n = 0;
          for (int i = 1; i < MAXP; i++)
             n += m->player[i].in && m->player[i].ready;
          if (n == g->opts.clients)
-            g->local.actions |= GO;
+            g->sim->local.actions |= GO;
       }
       return;
    }
@@ -1337,7 +1348,7 @@ void coop_check(App *g)
       CHECK(m->run == 1 ? m->phase == WIN && m->wave == 5 : m->phase == LOSS);
       if (!g->testStart)
       {
-         g->testStart = g->now;
+         g->testStart = g->sim->now;
          int kills = 0, shots = 0;
          for (int i = 0; i < MAXP; i++)
          {
@@ -1365,10 +1376,10 @@ void coop_check(App *g)
                fw_game_exit(g->game, 0);
          }
       }
-      if (!g->guest && g->now - g->testStart > 75)
+      if (!g->guest && g->sim->now - g->testStart > 75)
       {
          if (m->run == 1)
-            g->local.actions |= STOP;
+            g->sim->local.actions |= STOP;
          else
             fw_game_exit(g->game, 0);
          g->testStart = 0;
@@ -1380,7 +1391,7 @@ void coop_check(App *g)
    {
       CHECK(!p->shots && !m->balance);
       if (g->guest)
-         g->keys[FW_KEY_W] = t >= 10 && t < 32;
+         g->sim->keys[FW_KEY_W] = t >= 10 && t < 32;
       if (!g->guest && t == 80)
       {
          CHECK(m->player[1].pos.z < 1.5f);
@@ -1398,8 +1409,8 @@ void coop_check(App *g)
          if (t == 3)
          {
             m->balance = 4;
-            fw_entity_teleport(g->reg, g->pawn[0], v(2.25, .91, -1), &ZERO);
-            fw_entity_teleport(g->reg, g->pawn[1], v(3.45, .91, -1), &ZERO);
+            fw_entity_teleport(g->reg, g->sim->pawn[0], v(2.25, .91, -1), &ZERO);
+            fw_entity_teleport(g->reg, g->sim->pawn[1], v(3.45, .91, -1), &ZERO);
          }
          if (t == 65)
          {
@@ -1409,43 +1420,43 @@ void coop_check(App *g)
          if (t == 130)
          {
             CHECK(p->hp == 3);
-            fw_entity_teleport(g->reg, g->furn[1].id, v(3.45, .51, -2.34), &ZERO);
+            fw_entity_teleport(g->reg, g->sim->furn[1].id, v(3.45, .51, -2.34), &ZERO);
          }
          // Observe the actual impact, independent of friction or the chair settling.
          if (t > 140 && m->player[1].shots)
-            for (int j = 0; j < COUNT(g->fx); j++)
-               if (g->fx[j].kind == 2 && len(sub(g->fx[j].a, m->prop[1].pos)) < .65f)
+            for (int j = 0; j < COUNT(g->sim->fx); j++)
+               if (g->sim->fx[j].kind == 2 && len(sub(g->sim->fx[j].a, m->prop[1].pos)) < .65f)
                   g->coopSteps |= 8;
          if (t == 215)
          {
             CHECK(m->player[1].shots == 1);
             CHECK(g->coopSteps & 8);
-            fw_entity_teleport(g->reg, g->furn[1].id, g->furn[1].pos, &ZERO);
-            fw_entity_teleport(g->reg, g->pawn[0], v(-1.8, .91, 2), &ZERO);
-            fw_entity_teleport(g->reg, g->pawn[1], v(-.87, .91, 2), &ZERO);
+            fw_entity_teleport(g->reg, g->sim->furn[1].id, g->sim->furn[1].pos, &ZERO);
+            fw_entity_teleport(g->reg, g->sim->pawn[0], v(-1.8, .91, 2), &ZERO);
+            fw_entity_teleport(g->reg, g->sim->pawn[1], v(-.87, .91, 2), &ZERO);
             printf("Guest purchase, revive and chair shot passed\n");
             m->clock = 1;
          }
       }
-      else if (g->me == 1)
+      else if (g->sim->me == 1)
       {
          if (t >= 20 && t < 65 && !(g->coopSteps & 1))
          {
             face(g, STORE);
-            g->local.buy = FRAG;
+            g->sim->local.buy = FRAG;
             g->coopSteps |= 1;
          }
          if (t >= 80 && t < 130 && !(g->coopSteps & 2))
          {
             face(g, add(m->player[0].pos, up(-.49)));
-            g->local.actions |= USE;
+            g->sim->local.actions |= USE;
             g->coopSteps |= 2;
          }
          if (t >= 165 && !(g->coopSteps & 4))
          {
             CHECK(m->balance == 2 && m->player[0].hp == 3 && m->prop[1].pos.x > 3);
             face(g, add(m->prop[1].pos, up(-.04)));
-            g->local.actions |= DOWN;
+            g->sim->local.actions |= DOWN;
             g->coopSteps |= 4;
          }
       }
@@ -1467,8 +1478,8 @@ void coop_check(App *g)
       return;
    if (!held(p)->ammo)
    {
-      if (!p->load && g->now % 12 == 0)
-         g->local.actions |= RELOAD;
+      if (!p->load && g->sim->now % 12 == 0)
+         g->sim->local.actions |= RELOAD;
       return;
    }
    float best = g->guest ? 14 : 30;
@@ -1487,62 +1498,65 @@ void coop_check(App *g)
          face(g, pos);
       }
    }
-   if (pick >= 0 && g->now % 16 == 0)
-      g->local.actions |= DOWN;
+   if (pick >= 0 && g->sim->now % 16 == 0)
+      g->sim->local.actions |= DOWN;
 }
 
 // Validate the staged libraries without opening a window or touching installed assets.
-bool check_assets(const char *directory)
+static bool validate_file(fw_game_t *game, int i, const char *path)
 {
-   fw_alloc_t *arena = fw_alloc_create("rig", 64u << 20, 0);
-   fw_alloc_t *frame = fw_alloc_create("decode", 128u << 20, 0);
-   bool ok = true;
-   char path[4096];
-   for (int i = -2; i <= ACTORS; i++)
+   FILE *file = fopen(path, "rb");
+   if (!file)
    {
-      fw_alloc_reset(arena);
-      fw_alloc_reset(frame);
-      char name[32] = "grenville.glb";
-      if (i == -2)
-         strcpy(name, "sights.glb");
-      else if (i == ACTORS)
-         strcpy(name, "arms.glb");
-      else if (i >= 0)
-         snprintf(name, sizeof name, "actor%02d.glb", i);
-      if (snprintf(path, sizeof path, "%s/%s", directory, name) >= (int)sizeof path)
-      {
-         ok = false;
-         break;
-      }
-      FILE *file = fopen(path, "rb");
-      if (!file)
-      {
-         perror(path);
-         ok = false;
-         break;
-      }
-      long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
-      rewind(file);
-      void *data = size > 0 && size <= (32L << 20) ? fw_alloc_push_uninit(frame, size) : NULL;
-      ok = data && fread(data, 1, size, file) == (size_t)size;
-      fclose(file);
-      if (ok && i < 0)
-      {
-         unsigned count;
-         const fw_part_colliders_t *parts;
-         const char *error = fw_part_decode_colliders(data, size, frame, &parts, &count);
-         if (error)
-            fprintf(stderr, "%s\n", error);
-         ok = !error && count == (i == -2 ? 5 : 59);
-      }
-      else if (ok)
-         ok = check_character(data, size, arena, frame, path, i == ACTORS);
-      if (!ok)
-         break;
+      perror(path);
+      return false;
    }
-   fw_alloc_release(frame);
-   fw_alloc_release(arena);
+   long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+   rewind(file);
+   void *data = size > 0 && size <= (32L << 20) ? fw_alloc_push_uninit(game->frame, size) : NULL;
+   bool ok = data && fread(data, 1, size, file) == (size_t)size;
+   fclose(file);
+   if (!ok)
+      return false;
+   if (i < 0)
+   {
+      unsigned count;
+      const fw_part_colliders_t *parts;
+      const char *error = fw_part_decode_colliders(data, size, game->frame, &parts, &count);
+      if (error)
+         fprintf(stderr, "%s\n", error);
+      return !error && count == (i == -2 ? 5 : 59);
+   }
+   fw_alloc_tmp_t rig = fw_alloc_tmp_begin(game->engine);
+   ok = check_character(data, size, game->engine, game->frame, path, i == ACTORS);
+   fw_alloc_tmp_end(&rig);
+   return ok;
+}
+
+// One asset per tick lets each decoder use the full frame arena.
+static void validate_asset(fw_game_t *game, bool paused)
+{
+   (void)paused;
+   const char *directory = game->launch;
+   int i = (int)fw_game_completed_ticks(game) - 2;
+   char name[32] = "grenville.glb", path[4096];
+   if (i == -2)
+      strcpy(name, "sights.glb");
+   else if (i == ACTORS)
+      strcpy(name, "arms.glb");
+   else if (i >= 0)
+      snprintf(name, sizeof name, "actor%02d.glb", i);
+   int n = snprintf(path, sizeof path, "%s/%s", directory, name);
+   bool ok = n > 0 && n < (int)sizeof path && validate_file(game, i, path);
    if (!ok)
       fprintf(stderr, "Invalid Grenville asset %s\n", path);
-   return ok;
+   if (!ok || i == ACTORS)
+      fw_game_exit(game, ok ? 0 : 1);
+}
+
+bool check_assets(const char *directory)
+{
+   fw_game_config_t config = {.frame_bytes = 128u << 20, .fixed_frame = true, .worker_threads = -1};
+   fw_game_module_t module = {.state_size = 1, .fixed_update = validate_asset};
+   return fw_game_run_headless(&config, &module, directory) == 0;
 }

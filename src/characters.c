@@ -255,9 +255,9 @@ static V fit_grips(Models *m, const Character *c, const CharacterRig *a, const f
 void skin_character(Models *m, const Character *c, RobotPose *mounts)
 {
    const CharacterRig *a = m->g->actors + c->avatar;
-   Gait gait = c->player || c->robot ? m->g->gait[c->index] : (Gait){0};
-   fw_layers_t *layers = locomotion(a, c, &gait, m->g->time, m->frame);
-   action(a, layers, c, &gait, m->g->time);
+   Gait gait = c->player || c->robot ? m->g->sim->gait[c->index] : (Gait){0};
+   fw_layers_t *layers = locomotion(a, c, &gait, m->g->sim->time, m->frame);
+   action(a, layers, c, &gait, m->g->sim->time);
    fw_joint_pose_t hips;
    if (dot(c->hipOffset, c->hipOffset) > 0 && fw_layers_joint(layers, a->hips, &hips))
    {
@@ -384,13 +384,13 @@ void skin_arms(App *g, const fw_view_t *view, const HandPose *h, fw_frame_overla
    int id = h->item;
    bool gun = id >= PISTOL && id <= FIELD;
    enum Clip grip = Grip;
-   fw_clip_sample_t base = {a->clip[Idle], g->time, 1, true};
+   fw_clip_sample_t base = {a->clip[Idle], g->sim->time, 1, true};
    fw_layers_t *layers = fw_layers_sample(a->motion, &base, 1, frame);
    if (gun)
    {
       enum Clip aim = id <= SNUB ? PistolAim : id <= SAW ? AutoAim : LongAim;
       grip = id <= SNUB ? Grip : id <= SAW ? AutoGrip : LongGrip;
-      fw_layers_override(layers, (fw_clip_sample_t){a->clip[aim], g->time, .45f, true}, a->upper);
+      fw_layers_override(layers, (fw_clip_sample_t){a->clip[aim], g->sim->time, .45f, true}, a->upper);
       if (h->reload > 0)
          fw_layers_override(layers, phase(a, aim + 2, h->reload, .58f * sinf(PI * h->reload)), a->upper);
       else if (h->kick > 0)
@@ -459,7 +459,7 @@ static fw_pose_t *preview_pose(const App *g, fw_alloc_t *frame)
 {
    const CharacterRig *a = g->actors + g->inspected;
    const fw_editor_animation_t *edit = &g->preview;
-   fw_clip_sample_t sample = {a->clip[Idle], g->time, 1, true};
+   fw_clip_sample_t sample = {a->clip[Idle], g->sim->time, 1, true};
    if (edit->active)
       sample = (fw_clip_sample_t){fw_rig_clip_at(a->rig, edit->clip), edit->time, 1, false};
    fw_layers_t *layers = fw_layers_sample(a->motion, &sample, 1, frame);

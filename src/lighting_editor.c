@@ -1,4 +1,4 @@
-// The pinned Fieldwork has no extension slot for F12 panels. Keep its private
+// Fieldwork has no extension slot for F12 panels. Keep its private
 // workspace types and the two executable-local link hooks in this file.
 #include <fieldwork/game_internal.h>
 #define RELOAD EDITOR_RELOAD
@@ -362,6 +362,9 @@ void __wrap_editor_panel_draw(fw_game_t *game)
       return;
    }
    LevelEditor *e = game_runtime(game)->editor.workspace;
+   // The offline editor suspends simulation callbacks. Its UI clock still advances.
+   if (!g->net && g->lighting.page == LIGHT_POWER && !g->lighting.inspector)
+      g->lighting.previewTime = fw_game_time_ms_since(game_runtime(game)->ui_time, g->lighting.previewStart) * .001;
    bool hint = !g->lighting.inspector && !e->notice[0] && !e->field && !e->right_hidden && !e->suspended;
    if (hint)
       snprintf(
@@ -467,11 +470,12 @@ bool __wrap_editor_event(fw_game_t *game, const SDL_Event *event)
       l->open = session->open;
       l->preview = GRID_AUTO;
       l->previewTime = 0;
+      l->previewStart = game_runtime(game)->ui_time.tick;
       l->drag = 0;
       if (l->open)
       {
          clear_controls(g, true);
-         if (g->menu == WARDROBE)
+         if (g->sim->menu == WARDROBE)
             session->workspace->camera = camera(game, 1);
       }
    }

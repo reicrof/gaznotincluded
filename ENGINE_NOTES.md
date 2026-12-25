@@ -8,6 +8,8 @@ Fieldwork includes independent gain and pitch ramps. The ATV and generator chang
 
 | Missing capability in this SDK | What it would improve |
 | --- | --- |
+| Host recording during live play with offline replay | Use one replay format and console for solo and co-op. Have the host capture the initial world, the commands actually applied for each seat, roster changes and host decisions. Keep sockets and credentials outside the recording. Only restore or seek after leaving the live room. |
+| Crash capture alongside manual disk recording | Reuse the same input stream for both destinations so playtesters can keep a recording and preserve a crash without switching modes. |
 | Profile-driven offline FBX import with staged GLB validation | Share the converter, cache and diagnostics between games. Each game would supply its own skeleton mapping, material rules and clip list. |
 | Public callbacks for live-session F12 dock panels and save actions | Grenville could replace the two Linux linker hooks in `src/lighting_editor.c` and stop depending on the private workspace layout. The game already owns the lighting data and file. |
 | Shadowed volumetric cones for local spotlights | The Engineer's flashlight could reveal drifting snow and dust in a blacked-out room. The existing sun shaft follows directional light. |

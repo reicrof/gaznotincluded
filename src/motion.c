@@ -278,16 +278,16 @@ static void inertia_tick(App *g, WeaponMotion *s, bool continuous, float kick)
    Player *p = self(g);
    int id = held(p)->type;
    if (!continuous || id < PISTOL || id > FIELD)
-      *s = (WeaponMotion){.yaw = g->yaw, .pitch = g->pitch};
+      *s = (WeaponMotion){.yaw = g->sim->yaw, .pitch = g->sim->pitch};
    if (id < PISTOL || id > FIELD)
       return;
    float mass = handling[id].inertia, frequency = 32 - 14 * mass;
-   Gait gait = g->gait[g->me];
+   Gait gait = g->sim->gait[g->sim->me];
    V travel = mul(gait.travel, gait.speed);
    V change = continuous ? sub(travel, s->travel) : ZERO;
-   float yaw = remainderf(g->yaw - s->yaw, 2 * PI);
-   float pitch = g->pitch - s->pitch;
-   float strafe = dot(change, right(g->yaw)), advance = dot(change, forward(g->yaw));
+   float yaw = remainderf(g->sim->yaw - s->yaw, 2 * PI);
+   float pitch = g->sim->pitch - s->pitch;
+   float strafe = dot(change, right(g->sim->yaw)), advance = dot(change, forward(g->sim->yaw));
    s->velocity.x -= clamp(yaw, -.2f, .2f) * 12 + .16f * strafe;
    s->velocity.y -= clamp(pitch, -.2f, .2f) * 10 + .1f * advance;
    if (continuous && gait.landing == .24f)
@@ -297,8 +297,8 @@ static void inertia_tick(App *g, WeaponMotion *s, bool continuous, float kick)
       s->velocity.z += 2 * frequency;
    spring(s, frequency);
    s->travel = travel;
-   s->yaw = g->yaw;
-   s->pitch = g->pitch;
+   s->yaw = g->sim->yaw;
+   s->pitch = g->sim->pitch;
    s->kick = kick;
    s->feeding = p->load > 0 && s->load > 0 && (s->feeding || p->load > s->load);
    s->load = p->load;
@@ -315,34 +315,34 @@ void hands_tick(App *g, bool sameRun)
 {
    Player *p = self(g);
    Gear w = *held(p);
-   bool same = sameRun && p->hp && !p->hold && p->seat != 1 && g->hands.slot == p->sel;
-   inertia_tick(g, &g->weaponMotion, same && g->shown == w.type, p->kick);
-   bool throwable = g->shown >= FRAG && g->shown <= FIRE;
-   bool released = same && g->hands.count > w.n && (!w.type || w.type == g->shown) &&
-                   ((throwable && p->cool > 0) || g->hands.toss >= .3f);
-   if (!same || g->shown != w.type)
+   bool same = sameRun && p->hp && !p->hold && p->seat != 1 && g->sim->hands.slot == p->sel;
+   inertia_tick(g, &g->sim->weaponMotion, same && g->sim->shown == w.type, p->kick);
+   bool throwable = g->sim->shown >= FRAG && g->sim->shown <= FIRE;
+   bool released = same && g->sim->hands.count > w.n && (!w.type || w.type == g->sim->shown) &&
+                   ((throwable && p->cool > 0) || g->sim->hands.toss >= .3f);
+   if (!same || g->sim->shown != w.type)
    {
-      g->hands.release = 0;
-      g->drawTime = draw_duration(w.type);
+      g->sim->hands.release = 0;
+      g->sim->drawTime = draw_duration(w.type);
    }
    if (released)
    {
-      g->hands.release = .35f;
-      g->drawTime = 0;
+      g->sim->hands.release = .35f;
+      g->sim->drawTime = 0;
    }
-   if (p->swipe > g->hands.swipe)
+   if (p->swipe > g->sim->hands.swipe)
    {
-      g->hands.release = 0;
+      g->sim->hands.release = 0;
       if (!w.type)
-         g->hands.leftPunch = !g->hands.leftPunch;
+         g->sim->hands.leftPunch = !g->sim->hands.leftPunch;
    }
-   g->hands.swipe = p->swipe;
-   g->hands.count = w.n;
-   g->hands.slot = p->sel;
-   g->hands.toss = p->throwTime;
-   g->shown = w.type;
-   g->hands.release = fmaxf(0, g->hands.release - DT);
-   g->drawTime = fmaxf(0, g->drawTime - DT);
+   g->sim->hands.swipe = p->swipe;
+   g->sim->hands.count = w.n;
+   g->sim->hands.slot = p->sel;
+   g->sim->hands.toss = p->throwTime;
+   g->sim->shown = w.type;
+   g->sim->hands.release = fmaxf(0, g->sim->hands.release - DT);
+   g->sim->drawTime = fmaxf(0, g->sim->drawTime - DT);
 }
 
 static Pose3 carry(App *g, Pose3 cameraFrame, int id, V motion, float kick, float sweep, Reload reload)
@@ -350,20 +350,20 @@ static Pose3 carry(App *g, Pose3 cameraFrame, int id, V motion, float kick, floa
    bool gunHeld = id >= PISTOL && id <= FIELD;
    float load = gunHeld ? reload.lift : 0;
    // Once the reticle fades, the physical sights alone mark the aim ray.
-   float a = gunHeld ? ramp(g->ads, 0, ADS_ALIGNED) : 0;
+   float a = gunHeld ? ramp(g->sim->ads, 0, ADS_ALIGNED) : 0;
    if (gunHeld && kick > 0 && self(g)->aim)
       a = 1;  // The muzzle flash is emitted before the next ADS update.
    Handling h = handling[id];
-   float draw = ease(g->drawTime / draw_duration(id)) * (1 - a);
+   float draw = ease(g->sim->drawTime / draw_duration(id)) * (1 - a);
    float hip = 1 - a;
-   Gait gait = g->gait[g->me];
+   Gait gait = g->sim->gait[g->sim->me];
    float step = gait.stride - h.inertia * .54f, move = gait.weight * (1 - gait.air);
    float run = move * ramp(gait.speed, 3, 5.8f);
    float lag = hip * (1 - .68f * load) * (1 - draw);
    float yaw = lag * clamp(motion.x, -.105f, .105f);
    float pitch = lag * clamp(motion.y, -.083f, .083f);
    float recoil = clamp(motion.z, -.21f, 1.24f);
-   float breath = .0024f * sinf(g->time * 2.33);
+   float breath = .0024f * sinf(g->sim->time * 2.33);
    bool pistol = id <= SNUB;
    float side = (pistol ? .112 : .157) + sinf(step) * move * .011;
    float down = (pistol ? .069 : .091) + .026 * gait.air - breath + .007 * move * cosf(2 * step);
@@ -384,7 +384,7 @@ static Pose3 carry(App *g, Pose3 cameraFrame, int id, V motion, float kick, floa
    float thrust = pistol ? .168f : id == AXE ? .118f : .103f;
    float stride = sinf(step - .65f) * move;
    float rise = hip * h.rise * recoil;
-   float settle = gunHeld ? sinf(PI * ramp(g->drawTime, 0, .36f * draw_duration(id))) * hip : 0;
+   float settle = gunHeld ? sinf(PI * ramp(g->sim->drawTime, 0, .36f * draw_duration(id))) * hip : 0;
    float spin = -hip * (pistol ? .113f : .156f) + yaw + .014f * hip * stride;
    float lift = hip * .017f + pitch + rise - draw * .64f - sweep * .19f;
    float roll = -.037f * hip - .28f * sweep - .21f * draw;
@@ -419,9 +419,9 @@ static Pose3 carry(App *g, Pose3 cameraFrame, int id, V motion, float kick, floa
    gun.x = add(mul(x, cosf(spin)), mul(gun.z, sinf(spin)));
    gun.z = sub(mul(gun.z, cosf(spin)), mul(x, sinf(spin)));
    gun = shift(bank(tilt(gun, lift), roll), 0, 0, -pivot);
-   if (id && id <= AXE && g->hands.toss > 0)
+   if (id && id <= AXE && g->sim->hands.toss > 0)
    {
-      float wind = hip * ramp(g->hands.toss, 0, .4f);
+      float wind = hip * ramp(g->sim->hands.toss, 0, .4f);
       gun = bank(shift(gun, .035f * wind, .03f * wind, -.04f * wind), -.35f * wind);
    }
    return gun;
@@ -434,12 +434,12 @@ V display_muzzle(App *g, V origin)
    int id = held(p)->type;
    if (!id || id > FIELD || !p->hp || len(sub(origin, add(eye(p), mul(look(p), .42)))) > .23f)
       return origin;
-   V d = p->aim ? look(p) : fw_camera_forward((fw_camera_t){.yaw = g->yaw, .pitch = g->pitch});
-   V x = right(p->aim ? p->yaw : g->yaw);
+   V d = p->aim ? look(p) : fw_camera_forward((fw_camera_t){.yaw = g->sim->yaw, .pitch = g->sim->pitch});
+   V x = right(p->aim ? p->yaw : g->sim->yaw);
    // A local flash precedes hands_tick. Preview that tick on a copy so the
    // flash and the gun receive the same impulse exactly once.
-   WeaponMotion motion = g->weaponMotion;
-   inertia_tick(g, &motion, g->shown == id && g->hands.slot == p->sel, .15f);
+   WeaponMotion motion = g->sim->weaponMotion;
+   inertia_tick(g, &motion, g->sim->shown == id && g->sim->hands.slot == p->sel, .15f);
    Pose3 gun = carry(g, frame(eye(p), x, cross(x, d), d), id, motion.offset, 1, 0, (Reload){0});
    float length = gun_length(id);
    return socket(gun, 0, -stock[id].bore * length, length + .025f);
@@ -499,11 +499,11 @@ static fw_ik_target_t support_grip(fw_ik_target_t loading, Pose3 gun, int id, Re
 static Aim free_hands(Models *m, Pose3 cameraFrame, Pose3 gun, int id, float progress, float sweep, float release)
 {
    const App *g = m->g;
-   float draw = ease(g->drawTime / .26f);
+   float draw = ease(g->sim->drawTime / .26f);
    Aim targets = {0};
    for (int i = 0; i < 2; i++)
    {
-      float punch = (g->hands.leftPunch == i) ? sweep : 0;
+      float punch = (g->sim->hands.leftPunch == i) ? sweep : 0;
       int sign = i ? -1 : 1;
       Pose3 fist = shift(
           cameraFrame, sign * (.151f - .103f * punch), -.134f + .077f * punch - .155f * draw, .339f + .274f * punch);
@@ -522,7 +522,7 @@ static Aim free_hands(Models *m, Pose3 cameraFrame, Pose3 gun, int id, float pro
    }
    if (!id)
       return targets;
-   float wind = ramp(g->hands.toss, 0, .4f);
+   float wind = ramp(g->sim->hands.toss, 0, .4f);
    Pose3 held = bank(tilt(shift(gun, .023f * wind, .044f * wind, -.071f * wind), .34f * wind), -.52f * wind);
    if (id == APPLE)
    {
@@ -561,11 +561,11 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
    float progress = reload_time(p, id), lift = clamp(p->charge / .7, 0, 1);
    bool shell = id >= BENELLI && id <= FIELD && p->load > 0 && !p->aim;
    bool more = shell && held(p)->ammo + 1 < item[id].cap && held(p)->shells > 1;
-   Reload reload = reload_pose(held(p), progress, shell && g->weaponMotion.feeding, more);
-   float release = clamp(g->hands.release / .35f, 0, 1);
+   Reload reload = reload_pose(held(p), progress, shell && g->sim->weaponMotion.feeding, more);
+   float release = clamp(g->sim->hands.release / .35f, 0, 1);
    bool pistol = id <= SNUB;
    Pose3 cameraFrame = frame(view->camera.eye, view->right, view->up, view->forward);
-   WeaponMotion *s = &g->weaponMotion;
+   WeaponMotion *s = &g->sim->weaponMotion;
    V motion = fw_lerp(s->previous, s->offset, fw_game_alpha(g->game));
    if (kick == 1)
       motion = s->offset;
@@ -609,7 +609,7 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
        .reach = reload.reach,
        .rack = reload.rack,
        .cycle = reload.cycle,
-       .draw = ease(g->drawTime / draw_duration(id)) * (1 - g->ads)};
+       .draw = ease(g->sim->drawTime / draw_duration(id)) * (1 - g->sim->ads)};
    for (int i = 0; i < 2; i++)
    {
       int sign = i ? -1 : 1;
@@ -648,8 +648,8 @@ static void character(
     RobotPose *mounts)
 {
    const App *g = m->g;
-   float scale = height / 1.8f, t = g->time;
-   Gait gait = p || r ? g->gait[i] : (Gait){0};
+   float scale = height / 1.8f, t = g->sim->time;
+   Gait gait = p || r ? g->sim->gait[i] : (Gait){0};
    float stride = gait.stride, w = gait.weight * (1 - gait.air);
    float dip = .026 * w * cosf(2 * stride) - .033 * gait.air + .006 * sinf(t * 2.6 + i);
    bool fallen = p && !p->hp, seated = p && p->seat;
@@ -766,7 +766,7 @@ V drone_pose(Models *m, const Robot *r)
    float pitch = tumble + .29f * settle * sinf((age - .89f) * 17);
    if (r->timer > 0)
    {
-      V d = sub(m->g->m.player[r->target].pos, r->pos);
+      V d = sub(m->g->sim->m.player[r->target].pos, r->pos);
       pitch = atan2f(d.y, len(flat(d))) * ramp(windup(r), 0, .32f);
    }
    Pose3 base = frame(r->pos, right(r->yaw), up(1), forward(r->yaw));
@@ -786,7 +786,7 @@ V drone_pose(Models *m, const Robot *r)
       mesh(m, 81, housing);
       // Integrate a slow rotor through the tumble, accelerating back up
       // to cruising speed over the final half second of recovery.
-      float spin = 31 * m->g->time;
+      float spin = 31 * m->g->sim->time;
       if (r->rest > 0)
       {
          float coast = fminf(.5f, r->rest);
@@ -806,14 +806,14 @@ V drone_pose(Models *m, const Robot *r)
 // of the GPU. Include a moving, recoiling and mid-draw weapon at the ADS gate.
 bool check_sights(void)
 {
-   App *g = calloc(1, sizeof *g);
+   App *g = test_app();
    if (!g)
       return false;
    bool ok = true;
    float worst = 0;
    Models models = {.g = g};  // No render assets needed to compute the transforms.
-   g->gait[0] = (Gait){.air = .8f, .stride = 1.3f, .weight = 1};
-   g->drawTime = .17f;
+   g->sim->gait[0] = (Gait){.air = .8f, .stride = 1.3f, .weight = 1};
+   g->sim->drawTime = .17f;
    for (int id = PISTOL; id <= FIELD; id++)
    {
       Player *p = self(g);
@@ -822,7 +822,7 @@ bool check_sights(void)
       for (int i = 0; i < 15; i++)
       {
          bool raising = i >= 12;
-         g->ads = raising ? .13f : (i % 2) ? ADS_ALIGNED : 1;
+         g->sim->ads = raising ? .13f : (i % 2) ? ADS_ALIGNED : 1;
          p->yaw = .57f * i;
          p->pitch = -1.51f + 3.02f * i / 14;
          float kick = raising ? 1 : (i % 3) * .5f;

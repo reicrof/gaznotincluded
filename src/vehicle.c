@@ -10,13 +10,13 @@ bool standing_space(App *g, V *center, int ignore)
    V pos = add(ground.point, up(.92f));
    for (int i = 0; i < MAXP; i++)
    {
-      Player *p = g->m.player + i;
+      Player *p = g->sim->m.player + i;
       if (i != ignore && p->in && fabsf(p->pos.y - pos.y) < 1.8f && len(flat(sub(p->pos, pos))) < .75f)
          return false;
    }
    for (int i = 0; i < ENEMIES; i++)
    {
-      Robot *r = g->m.enemy + i;
+      Robot *r = g->sim->m.enemy + i;
       if (r->hp && len(sub(r->pos, pos)) < 1.14f)
          return false;
    }
@@ -84,7 +84,7 @@ static void suspension(App *g, Quad *q)
    }
    else
    {
-      if (q->grounded && q->vy > 0 && (g->m.upgrades & 1))
+      if (q->grounded && q->vy > 0 && (g->sim->m.upgrades & 1))
          q->vy *= sqrtf(1.3f);
       q->vy -= 9.81f * DT;
       pitch = atan2f(q->vy * q->speed, 16 + q->speed * q->speed);
@@ -135,7 +135,7 @@ static void ram(App *g, Quad *q, V velocity, int driver)
    V f = forward(q->yaw), side = right(q->yaw);
    for (int i = 0; i < ENEMIES; i++)
    {
-      Robot *r = &g->m.enemy[i];
+      Robot *r = &g->sim->m.enemy[i];
       q->cooldown[i] = fmaxf(0, q->cooldown[i] - DT);
       V d = sub(r->pos, q->pos);
       float x = dot(side, d), z = dot(f, d);
@@ -158,15 +158,15 @@ static void ram(App *g, Quad *q, V velocity, int driver)
 }
 void drive(App *g)
 {
-   Quad *q = &g->m.bike;
+   Quad *q = &g->sim->m.bike;
    int driver = q->seats[0] - 1;
    if (driver >= 0)
    {
-      Player *p = &g->m.player[driver];
+      Player *p = &g->sim->m.player[driver];
       if (!p->in || !p->hp || p->seat != 1)
          driver = -1;
    }
-   Cmd c = driver >= 0 ? g->cmd[driver] : (Cmd){0};
+   Cmd c = driver >= 0 ? g->sim->cmd[driver] : (Cmd){0};
    bool brake = c.actions & JUMP;
    q->parking = fmaxf(0, q->parking - DT);
    q->shove = fmaxf(0, q->shove - DT);
@@ -174,7 +174,7 @@ void drive(App *g)
       q->parking = 0;
    if (q->grounded)
    {
-      float power = (g->m.upgrades & 1) ? 1.3f : 1;
+      float power = (g->sim->m.upgrades & 1) ? 1.3f : 1;
       q->speed = clamp(q->speed + c.move * DT * 12 * power, -7 * power, 12 * power);
       // Resolve momentum in the new wheel frame before applying lateral grip.
       float turn = c.strafe * DT * 1.85f * clamp(q->speed, -1, 1);
@@ -206,5 +206,5 @@ void drive(App *g)
    }
    for (int k = 0; k < 2; k++)
       if (q->seats[k])
-         g->m.player[q->seats[k] - 1].pos = seat_pos(q, k);
+         g->sim->m.player[q->seats[k] - 1].pos = seat_pos(q, k);
 }
