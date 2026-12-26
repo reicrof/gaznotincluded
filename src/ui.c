@@ -14,6 +14,11 @@ static Color accent(App *g)
 {
    return colors[g->palette];
 }
+void set_palette(App *g, int palette)
+{
+   g->palette = clamp(palette, 0, COUNT(colors) - 1);
+   fw_game_match_set_favorite_color(g->game, accent(g));
+}
 static void rect(App *g, float x, float y, float w, float h, float r, Color c)
 {
    if (w <= 0 || h <= 0)
@@ -526,14 +531,14 @@ static void settings(App *g)
    float x = g->ui.width * .5 - 262, y = g->ui.height * .5 - 335;
    backdrop(g, 588, 670, "Settings");
    label(g, x, y + 92, MUTE, "INTERFACE   /   %s", schemes[g->palette]);
-   for (int i = 0; i < 5; i++)
+   for (int i = 0; i < COUNT(colors); i++)
    {
       float px = x + 106 * i;
       rect(g, px, y + 122, 98, 35, 6, colors[i]);
       if (g->palette == i)
          center(g, px + 49, y + 126, 17, INK, "ON");
       if (g->sim->click && over(g, px, y + 122, 98, 35))
-         g->palette = i;
+         set_palette(g, i);
    }
    for (int i = 0; i < 5; i++)
    {

@@ -688,7 +688,16 @@ void simulate(App *g)
    {
       update_lock(g);
       for (int i = 0; i < MAXP; i++)
-         m->player[i].throwTime = m->player[i].load = m->player[i].charge = m->player[i].hold = 0;
+      {
+         Player *p = m->player + i;
+         p->throwTime = p->load = p->charge = p->hold = 0;
+         if (p->in && !p->bot && (!i || g->sim->host.peers[i]))
+         {
+            char name[FW_MATCH_NAME];
+            snprintf(name, sizeof name, "%02d %s", i + 1, faces[p->avatar]);
+            fw_game_match_set_reviewer_name(g->game, i ? g->sim->host.peers[i] : 0, name);
+         }
+      }
       mark_objective(g);
       fw_game_match_finish(g->game);
    }

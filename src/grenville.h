@@ -835,6 +835,7 @@ void close_net(App *g);
 void transmit(App *g);
 void receive(App *g);
 void go(App *g, int menu);
+void set_palette(App *g, int palette);
 void message(App *g, const char *msg);
 void control(App *g);
 bool check_sights(void);

@@ -88,6 +88,10 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     run(exe + ["--review", damaged], host, False)
     for name in ("history.txt", "match-review.txt", "share-matches.txt"):
         (folder / name).write_text("off")
+    # The guest uses Ocean while the host keeps the default Orange.
+    guest_folder = preferences(root / "guest")
+    guest_folder.mkdir(parents=True, exist_ok=True)
+    (guest_folder / "settings.txt").write_text("2 0 0.0024 0.7 1 1 1 0")
     shared = dict(graphics, GREN_REVIEW_DONE=str(root / "reviewed"))
     pair(driver + serve + ["--record"], shared, driver + join, True)
     assert len(list(folder.glob("host-v1-*.fwm"))) == 2

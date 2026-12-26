@@ -31,7 +31,7 @@ static void preferences(App *g, bool save)
       if (fw_game_preferences_read(g->prefs, data, sizeof data) &&
           sscanf(data, "%d %d %f %f %f %f %f %d", &palette, &toggle, &sens, &vol, &sfx, &ui, &names, &headphones) >= 7)
       {
-         g->palette = clamp(palette, 0, 4);
+         set_palette(g, palette);
          g->sim->toggle = !!toggle;
          g->headphones = !!headphones;
          g->sim->sens = clamp(sens, .0003, .006);
@@ -65,6 +65,7 @@ static bool init(fw_game_t *game)
    g->vol = .7;
    g->sim->hover = -1;
    g->sfx = g->uiVol = g->nameSize = 1;
+   set_palette(g, 0);
    preferences(g, false);
    g->liveSens = g->sim->sens;
    g->liveToggle = g->sim->toggle;

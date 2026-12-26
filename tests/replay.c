@@ -248,6 +248,13 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    {
       REQUIRE(viewer.paused && viewer.frame->tick == match->first && scene->sim->m.phase == PREP);
       REQUIRE(viewer.mode == FW_MATCH_EYES && viewer.target == 1);
+      unsigned count;
+      const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
+      if (!count)
+         return;
+      REQUIRE(count == 1 && !stars[0].mine && stars[0].color == 0xffb254ff);
+      // The guest marks the timeline while looking through the host's eyes.
+      REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_MOUSE_RIGHT, .x = 940, .y = 630}));
       REQUIRE(fw_game_tap_key(game, FW_KEY_TAB));
       stage++;
    }
@@ -279,6 +286,11 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    else if (stage == 6 && scene->sim->m.phase == WIN)
    {
       REQUIRE(viewer.frame->tick == match->last);
+      unsigned count;
+      const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
+      if (count < 2)
+         return;
+      REQUIRE(count == 2 && stars[1].mine && stars[1].color == 0x67d9f7ff);
       REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       stage++;
    }
@@ -328,6 +340,10 @@ static void match_results(App *g)
       REQUIRE(match->last - match->first == m->ticks + (m->phase == ENDED));
       REQUIRE(match->id != previous);
       previous = match->id;
+      REQUIRE(fw_game_match_add_favorite(game, match->first));
+      unsigned count;
+      const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
+      REQUIRE(count == 1 && stars[0].mine && stars[0].color == 0xffb254ff);
       if (m->run == 3)
          key(game, FW_KEY_TAB, true);
       REQUIRE(fw_game_match_seek(g->game, match->last));
@@ -541,11 +557,18 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(vwr.paused && vwr.mode == FW_MATCH_EYES && vwr.target == 1);
          REQUIRE(vwr.frame->tick == vwr.info->first);
          const char *path = getenv("GREN_REVIEW_DONE");
+         unsigned count;
+         const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
+         if (path && !count)
+            REQUIRE(fw_game_match_add_favorite(game, vwr.info->first));
          FILE *done = path ? fopen(path, "r") : NULL;
          if (path && !done)
             return;
          if (done)
+         {
             fclose(done);
+            REQUIRE(count == 2 && !stars[1].mine && stars[1].color == 0x67d9f7ff);
+         }
          REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
          g->checks++;
       }
