@@ -4,6 +4,10 @@ A solo player or multiplayer host should be able to save the last 30 seconds aft
 
 This is the implementation plan for Grenville against Fieldwork main `b5026f8`. It replaces the implementation sequence in the [earlier Grenville plan](GRENVILLE_REPLAY_PLAN.md). The [product goals](REPLAY_PLAN.md) and [initial design and tests](REPLAY_DESIGN_AND_TESTS.md) remain background. The test cases below are acceptance criteria for the work ahead.
 
+## Implementation update
+
+The [player guide](README.md#recording-recovery-and-match-review) describes the current controls. The rollout below records the original plan. The game now supports opt-in shared review and guest downloads for completed visual matches. Private recovery remains local. Solo rewind uses 36 MiB and leaves 92 MiB for history. Live sessions have no rewind. The settings screen uses Fieldwork actions and saves both binding slots across room changes.
+
 ## Scope and decisions
 
 | Requirement | Behavior to ship |

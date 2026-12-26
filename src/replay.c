@@ -14,10 +14,23 @@ bool replay_init(App *g)
    return true;
 }
 
+void replay_capture(fw_game_t *game, void *root)
+{
+   (void)root;
+   App *g = game->state;
+   // The first private checkpoint after F12 can precede the first live
+   // input and update. Resolve pending releases before it copies the world.
+   // Never change a reversible image while previewing the timeline.
+   if ((g->lighting.releaseInput || g->scrubbing) && !g->net && !g->lighting.open && fw_game_record_checkpoint(game))
+      resume_controls(g);
+}
+
 void replay_restored(fw_game_t *game, void *root)
 {
    App *g = game->state;
    // Even the old root's address can be unmapped by this point.
+   cancel_edit(g);
+   g->scrubbing = fw_game_rewind_info(game).active;
    g->sim = root;
    g->reg = game->entities;
    g->mp = (Multiplayer){0};
@@ -32,7 +45,7 @@ void replay_restored(fw_game_t *game, void *root)
       fw_game_exit(game, 1);
       return;
    }
-   if (!g->watching)
+   if (!g->watching && !g->scrubbing)
    {
       clear_controls(g, true);
       g->sim->sens = g->liveSens;
@@ -40,7 +53,7 @@ void replay_restored(fw_game_t *game, void *root)
    }
    if (g->audio)
       fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
-   if (game->window)
+   if (game->window && !g->lighting.open && !g->scrubbing)
       fw_window_capture(game->window, !g->watching && g->sim->menu == GAME);
 }
 
@@ -86,12 +99,42 @@ void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t 
    s->click = s->enter = false;
 }
 
+bool rewind_branch(fw_game_t *game, fw_track_range_t discarded)
+{
+   (void)discarded;
+   // Applied by both live play and private replay. Never write to a tick
+   // under preview, since its reversible deltas still refer to that image.
+   clear_controls(game->state, true);
+   return true;
+}
+
 void resume_controls(App *g)
 {
+   if (g->scrubbing)
+   {
+      if (fw_game_rewind_info(g->game).active || (g->lighting.open && fw_game_paused(g->game)))
+         return;
+      g->scrubbing = false;
+      // Returning all the way to the newest tick has no branch callback.
+      // A button released while scrubbing must not remain held there.
+      if (!g->watching)
+         for (int i = 0; i < GAME_BUTTONS; ++i)
+            if (g->sim->buttons[i] && !fw_game_action_down(g->game, i))
+            {
+               clear_controls(g, true);
+               break;
+            }
+      if (g->game->window && !g->lighting.open)
+         fw_window_capture(g->game->window, !g->watching && g->sim->menu == GAME);
+   }
    // F12 owns button releases while open. Cancel once before live play
    // ticks again or before the first new input after a paused edit.
-   if (g->lighting.releaseInput)
+   if (g->lighting.releaseInput && (g->net || !g->lighting.open || !fw_game_paused(g->game)))
    {
+      if (g->sim->world && playing(g) && !g->net)
+         sync_props(g);
+      if (g->game->window && !g->lighting.open)
+         fw_window_capture(g->game->window, g->sim->menu == GAME);
       g->lighting.releaseInput = false;
       clear_controls(g, true);
    }
@@ -184,8 +227,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(s->lastSeat);
    MIX(s->sens);
    MIX(s->toggle);
-   MIX(s->keys);
-   MIX(s->mouse);
+   MIX(s->buttons);
    MIX(s->group);
    MIX(s->pool.drops);
    MIX(s->pool.shots);

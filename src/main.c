@@ -83,9 +83,9 @@ static bool init(fw_game_t *game)
    if (g->opts.hostViewer)
       return recording_begin(g);
    // Fieldwork budgets the recording stream against the initial world.
-   // Prime the managed physics and navigation pools before the first host
-   // checkpoint so an in-match clip can borrow an image during rotation.
-   if (g->opts.host && g->opts.managed)
+   // Prime physics and navigation before the first checkpoint on hosts
+   // and in the smaller solo recorder so a writer can pin another image.
+   if ((g->opts.host && g->opts.managed) || fw_game_rewind_info(game).capacity)
    {
       build_lodge(g, MAXP);
       reset_world(g);
@@ -137,7 +137,7 @@ static void automatic(App *g)
       {
          if (!self(g)->shots && m->ticks < 20)
             g->sim->local.actions |= DOWN;
-         g->sim->keys[FW_KEY_W] = m->ticks < 40;
+         g->sim->buttons[MOVE_AHEAD] = m->ticks < 40;
       }
       if (m->phase == WIN)
       {
@@ -202,7 +202,7 @@ static void update(fw_game_t *game, bool paused)
          --g->ttl;
       return;
    }
-   if (paused || (g->lighting.open && !g->net))
+   if (paused)
       return;
    resume_controls(g);
    g->sim->now++;
@@ -234,6 +234,8 @@ static void update(fw_game_t *game, bool paused)
       g->sim->style = 0;
    }
    receive(g);
+   if (g->sharing)
+      gren_review_pump(g);
    if (g->opts.playtest)
       playtest(g);
    else if (g->opts.continuity)
@@ -286,12 +288,12 @@ static void update(fw_game_t *game, bool paused)
       g->sim->local.actions |= RELOAD;
    }
    if (g->opts.style == 24 && g->sim->now > 5)
-      g->sim->mouse[3] = g->sim->aiming = true;
+      g->sim->buttons[AIM_GUN] = g->sim->aiming = true;
    if (g->opts.style == 25 && g->sim->now >= 5)
    {
       if (g->sim->now == 5)
          self(g)->gear[0] = equip(M4);
-      g->sim->mouse[1] = true;
+      g->sim->buttons[FIRE_GUN] = true;
    }
    if (g->opts.style == 9 && g->sim->now >= 5 && g->reg)
    {
@@ -355,7 +357,7 @@ static fw_physics_t *physics(fw_game_t *game)
 {
    App *g = game->state;
    return !g->opts.review && (!g->opts.hostViewer || fw_game_replay_info(game).state == FW_REPLAY_PLAYING) &&
-          playing(g) && !g->guest && (!g->lighting.open || g->net) ? g->sim->world : NULL;
+          playing(g) && !g->guest ? g->sim->world : NULL;
 }
 static void published(fw_game_t *game)
 {
@@ -410,14 +412,14 @@ static int play(fw_game_display_t *display, void *context)
       bool reviewFailed = menuReview && result && result < OPEN_HOST;
       if (reviewFailed)
          result = OPEN_HOME;
-      menuReview = result == OPEN_MATCH;
-      if (result < OPEN_HOST || result > OPEN_MATCH)
+      menuReview = result == OPEN_MATCH || result == OPEN_DOWNLOAD;
+      if (result < OPEN_HOST || result > OPEN_DOWNLOAD)
          return result;
       *o = (Launch){.port = 42000, .clients = 1, .threaded = o->threaded, .host = result == OPEN_HOST,
                     .joinMenu = result == OPEN_JOIN, .netStats = o->netStats, .noHistory = o->noHistory,
-                    .base = o->base, .matches = o->matches,
+                    .base = o->base,
                     .hostViewer = result == OPEN_LIBRARY, .reviewFailed = reviewFailed,
-                    .review = result == OPEN_MATCH ? "latest" : NULL};
+                    .review = result == OPEN_MATCH ? "latest" : result == OPEN_DOWNLOAD ? "downloaded" : NULL};
    }
 }
 
@@ -454,6 +456,10 @@ int main(int argc, char **argv)
          o.noHistory = true;
       else if (!strcmp(a, "--record"))
          o.record = true;
+      else if (!strcmp(a, "--rewind"))
+         o.rewind = true;
+      else if (!strcmp(a, "--share-matches"))
+         o.matches = o.share = true;
       else if (!strcmp(a, "--record-matches"))
          o.matches = true;
       else if (!strcmp(a, "--defense"))
@@ -518,6 +524,8 @@ int main(int argc, char **argv)
    if (((o.hostViewer || o.review) && (o.host || o.connect || o.code || o.solo || o.characters || o.style ||
                                       o.test || o.playtest || o.autoPlay || o.record || o.matches ||
                                       (o.hostViewer && o.review) || (o.playback && o.recover))) ||
+       (o.rewind && (o.host || o.connect || o.code || o.review || o.hostViewer || o.test || o.autoPlay ||
+                     o.playtest || o.style || o.characters)) ||
        (o.record && (o.connect || o.code || o.characters || o.style || o.test || o.autoPlay || o.playtest)) ||
        (o.loopback && (!o.host || !o.cert)) || (o.matches && (!o.host || o.autoPlay || o.playtest)) ||
        (o.characters && (o.headless || o.style || o.solo || o.host || o.code || o.connect)) ||
@@ -564,7 +572,10 @@ int main(int argc, char **argv)
        .init = init,
        .load_data = load_lodge,
        .components = lodge_catalog(),
+       .checkpoint_saving = replay_capture,
        .checkpoint_restored = replay_restored,
+       .rewind_branched = rewind_branch,
+       .timeline = &lodge_timeline,
        .replay_hash = replay_digest,
        .match_frame = gren_match_sample,
        .external_event = replay_menu_event,

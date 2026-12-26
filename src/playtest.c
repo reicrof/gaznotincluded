@@ -15,7 +15,7 @@ static bool walk_to(App *g, V destination)
       return true;
    g->sim->yaw = atan2f(d.x, -d.z);
    g->sim->pitch = 0;
-   g->sim->keys[FW_KEY_W] = true;
+   g->sim->buttons[MOVE_AHEAD] = true;
    return false;
 }
 
@@ -94,7 +94,7 @@ static void resupply(App *g)
       if (held(p)->type == CORE && elapsed < 1600)
       {
          if (p->throwTime < .4f)
-            g->sim->keys[FW_KEY_Q] = true;
+            g->sim->buttons[TOSS] = true;
          else
             g->sim->local.actions |= DROP;
          return;
@@ -146,7 +146,7 @@ static void defend(App *g)
    if (best < 26)
    {
       look_at(g, target);
-      g->sim->mouse[3] = true;
+      g->sim->buttons[AIM_GUN] = true;
       if (held(p)->ammo && g->sim->now % 6 == 0)
          g->sim->local.actions |= DOWN;
       else if (!held(p)->ammo && best < 1.55f)
@@ -191,7 +191,7 @@ void playtest(App *g)
       }
       return;
    }
-   g->sim->keys[FW_KEY_W] = g->sim->keys[FW_KEY_Q] = g->sim->mouse[3] = false;
+   g->sim->buttons[MOVE_AHEAD] = g->sim->buttons[TOSS] = g->sim->buttons[AIM_GUN] = false;
    if (g->trial.phase != m->phase)
    {
       unsigned duration = m->ticks - g->trial.since;

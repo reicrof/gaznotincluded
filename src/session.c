@@ -355,6 +355,7 @@ static void visual(Wire *b, Effect *e)
 void close_net(App *g)
 {
    guest_acoustics(g, false);
+   review_disconnect(g);
    if (g->net)
       fw_net_disconnect(g->net);
    g->net = NULL;
@@ -403,6 +404,7 @@ bool network(App *g)
       message(g, "Could not open the session");
       return false;
    }
+   review_connect(g);
    if (o->host && o->managed && !fw_net_record_bind(g->game, g->net, gameplay_message))
    {
       fprintf(stderr, "Host recording unavailable. Listener could not bind.\n");
@@ -954,8 +956,7 @@ void receive(App *g)
                mp->prediction = (Prediction){0};
                mp->outgoing = (Requests){0};
                g->sim->local.actions = g->sim->local.buy = g->sim->local.slot = 0;
-               memset(g->sim->mouse, 0, sizeof g->sim->mouse);
-               memset(g->sim->keys, 0, sizeof g->sim->keys);
+               memset(g->sim->buttons, 0, sizeof g->sim->buttons);
                message(g, "Connection interrupted. Reconnecting...");
                break;
             default:

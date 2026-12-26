@@ -101,6 +101,52 @@ static void click_at(float x, float y)
    REQUIRE(SDL_PushEvent(&e));
 }
 
+// F12 suspends the presented callback. Drive the real timeline from the
+// offscreen render pass, including a step beyond the last captured tick.
+static void timeline_scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+{
+   draw(ctx, scene);
+   const App *g = ctx->state;
+   if (!g->lighting.open)
+      return;
+   static unsigned step, tick;
+   unsigned now = g->sim->now;
+   switch (++step)
+   {
+      case 1: tick = now; key(SDL_SCANCODE_Z, false); tap(SDL_SCANCODE_TAB); break;
+      case 2: REQUIRE(now == tick); tap(SDL_SCANCODE_LEFT); break;
+      case 3: REQUIRE(now == tick - 1); tap(SDL_SCANCODE_RIGHT); break;
+      case 4: REQUIRE(now == tick); tap(SDL_SCANCODE_RIGHT); break;
+      case 5: REQUIRE(now == tick + 1); tap(SDL_SCANCODE_LEFT); break;
+      case 6:
+      {
+         REQUIRE(now == tick);
+         SDL_Event down = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT,
+                                      .down = true, .x = 640, .y = 626}};
+         REQUIRE(SDL_PushEvent(&down));
+         break;
+      }
+      case 7:
+      {
+         REQUIRE(now < tick - 5 && now > 10);
+         SDL_Event move = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = 1256, .y = 626}};
+         REQUIRE(SDL_PushEvent(&move));
+         break;
+      }
+      case 8:
+      {
+         REQUIRE(now == tick + 1);
+         SDL_Event up = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_UP, .button = SDL_BUTTON_LEFT,
+                                    .x = 1256, .y = 626}};
+         REQUIRE(SDL_PushEvent(&up));
+         tap(SDL_SCANCODE_LEFT);
+         break;
+      }
+      case 9: REQUIRE(now == tick); tap(SDL_SCANCODE_F12); break;
+      default: REQUIRE(false);
+   }
+}
+
 static void update(fw_game_t *game, bool paused)
 {
    // The number of menu ticks depends on worker completion. Interrupt the
@@ -152,12 +198,82 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
       replay_menu_event(game, type, bytes, size);
 }
 
+static void guest_review(fw_game_t *game, fw_frame_info_t info)
+{
+   App *g = game->state;
+   present_game(game, info);
+   REQUIRE(g->sharing && !fw_game_record_status(game).permitted && !fw_game_rewind_info(game).capacity);
+   static int stage;
+   if (stage == 0 && g->connected && g->sim->me && g->sim->menu == ROOM)
+   {
+      tap(SDL_SCANCODE_RETURN);
+      stage++;
+   }
+   if (stage == 1 && g->sim->menu == GAME)
+   {
+      click_at(640, 345);
+      stage++;
+   }
+   if (stage == 6 && !g->spectating)
+   {
+      REQUIRE(g->sim->menu == RESULTS && g->connected);
+      puts("Guest returned to live results");
+      fw_game_exit(game, 0);
+      return;
+   }
+   const App *scene = review_scene(g);
+   if (!scene)
+      return;
+   REQUIRE(stage >= 2 && g->sim->m.phase == WIN && g->sim->menu == RESULTS);
+   REQUIRE(scene->reg != g->reg && scene->sim != g->sim && !scene->sim->world && info.draws);
+   fw_match_viewer_t *viewer = review_viewer(g);
+   const fw_match_info_t *match = fw_match_info(viewer->reader);
+   fw_match_info_t offer;
+   if (stage == 2 && fw_net_replay_list(g->net, &offer, 1))
+   {
+      REQUIRE(offer.id == match->id && scene->sim->m.phase == PREP);
+      puts("Guest received eligible match and first exact frame");
+      REQUIRE(fw_match_viewer_seek(viewer, match->last));
+      stage++;
+   }
+   else if (stage == 3 && scene->sim->m.phase == WIN)
+   {
+      REQUIRE(viewer->frame->tick == match->last);
+      tap(SDL_SCANCODE_F2);
+      tap(SDL_SCANCODE_F2);
+      stage++;
+   }
+   else if (stage == 4)
+   {
+      REQUIRE(!fw_net_replay_progress(g->net).active && strstr(download_status(g), "cancelled"));
+      tap(SDL_SCANCODE_F2);
+      stage++;
+   }
+   else if (stage == 5)
+   {
+      fw_net_replay_progress_t p = fw_net_replay_progress(g->net);
+      REQUIRE(p.id == match->id);
+      if (p.active)
+         return;
+      REQUIRE(p.result == FW_MATCH_OK && p.received == p.bytes && p.bytes);
+      puts("Guest verified stream, seek, cancellation and complete download");
+      FILE *done = fopen(getenv("GREN_DOWNLOAD_DONE"), "w");
+      REQUIRE(done && !fclose(done));
+      stage++;
+   }
+}
+
 static void network_frame(fw_game_t *game, fw_frame_info_t info)
 {
    App *g = game->state;
    REQUIRE(++frame < 1800);
    fw_game_replay_info_t r = fw_game_replay_info(game);
    REQUIRE(r.state != FW_REPLAY_DESYNC && r.state != FW_REPLAY_ERROR);
+   if (!strcmp(mode, "host-guest"))
+   {
+      guest_review(game, info);
+      return;
+   }
    if (g->opts.review)
    {
       fw_match_viewer_t *vwr = review_viewer(g);
@@ -234,6 +350,29 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
    if (m->phase == WIN && !st.exporting && frame > 1)
    {
       REQUIRE(!st.export_failed && st.saved_ticks && !st.match_id);
+      if (g->opts.share)
+      {
+         REQUIRE(g->sharing && !fw_game_rewind_info(game).capacity);
+         if (g->checks == 0 && review_available(g))
+         {
+            click_at(265, 32);
+            g->checks++;
+         }
+         if (g->checks == 1 && review_scene(g))
+         {
+            REQUIRE(review_scene(g)->sim->m.phase == PREP && g->sim->m.phase == WIN);
+            FILE *done = fopen(getenv("GREN_DOWNLOAD_DONE"), "r");
+            if (done)
+            {
+               fclose(done);
+               tap(SDL_SCANCODE_ESCAPE);
+               g->checks++;
+            }
+         }
+         if (g->checks < 2 || g->spectating)
+            return;
+         REQUIRE(!fw_net_replay_review_active(g->net) && g->sim->menu == RESULTS);
+      }
       if (!g->testStart)
          g->testStart = frame;
       if (frame - g->testStart > 45)
@@ -262,6 +401,105 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    Simulation *s = g->sim;
    fw_game_replay_info_t r = fw_game_replay_info(game);
    REQUIRE(++frame < 1200);
+   if (!strcmp(mode, "bindings"))
+   {
+      switch (frame)
+      {
+         case 1: click_at(170, 501); break;
+         case 2: REQUIRE(s->menu == OPTIONS); click_at(610, 575); break;
+         case 3: REQUIRE(g->editing); click_at(630, 151); break;
+         case 4: REQUIRE(fw_bindings_listening(game->input)); tap(SDL_SCANCODE_D); break;
+         case 5:
+            REQUIRE(fw_bindings_listening(game->input) && *fw_bindings_message(game->input));
+            tap(SDL_SCANCODE_Z);
+            break;
+         case 6: click_at(820, 151); break;
+         case 7: tap(SDL_SCANCODE_X); break;
+         case 8: click_at(815, 645); break;
+         case 9:
+            REQUIRE(!g->editing && fw_bindings_get(game->input, MOVE_AHEAD, false)->key == FW_KEY_Z);
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
+   if (!strcmp(mode, "rewind-play") || !strcmp(mode, "rewind-clip"))
+   {
+      if (frame == 2)
+      {
+         char path[1100];
+         snprintf(path, sizeof path, "%s.clip.replay", g->opts.history);
+         REQUIRE(fw_game_replay_play(game, !strcmp(mode, "rewind-clip") ? path : NULL));
+      }
+      if (frame > 2)
+      {
+         REQUIRE(r.state != FW_REPLAY_DESYNC && r.state != FW_REPLAY_ERROR);
+         if (r.state == FW_REPLAY_FINISHED)
+         {
+            REQUIRE(self(g)->shots == 1);
+            puts(!strcmp(mode, "rewind-clip") ? "PASS post-branch clip" : "PASS pre-branch replay under different bindings");
+            fw_game_exit(game, 0);
+         }
+      }
+      return;
+   }
+   if (!strcmp(mode, "rewind"))
+   {
+      fw_game_rewind_info_t h = fw_game_rewind_info(game);
+      fw_record_status_t st = fw_game_record_status(game);
+      REQUIRE(h.capacity == 36u << 20 && st.limit == 92u << 20);
+      REQUIRE(r.state != FW_REPLAY_ERROR && r.state != FW_REPLAY_DESYNC);
+      static unsigned tick;
+      switch (frame)
+      {
+         case 2:
+            printf("Rewind level=%zu image=%zu worker=%zu record=%zu used=%zu\n",
+                   fw_alloc_pos(game->level), h.image_bytes, h.worker_bytes, r.image_bytes, st.used);
+            REQUIRE(st.automatic && fw_game_replay_record(game, NULL));
+            REQUIRE(fw_bindings_get(game->input, MOVE_AHEAD, false)->alternate == FW_KEY_X);
+            key(SDL_SCANCODE_W, true);
+            break;
+         case 3: REQUIRE(!s->buttons[MOVE_AHEAD]); key(SDL_SCANCODE_W, false); key(SDL_SCANCODE_Z, true); break;
+         case 4: REQUIRE(s->buttons[MOVE_AHEAD]); key(SDL_SCANCODE_X, true); key(SDL_SCANCODE_Z, false); break;
+         case 5: REQUIRE(s->buttons[MOVE_AHEAD]); key(SDL_SCANCODE_X, false); break;
+         case 6: REQUIRE(!s->buttons[MOVE_AHEAD]); break;
+         case 15: click_at(640, 345); break;
+         case 18: tap(SDL_SCANCODE_R); break;
+         case 20:
+            printf("Rewind image=%zu worker=%zu ticks=%u history=%zu\n", h.image_bytes, h.worker_bytes, h.ticks, h.history_bytes);
+            REQUIRE(self(g)->shots == 1 && self(g)->load > 0 && h.ticks >= 10);
+            tick = s->now;
+            key(SDL_SCANCODE_BACKSPACE, true);
+            break;
+         case 26:
+            REQUIRE(h.active && s->now == tick - 6 && self(g)->shots == 0);
+            verify_furniture(g);
+            key(SDL_SCANCODE_TAB, true);
+            break;
+         case 29:
+            REQUIRE(h.active && s->now == tick - 3 && self(g)->shots == 1 && !self(g)->load);
+            key(SDL_SCANCODE_TAB, false);
+            key(SDL_SCANCODE_BACKSPACE, false);
+            break;
+         case 30: REQUIRE(!h.active && s->now == tick - 2 && self(g)->shots == 1); break;
+         case 41: REQUIRE(!st.manual && st.automatic && st.end > st.first); break;
+         case 42: key(SDL_SCANCODE_Z, true); break;
+         case 45: REQUIRE(s->buttons[MOVE_AHEAD]); tick = s->now; tap(SDL_SCANCODE_F12); break;
+         case 46: REQUIRE(!g->lighting.open && !s->buttons[MOVE_AHEAD] && s->now >= tick && s->now <= tick + 1); break;
+         case 55: REQUIRE(!g->lighting.open && s->now > tick && st.automatic); break;
+         case 265:
+            printf("Post-branch history %llu intervals, rewind %u ticks, %zu bytes\n",
+                   (unsigned long long)(st.end - st.first), h.ticks, h.history_bytes);
+            REQUIRE(h.ticks >= 150 && st.end > st.first && fw_game_replay_save(game, 0, NULL));
+            break;
+      }
+      if (frame > 265 && !st.exporting)
+      {
+         REQUIRE(!st.export_failed && st.saved_ticks);
+         fw_game_exit(game, 0);
+      }
+      return;
+   }
    if (!strcmp(mode, "history") || !strcmp(mode, "opted-out"))
    {
       bool enabled = !strcmp(mode, "history");
@@ -275,7 +513,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       }
       if (frame == 2)
       {
-         REQUIRE(g->replayMenu && !s->keys[FW_KEY_Z]);
+         REQUIRE(g->replayMenu && !memcmp(s->buttons, (bool[GAME_BUTTONS]){0}, GAME_BUTTONS));
          key(SDL_SCANCODE_Z, false);
          click_at(480, 222); // Toggle automatic history.
       }
@@ -502,6 +740,8 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
       module->external_event = fixture_event;
       module->checkpoint_restored = fixture_restore;
    }
+   if (!strcmp(mode, "rewind"))
+      module->build_scene = timeline_scene;
    module->fixed_update = update;
    module->presented = presented;
 }

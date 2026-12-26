@@ -1,4 +1,61 @@
 #include "grenville.h"
+
+// Order is part of private replay input. Fieldwork stores both the resolved
+// action and its held value, so changing a key never reinterprets a recording.
+static const fw_binding_t controls[] = {
+   [MOVE_AHEAD] = {"forward", "Move forward", .key = FW_KEY_W},
+   [MOVE_BACK] = {"backward", "Move back", .key = FW_KEY_S},
+   [MOVE_LEFT] = {"left", "Move left", .key = FW_KEY_A},
+   [MOVE_RIGHT] = {"right", "Move right", .key = FW_KEY_D},
+   [SPRINT] = {"sprint", "Sprint", .key = 225, .alternate = 229},
+   [LEAP] = {"jump", "Jump", .key = FW_KEY_SPACE},
+   [INTERACT] = {"use", "Use / grab", .key = FW_KEY_E},
+   [TOSS] = {"throw", "Throw / push", .key = FW_KEY_Q},
+   [DISCARD] = {"drop", "Drop weapon", .key = FW_KEY_G},
+   [RELOAD_GUN] = {"reload", "Reload", .key = FW_KEY_R},
+   [FIRE_GUN] = {"attack", "Attack", .key = FW_MOUSE_LEFT},
+   [AIM_GUN] = {"aim", "Aim", .key = FW_MOUSE_RIGHT},
+   [STRIKE] = {"melee", "Melee", .key = FW_MOUSE_MIDDLE},
+   [SUPPLIES] = {"supplies", "Debug supplies", .key = FW_KEY_B},
+   [SLOT_ONE] = {"slot1", "Slot 1", .key = FW_KEY_1},
+   [SLOT_TWO] = {"slot2", "Slot 2", .key = FW_KEY_2},
+   [SLOT_THREE] = {"slot3", "Slot 3", .key = FW_KEY_3},
+   [SLOT_FOUR] = {"slot4", "Slot 4", .key = FW_KEY_4},
+   [SLOT_FIVE] = {"slot5", "Slot 5", .key = FW_KEY_5},
+   // A single settings file follows the player between rooms. Reserve the
+   // same names when the SDK does not append the corresponding solo rows.
+   [GAME_BUTTONS] = {"rewind", "Rewind (solo)", .key = FW_KEY_BACKSPACE},
+   {"rewind_forward", "Forward (solo)", .key = FW_KEY_TAB},
+   {"save", "Save (solo)", .key = FW_KEY_F5},
+   {"load", "Load (solo)", .key = FW_KEY_F6}
+};
+
+fw_binding_config_t controls_config(bool local, bool rewind, bool persist)
+{
+   return (fw_binding_config_t){
+       .actions = controls, .count = COUNT(controls) - (local ? 2 : 0) - (rewind ? 2 : 0),
+       .organization = "Grenville", .preferences_app = "GazNotIncluded",
+       .file = persist ? "grenville-controls.txt" : NULL, .rewind_forward_key = FW_KEY_TAB};
+}
+
+void cancel_edit(App *g)
+{
+   if (g->editing)
+      fw_bindings_cancel(g->game->input);
+   g->editing = false;
+}
+
+bool gameplay_input(const fw_game_t *game, const fw_game_event_t *e)
+{
+   const App *g = game->state;
+   if (g->spectating || g->scrubbing || (g->editing && e->type != FW_GAME_FOCUS_LOST))
+      return false;
+   if (e->type != FW_GAME_KEY_DOWN && e->type != FW_GAME_KEY_UP)
+      return true;
+   return !e->repeat && ((unsigned)e->action < GAME_BUTTONS || e->key == FW_KEY_RETURN ||
+          e->key == FW_KEY_ESCAPE || e->key == FW_KEY_UP || e->key == FW_KEY_DOWN);
+}
+
 void message(App *g, const char *msg)
 {
    snprintf(g->notice, sizeof g->notice, "%s", msg);
@@ -10,8 +67,7 @@ void clear_controls(App *g, bool cancel)
    g->sim->aiming = false;
    g->sim->focus = 0;
    g->sim->hover = -1;
-   memset(g->sim->keys, 0, sizeof g->sim->keys);
-   memset(g->sim->mouse, 0, sizeof g->sim->mouse);
+   memset(g->sim->buttons, 0, sizeof g->sim->buttons);
    if (cancel)
    {
       g->sim->local.actions = CANCEL;
@@ -25,6 +81,7 @@ void go(App *g, int menu)
       fw_game_exit(g->game, OPEN_HOME);
       return;
    }
+   cancel_edit(g);
    g->sim->menu = menu;
    // A recorded overlay resolves the action now and applies its side
    // effects once, after the previous physics result has been published.
@@ -52,13 +109,13 @@ void control(App *g)
    c.pitch = g->sim->pitch;
    if (g->sim->menu == GAME)
    {
-      c.move = g->sim->keys[FW_KEY_W] - g->sim->keys[FW_KEY_S];
-      c.strafe = g->sim->keys[FW_KEY_D] - g->sim->keys[FW_KEY_A];
-      c.run = g->sim->keys[225] || g->sim->keys[229];
-      c.fire = g->sim->mouse[1];
-      c.ads = g->sim->toggle ? g->sim->aiming : g->sim->mouse[3];
-      c.use = g->sim->keys[FW_KEY_E];
-      c.toss = g->sim->keys[FW_KEY_Q];
+      c.move = g->sim->buttons[MOVE_AHEAD] - g->sim->buttons[MOVE_BACK];
+      c.strafe = g->sim->buttons[MOVE_RIGHT] - g->sim->buttons[MOVE_LEFT];
+      c.run = g->sim->buttons[SPRINT];
+      c.fire = g->sim->buttons[FIRE_GUN];
+      c.ads = g->sim->toggle ? g->sim->aiming : g->sim->buttons[AIM_GUN];
+      c.use = g->sim->buttons[INTERACT];
+      c.toss = g->sim->buttons[TOSS];
    }
    send_cmd(g, c);
    g->sim->local.buy = g->sim->local.actions = g->sim->local.slot = 0;
@@ -66,6 +123,11 @@ void control(App *g)
 void event(fw_game_t *game, const fw_game_event_t *e)
 {
    App *g = game->state;
+   if (g->spectating && e->type != FW_GAME_CLOSE)
+   {
+      review_input(g, e);
+      return;
+   }
    if (g->opts.review && e->type != FW_GAME_CLOSE)
    {
       fw_match_viewer_t *viewer = review_viewer(g);
@@ -95,6 +157,19 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          fw_game_exit(game, 0);
       return;
    }
+   if (g->editing && e->type != FW_GAME_FOCUS_LOST)
+   {
+      if (down && k == FW_KEY_ESCAPE)
+         cancel_edit(g);
+      else if (e->type == FW_GAME_POINTER_MOVE || e->type == FW_GAME_POINTER_DOWN)
+      {
+         g->sim->x = e->x;
+         g->sim->y = e->y;
+         if (e->type == FW_GAME_POINTER_DOWN && e->button == 1)
+            g->sim->click = true;
+      }
+      return;
+   }
    if (g->sim->menu != JOIN && !gameplay_input(game, e))
       return;
    if (e->type == FW_GAME_FOCUS_LOST)
@@ -106,14 +181,10 @@ void event(fw_game_t *game, const fw_game_event_t *e)
    }
    if (e->repeat)
       return;
-   if ((down || e->type == FW_GAME_KEY_UP) && k >= 0 && k < 256)
-      g->sim->keys[k] = down;
    if (e->type == FW_GAME_POINTER_DOWN || e->type == FW_GAME_POINTER_UP || e->type == FW_GAME_POINTER_MOVE)
    {
       g->sim->x = e->x;
       g->sim->y = e->y;
-      if (e->button < 4 && e->type != FW_GAME_POINTER_MOVE)
-         g->sim->mouse[e->button] = e->type == FW_GAME_POINTER_DOWN;
    }
    if (down && k == FW_KEY_ESCAPE)
    {
@@ -179,50 +250,48 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       g->sim->yaw = remainderf(g->sim->yaw + s * e->dx, 2 * PI);
       g->sim->pitch = clamp(g->sim->pitch - s * e->dy, -1.51, 1.51);
    }
-   if (e->type == FW_GAME_POINTER_DOWN)
-   {
-      if (e->button == 1)
-         c->actions |= DOWN;
-      if (e->button == 2)
-         c->actions |= BASH;
-      if (e->button == 3)
-         g->sim->aiming = !g->sim->aiming;
-   }
-   if (e->type == FW_GAME_POINTER_UP && e->button == 1)
-      c->actions |= UP;
    if (e->type == FW_GAME_POINTER_WHEEL)
    {
       int n = slots(self(g));
       c->slot = 1 + (self(g)->sel + n + (e->dy > 0 ? -1 : 1)) % n;
    }
-   if (e->type == FW_GAME_KEY_UP && k == FW_KEY_Q)
-      c->actions |= DROP;
-   if (down)
+   int action = e->action;
+   if ((unsigned)action >= GAME_BUTTONS)
+      return;
+   // A second binding may keep the same action held after the first
+   // button comes up. Emit only the first press and last release.
+   bool *held = &g->sim->buttons[action];
+   bool pressed = fw_game_event_pressed(e);
+   if (*held == pressed || (!pressed && fw_game_action_down(game, action)))
+      return;
+   *held = pressed;
+   if (action == FIRE_GUN)
+      c->actions |= pressed ? DOWN : UP;
+   if (action == TOSS)
+      c->actions |= pressed ? PUSH : DROP;
+   if (!pressed)
+      return;
+   if (action >= SLOT_ONE && action <= SLOT_FIVE)
+      c->slot = action - SLOT_ONE + 1;
+   switch (action)
    {
-      if (k >= FW_KEY_1 && k <= FW_KEY_5)
-         c->slot = k - FW_KEY_1 + 1;
-      if (k == FW_KEY_Q)
-         c->actions |= PUSH;
-      if (k == FW_KEY_G)
-      {
-         c->actions |= DROP_WEAPON;
+      case STRIKE: c->actions |= BASH; break;
+      case AIM_GUN: g->sim->aiming = !g->sim->aiming; break;
+      case DISCARD:
+      case RELOAD_GUN:
+         c->actions |= action == DISCARD ? DROP_WEAPON : RELOAD;
          g->sim->aiming = false;
-      }
-      if (k == FW_KEY_R)
-      {
-         c->actions |= RELOAD;
-         g->sim->aiming = false;
-      }
-      if (k == FW_KEY_SPACE)
-         c->actions |= JUMP;
-      if (k == FW_KEY_E)
-      {
+         break;
+      case LEAP: c->actions |= JUMP; break;
+      case INTERACT:
          if (self(g)->action == ACT_SHOP)
             go(g, SHOP);
          else
             c->actions |= USE;
-      }
-      if (k == FW_KEY_B && g->sim->m.debug)
-         go(g, SHOP);
+         break;
+      case SUPPLIES:
+         if (g->sim->m.debug)
+            go(g, SHOP);
+         break;
    }
 }

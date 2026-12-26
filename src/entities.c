@@ -255,3 +255,56 @@ int attack_owner(const App *g, Id id, int kind)
    const PlayerLinks *player = fw_component_read(g->reg, spawn->owner, g->sim->type[ENTITY_PLAYER]);
    return player ? (int)player->slot : -1;
 }
+
+static const char *timeline_name(uint16_t kind)
+{
+   static const char *const names[ENTITY_KINDS] = {
+       [ENTITY_PLAYER] = "Player", [ENTITY_ROBOT] = "Robot", [ENTITY_FURNITURE] = "Furniture",
+       [ENTITY_GRID] = "Lighting", [ENTITY_ATV] = "ATV", [ENTITY_SHOT] = "Projectile",
+       [ENTITY_LOOT] = "Loot", [ENTITY_AREA] = "Area effect"};
+   return kind < ENTITY_KINDS ? names[kind] : NULL;
+}
+
+static bool timeline_bounds(const fw_game_t *game, Id id, fw_box_geometry_t *out)
+{
+   fw_entity_ref_t ref = fw_entity_lookup(game->entities, id);
+   if (!ref.object || ref.body)
+      return false;
+   V center, size = v(.3f, .3f, .3f);
+   switch (ref.kind)
+   {
+      case ENTITY_ROBOT:
+      {
+         const Robot *robot = ref.object;
+         if (robot->hp <= 0)
+            return false;
+         center = robot->pos;
+         size = v(1, botHeight(robot->kind), 1);
+         break;
+      }
+      case ENTITY_PLAYER:
+         center = ((const Player *)ref.object)->pos;
+         size = v(.7f, 1.8f, .7f);
+         break;
+      case ENTITY_ATV:
+         center = ((const Quad *)ref.object)->pos;
+         size = v(1.5f, 1.4f, 2.5f);
+         break;
+      case ENTITY_LOOT: center = ((const Drop *)ref.object)->pos; break;
+      case ENTITY_SHOT: center = ((const Round *)ref.object)->pos; break;
+      case ENTITY_AREA: center = ((const Field *)ref.object)->pos; break;
+      case ENTITY_GRID:
+      {
+         fw_light_t light;
+         if (!fw_light_output(game->entities, id, &light) || light.type != FW_LIGHT_POINT)
+            return false;
+         center = light.position;
+         break;
+      }
+      default: return false;
+   }
+   *out = (fw_box_geometry_t){.center = center, .size = size};
+   return true;
+}
+
+const fw_game_timeline_ops_t lodge_timeline = {.name = timeline_name, .bounds = timeline_bounds};

@@ -36,13 +36,17 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
         assert (result.returncode == 0 if ok else result.returncode > 0), result.returncode
         return result.stdout
 
-    def pair(args, env, client):
+    def pair(args, env, client, shared=False):
         with subprocess.Popen(args, cwd=build, env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True) as server:
             try:
                 time.sleep(.45)
                 if server.poll() is None:
-                    run(client, guest)
+                    if shared:
+                        client_env = dict(guest, GREN_REPLAY_TEST="host-guest", GREN_DOWNLOAD_DONE=env["GREN_DOWNLOAD_DONE"])
+                        assert "Guest returned to live results" in run(client, client_env)
+                    else:
+                        run(client, guest)
                 log = server.communicate(timeout=40)[0]
             except BaseException:
                 if server.poll() is None:
@@ -52,7 +56,9 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
             print(log, flush=True)
             assert server.returncode == 0, server.returncode
             assert "path=direct" in log
-            for pattern in ("*replay*", "*.fwm", "host-v*", "solo-v*"):
+            if not shared:
+                assert not list(preferences(root / "guest").glob("*.fwm"))
+            for pattern in ("*replay*", "host-v*", "solo-v*", "*.part"):
                 assert not list(preferences(root / "guest").glob(pattern))
             return log
 
@@ -78,6 +84,14 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     match, = folder.glob("host-v1-*.fwm")
     assert "Match viewer verified" in run(driver + ["--review", match], offline)
     run(exe + ["--review", "latest"], host)
+    shared = dict(graphics, GREN_DOWNLOAD_DONE=str(root / "downloaded"))
+    pair(driver + serve + ["--record", "--share-matches"], shared, driver + join, True)
+    downloaded, = preferences(root / "guest").glob("download-*.fwm")
+    new_match, = set(folder.glob("host-v1-*.fwm")) - {match}
+    assert downloaded.read_bytes() == new_match.read_bytes()
+    assert "Match viewer verified" in run(driver + ["--review", "downloaded"], dict(guest, GREN_REPLAY_TEST="host-verify"))
+    assert "Offline host verified" in run(driver + ["--host-replay", recording], offline)
+    print("PASS independent shared review, cancelled and retried download, offline copy and private verification")
     failed = subprocess.run(driver + serve, cwd=build, timeout=30, env=dict(host, GREN_REPLAY_TEST="host-fault"))
     assert failed.returncode == -signal.SIGABRT
     assert "Offline host verified" in run(driver + ["--host-crash"], offline)

@@ -15,6 +15,10 @@ In the two-player Debug rotation test, this allowed a clip to be exported during
 The recorder reported a peak of 118,751,232 bytes during the sampled run, within the 128 MiB cap.
 The test uses one-second checkpoints to exercise rotation in a short session.
 
+In the solo Metal test, the initial 32 MiB rewind allocation retained about 81 ticks during a quiet stretch after firing. At 36 MiB the same scene held 251 ticks after a longer run. The reference image occupied 28,208,648 bytes and worker storage took 4,112,240 bytes. The remaining 92 MiB recorder could save a manual file and export a fresh clip after an F12 branch. These are observations from a short Debug test. Retention depends on changes to the world.
+
+The recording checkpoint hook resolves pending F12 button releases before the next private recording starts. Replay verification covers a movement key released inside F12. The shared viewer has its own render state and lighting registry, and borrows the network reader only between updates. The loopback test compares the guest download with the host file and replays the authoritative session without reopening a room.
+
 | Missing capability in this SDK | What it would improve |
 | --- | --- |
 | Profile-driven offline FBX import with staged GLB validation | Share the converter, cache and diagnostics between games. Each game would supply its own skeleton mapping, material rules and clip list. |

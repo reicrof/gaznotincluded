@@ -1167,13 +1167,13 @@ void test_tick(App *g)
          break;
       case 64:
          fw_entity_teleport(g->reg, g->sim->pawn[0], v(2.05, .92, 18.6), &ZERO);
-         g->sim->keys[FW_KEY_W] = true;
+         g->sim->buttons[MOVE_AHEAD] = true;
          break;
       case 90:
          printf("Porch collision z %.3f\n", p->pos.z);
          CHECK(p->pos.z > 17.09 && p->pos.z < 17.45);
          CHECK(g->sim->gait[0].stride > 0);
-         g->sim->keys[FW_KEY_W] = false;
+         g->sim->buttons[MOVE_AHEAD] = false;
          fw_entity_teleport(g->reg, g->sim->pawn[0], v(-1.8, .92, 2), &ZERO);
          break;
       case 100:
@@ -1352,7 +1352,7 @@ void continuity_check(App *g)
          unsigned t = g->sim->now - g->testStart;
          if (g->sim->me == 2 && t == 35)
          {
-            g->sim->keys[FW_KEY_Q] = false;
+            g->sim->buttons[TOSS] = false;
             g->sim->local.actions = DROP;
          }
          if (t > 70)
@@ -1392,7 +1392,7 @@ void continuity_check(App *g)
          {
             face(g, m->bike.pos);
             g->sim->local.actions = PUSH;
-            g->sim->keys[FW_KEY_Q] = true;
+            g->sim->buttons[TOSS] = true;
          }
          printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
          g->testStart = g->sim->now;
@@ -1611,7 +1611,7 @@ void coop_check(App *g)
    {
       CHECK(!p->shots && !m->balance);
       if (g->guest)
-         g->sim->keys[FW_KEY_W] = t >= 10 && t < 32;
+         g->sim->buttons[MOVE_AHEAD] = t >= 10 && t < 32;
       if (!g->guest && t == 80)
       {
          CHECK(m->player[1].pos.z < 1.5f);

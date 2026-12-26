@@ -466,6 +466,61 @@ static void roles(App *g)
    if (button(g, x, y + 420, 566, 44, "Back", false))
       go(g, ROOM);
 }
+static void bindings_panel(App *g)
+{
+   fw_action_map_t *map = g->game->input;
+   float x = g->ui.width * .5f - 312, y = g->ui.height * .5f - 335;
+   backdrop(g, 684, 670, "Controls");
+   if (button(g, x + 278, y + 21, 165, 40, "Movement", !g->bindingPage))
+      g->bindingPage = 0;
+   if (button(g, x + 452, y + 21, 172, 40, "Gear / solo", g->bindingPage))
+      g->bindingPage = 1;
+   label(g, x, y + 86, MUTE, "ACTION");
+   label(g, x + 241, y + 86, MUTE, "PRIMARY");
+   label(g, x + 437, y + 86, MUTE, "ALTERNATE");
+   int first = 12 * g->bindingPage;
+   for (int i = first; i < first + 12 && i < fw_bindings_count(map); ++i)
+   {
+      const fw_binding_t *b = fw_bindings_get(map, i, true);
+      float py = y + 110 + (i - first) * 37;
+      bodytext(g, x, py + 5, 17, i < GAME_BUTTONS ? PAPER : accent(g), "%s", b->label);
+      for (int j = 0; j < 2; ++j)
+      {
+         bool listening = fw_bindings_listening(map) && g->bindingRow == i && g->bindingSlot == j;
+         const char *key = fw_binding_key_name(j ? b->alternate : b->key);
+         if (button(g, x + 241 + 196 * j, py, 187, 33, listening ? "Press input" : key, listening) &&
+             fw_bindings_capture(map, i, j))
+         {
+            g->bindingRow = i;
+            g->bindingSlot = j;
+         }
+      }
+   }
+   const char *msg = fw_bindings_message(map);
+   bodytext(g, x, y + 562, 16, *msg ? WARN : MUTE, "%s", *msg ? msg :
+            "Select a key or mouse button. Delete clears a slot. Esc cancels.");
+   if (button(g, x, y + 598, 186, 44, "Defaults", false))
+      fw_bindings_defaults(map);
+   if (button(g, x + 196, y + 598, 186, 44, "Cancel", false))
+      cancel_edit(g);
+   if (button(g, x + 392, y + 598, 232, 44, "Apply", true))
+   {
+      // Solo shortcuts consume the event before it reaches the game menus.
+      for (int i = GAME_BUTTONS; i < fw_bindings_count(map); ++i)
+      {
+         const fw_binding_t *b = fw_bindings_get(map, i, true);
+         if (b->key == FW_MOUSE_LEFT || b->alternate == FW_MOUSE_LEFT ||
+             b->key == FW_KEY_RETURN || b->alternate == FW_KEY_RETURN)
+         {
+            message(g, "Keep left click and Return available for menus");
+            return;
+         }
+      }
+      if (fw_bindings_apply(map))
+         g->editing = false;
+   }
+}
+
 static void settings(App *g)
 {
    float x = g->ui.width * .5 - 262, y = g->ui.height * .5 - 335;
@@ -506,9 +561,12 @@ static void settings(App *g)
    if (button(g, x + 260, y + 461, 260, 42, g->headphones ? "Headphones" : "Speakers", false) &&
        !spatial_mode(g, !g->headphones))
       message(g, "Spatial audio unavailable");
-   bodytext(g, x, y + 510, 16, MUTE, "WASD   Move      Shift   Sprint      Space   Jump      R   Reload");
-   bodytext(g, x, y + 535, 16, MUTE, "E   Use / grab     G   Drop weapon     Q   Hold to throw     1-5   Slot");
-   bodytext(g, x, y + 560, 16, MUTE, "Left   Attack      Middle   Melee      Right   Aim");
+   if (button(g, x, y + 527, 520, 48, "Controls and key bindings", false))
+   {
+      fw_bindings_begin_edit(g->game->input);
+      g->bindingPage = 0;
+      g->editing = true;
+   }
    if (button(g, x, y + 591, 520, 48, "Done", true))
       go(g, g->sim->back);
 }
@@ -708,7 +766,7 @@ static void hud(App *g, const fw_view_t *view)
    {
       rect(g, x - 202, y - 54, 404, 108, 11, CARD);
       center(g, x, y - 42, 28, WARN, "Downed");
-      center(g, x, y + 5, 16, PAPER, "A teammate can revive you with E");
+      center(g, x, y + 5, 16, PAPER, "A teammate can revive you");
       return;
    }
    if (g->sim->receiptTime > 0 && g->sim->menu == GAME)
@@ -732,20 +790,16 @@ static void hud(App *g, const fw_view_t *view)
       }
    if (p->action || p->hold)
    {
-      const char *action[] = {
-          "",
-          "E    Start wave",
-          "E    Reset breaker",
-          "E    Start generator",
-          "E    Open supplies",
-          "E    Pick up",
-          "Hold E    Grab",
-          "E    Revive",
-          "E   Ride ATV     Q   Push",
-          "E    Dismount",
-          ""};
-      rect(g, x - 129, y + 72, 258, 40, 6, CARD);
-      center(g, x, y + 80, 17, PAPER, "%s", p->hold ? "Release E to let go" : action[p->action]);
+      const char *action[] = {"", "Start wave", "Reset breaker", "Start generator", "Open supplies",
+                              "Pick up", "Grab", "Revive", "Ride ATV", "Dismount", ""};
+      const char *key = fw_bindings_hint(g->game->input, INTERACT);
+      rect(g, x - 198, y + 72, 396, 40, 6, CARD);
+      if (p->hold)
+         center(g, x, y + 80, 17, PAPER, "Release %s to let go", key);
+      else if (p->action == ACT_RIDE)
+         center(g, x, y + 80, 17, PAPER, "%s   Ride ATV     %s   Push", key, fw_bindings_hint(g->game->input, TOSS));
+      else
+         center(g, x, y + 80, 17, PAPER, "%s%s    %s", p->action == ACT_PROP ? "Hold " : "", key, action[p->action]);
    }
    if (p->load > 0 || p->charge > 0 || p->throwTime > 0)
    {
@@ -822,9 +876,9 @@ static void hud(App *g, const fw_view_t *view)
           h - 51,
           14,
           spare && a->ammo ? PAPER : WARN,
-          "%s",
+          !a->ammo && spare ? "%s   Reload" : "%s",
           !spare && !a->ammo ? "Restock   /   2 cores"
-          : !a->ammo         ? "R   Reload"
+          : !a->ammo         ? fw_bindings_hint(g->game->input, RELOAD_GUN)
           : !spare           ? "Last magazine"
                              : item[gun].name);
    }
@@ -836,9 +890,9 @@ static void hud(App *g, const fw_view_t *view)
           w - 193,
           h - 49,
           c,
-          "%s",
+          gun == CORE ? "%s   THROW" : "%s",
           gun == AXE     ? "HOLD TO CHARGE"
-          : gun == CORE  ? "Q    THROW"
+          : gun == CORE  ? fw_bindings_hint(g->game->input, TOSS)
           : gun == APPLE ? "EAT"
           : gun          ? "THROW"
                          : "MELEE");
@@ -863,7 +917,7 @@ static void escape_menu(App *g)
    }
    if (tools)
    {
-      label(g, x, y + 337, accent(g), "DEBUG HOST   /   B   FREE GEAR");
+      label(g, x, y + 337, accent(g), "DEBUG HOST   /   %s   FREE GEAR", fw_bindings_hint(g->game->input, SUPPLIES));
       if (button(g, x, y + 369, 169, 42, "Invincible", g->sim->m.invulnerable))
          g->sim->debugCmd = 1;
       if (button(g, x + 179, y + 369, 171, 42, "Hold timer", g->sim->m.freeze))
@@ -912,6 +966,8 @@ static void results(App *g)
       title(g, x + 322, py, 17, PAPER, "%.1f%%", p->shots ? 100.f * p->hits / p->shots : 0);
       title(g, x + 490, py, 17, SEA, "%d", p->kills);
    }
+   if (review_available(g) && button(g, 188, 12, 218, 39, g->guest ? "Join review" : "Review together", true))
+      review_start(g);
    if (!g->guest && button(g, x, y + 491, 351, 48, "Return to lobby", true))
       g->sim->local.actions |= STOP;
    if (button(g, x + 365, y + 491, 202, 48, "Leave", false))
@@ -919,6 +975,35 @@ static void results(App *g)
       g->sim->leave = true;
    }
 }
+static void downloads_panel(App *g)
+{
+   float x = g->ui.width * .5f - 276, y = g->ui.height * .5f - 188;
+   backdrop(g, 612, 376, "Match downloads");
+   fw_match_info_t *files = fw_alloc_push_struct_array(g->game->frame, fw_match_info_t, FW_MATCH_FILES);
+   unsigned n = fw_net_replay_list(g->net, files, FW_MATCH_FILES);
+   fw_net_replay_progress_t progress = fw_net_replay_progress(g->net);
+   uint64_t id = 0;
+   if (n)
+   {
+      g->offerIndex %= n;
+      const fw_match_info_t *file = files + g->offerIndex;
+      id = file->id;
+      label(g, x, y + 100, accent(g), "MATCH %u OF %u     /     NEWEST FIRST", g->offerIndex + 1, n);
+      bodytext(g, x, y + 132, 19, PAPER, "%.1f seconds     /     %.2f MiB",
+               (double)(file->last - file->first + 1) / file->rate, file->bytes / 1048576.);
+      if (n > 1 && button(g, x + 356, y + 109, 196, 44, "Next match", false))
+         g->offerIndex = (g->offerIndex + 1) % n;
+   }
+   else
+      bodytext(g, x, y + 115, 18, MUTE, "No completed matches shared with you in this room.");
+   if ((n || progress.active) &&
+       button(g, x, y + 180, 552, 46, progress.active ? "Cancel download" : "Download match", !progress.active))
+      review_download(g, id);
+   bodytext(g, x, y + 247, 16, PAPER, "%s", download_status(g));
+   if (button(g, x, y + 302, 552, 46, "Back", false))
+      g->replayMenu = false;
+}
+
 static void replay_panel(App *g)
 {
    fw_record_status_t st = fw_game_record_status(g->game);
@@ -942,6 +1027,10 @@ static void replay_panel(App *g)
          g->replayAction = REC_ALL;
       if (st.error && *st.error)
          bodytext(g, x, y + 239, 15, WARN, "%.68s", st.error);
+      else if (local)
+         bodytext(g, x, y + 239, 15, MUTE, "%s", st.automatic ?
+                  "Sharing lets participants review and download completed matches." :
+                  "Enable history to record or share completed matches.");
    }
    if (local || g->library)
    {
@@ -975,23 +1064,41 @@ static void replay_panel(App *g)
          bodytext(g, x, row + 87, 17, MUTE, "No crash reports for this profile");
       if (local)
       {
-         if (button(g, x, y + 405, 270, 43, "Host recordings", false))
+         if (button(g, x, y + 405, 174, 43, "Host recordings", false))
             fw_game_exit(g->game, OPEN_LIBRARY);
-         if (button(g, x + 282, y + 405, 270, 43, "Review latest match", false))
+         if (button(g, x + 184, y + 405, 174, 43, "Latest hosted", false))
             fw_game_exit(g->game, OPEN_MATCH);
-         if (button(g, x, y + 456, 552, 43, g->matchesEnabled ? "Record hosted matches     On" :
-                    "Record hosted matches     Off", false))
+         if (button(g, x + 368, y + 405, 184, 43, "Latest download", false))
+            fw_game_exit(g->game, OPEN_DOWNLOAD);
+         if (button(g, x, y + 456, 270, 43, g->matchesEnabled ? "Record matches   On" :
+                    "Record matches   Off", false))
             g->replayAction = REC_MATCHES;
+         if (button(g, x + 282, y + 456, 270, 43, g->shareEnabled ? "Share matches   On" :
+                    "Share matches   Off", false))
+            g->replayAction = REC_SHARE;
       }
    }
    else
    {
       bodytext(g, x, y + 283, 17, MUTE, "Open saved recordings from the main menu.");
+      if (g->rewindEnabled)
+      {
+         fw_game_rewind_info_t h = fw_game_rewind_info(g->game);
+         bodytext(g, x, y + 322, 17, PAPER, "Hold %s to rewind    /    %.1f s    /    F12 then Tab for timeline",
+                  fw_game_rewind_hint(g->game), (double)h.ticks / FW_TICK_RATE);
+      }
       if (g->opts.host)
+      {
          bodytext(g, x, y + 322, 17, PAPER, "Match review    /    %s", st.match_id ? "Recording" :
                   g->opts.store && st.automatic ? "Ready for next run" : "Off");
+         if (g->opts.store)
+            bodytext(g, x, y + 354, 17, MUTE, "%s", g->sharing ?
+                     "Participants can review and download completed matches." : "Match files stay on this host.");
+      }
    }
-   if (button(g, x, y + 517, 552, 43, "Back", false))
+   if (local && button(g, x, y + 517, 270, 43, g->rewindEnabled ? "Solo rewind   On" : "Solo rewind   Off", false))
+      g->replayAction = REC_REWIND;
+   if (button(g, x + (local ? 282 : 0), y + 517, local ? 270 : 552, 43, "Back", false))
    {
       if (g->library)
          fw_game_exit(g->game, OPEN_HOME);
@@ -1008,6 +1115,21 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
    g->ui.artwork_width = 1024;
    g->ui.artwork_height = 896;
    out->ui = &g->ui;
+   if (g->spectating)
+   {
+      fw_match_viewer_t *viewer = review_viewer(g);
+      if (viewer->reader)
+         fw_match_viewer_draw(viewer, &g->ui);
+      if (!review_scene(g))
+         center(g, g->ui.width / 2, g->ui.height / 2, 21, PAPER, "Preparing match review    /    Esc to return");
+      if (g->guest && viewer->reader)
+      {
+         bool saving = fw_net_replay_progress(g->net).active;
+         endtext(g, g->ui.width - 35, 28, 18, PAPER, "F2    %s", saving ? "Cancel download" : "Download match");
+         endtext(g, g->ui.width - 35, 58, 16, SEA, "%s", download_status(g));
+      }
+      return;
+   }
    if (g->opts.review)
    {
       fw_match_viewer_draw(review_viewer(g), &g->ui);
@@ -1027,13 +1149,19 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
    }
    if (playing(g))
       viewmodel(g, view, out);
+   if (g->scrubbing)
+      return;
    if (g->watching)
       g->sim->click = g->sim->enter = false;
    else if (g->opts.managed && !g->library && (g->sim->click || g->sim->enter))
       g->menuInput = true;
    MenuInput before = menu_state(g->sim);
    bool showPanel = g->replayMenu;
-   if (showPanel)
+   if (g->editing)
+      bindings_panel(g);
+   else if (showPanel && g->guest)
+      downloads_panel(g);
+   else if (showPanel)
       replay_panel(g);
    else switch (g->sim->menu)
    {
@@ -1071,8 +1199,11 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
    int menu = g->sim->menu;
    if (!showPanel && !g->watching && (menu == HOME || menu == PAUSE || menu == ROOM || menu == RESULTS))
    {
-      if (g->guest)
-         label(g, 24, 18, MUTE, "ONLY THE HOST CAN SAVE REPLAYS");
+      if (g->guest && g->sharing)
+      {
+         if (button(g, 24, 12, 152, 39, "Downloads", false))
+            g->replayMenu = true;
+      }
       else if (g->opts.managed && button(g, 24, 12, 152, 39, g->hasReport ? "Crash reports" : "Replays", false))
          g->replayMenu = true;
    }

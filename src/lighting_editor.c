@@ -389,11 +389,14 @@ bool lighting_panel(fw_game_t *game, fw_editor_panel_t *e)
          l->drag = 0;
          if (l->open)
          {
+            cancel_edit(g);
             // Leave the simulation untouched until the next game callback.
             l->releaseInput = true;
             if (g->sim->menu == WARDROBE)
                *e->camera = camera(game, 1);
          }
+         else
+            l->releaseInput = true;
          break;
       case FW_EDITOR_PANEL_SELECTION:
          l->inspector = true;

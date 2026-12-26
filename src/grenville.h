@@ -359,6 +359,11 @@ enum
    BOT,
    HUMAN
 };
+enum {
+   MOVE_AHEAD, MOVE_BACK, MOVE_LEFT, MOVE_RIGHT, SPRINT, LEAP, INTERACT, TOSS, DISCARD, RELOAD_GUN,
+   FIRE_GUN, AIM_GUN, STRIKE, SUPPLIES, SLOT_ONE, SLOT_TWO, SLOT_THREE, SLOT_FOUR, SLOT_FIVE,
+   GAME_BUTTONS
+};
 typedef struct
 {
    int clients;
@@ -366,7 +371,7 @@ typedef struct
        continuity;
    int frames, style;
    bool offline, joinMenu, managed, loopback;
-   bool noHistory, matches, record, hostViewer, recover;
+   bool noHistory, matches, share, rewind, record, hostViewer, recover;
    const char *playback, *review, *base;
    bool reviewFailed;
    int lock;
@@ -603,7 +608,9 @@ typedef struct
    fw_nav_mesh_t *nav[2];
    Id botId[ENEMIES];
    int menu, back, me, tab, focus, hover, oldphase, style, debugCmd;
-   bool keys[256], mouse[4], click, enter;
+   // Keep the v4 checkpoint footprint. Quickload clears these slots before
+   // the first live tick. Private replays require the same action table.
+   bool buttons[256 + 4], click, enter;
    float x, y, sens, yaw, pitch, time, ads;
    bool toggle, aiming, leave;
    int lastSeat;
@@ -650,6 +657,10 @@ typedef struct
    bool headphones;
    fw_net_t *net;
    bool guest, connected;
+   bool editing, scrubbing, sharing, rewindEnabled, shareEnabled;
+   int bindingPage, bindingRow, bindingSlot;
+   bool spectating;
+   unsigned offerIndex;
    bool replayMenu, savingClip, hasReport, notified, matchesEnabled, library, confirmDelete;
    unsigned reportIndex;
    int replayAction;
@@ -669,8 +680,13 @@ typedef struct
    unsigned readyRun;
    unsigned testStart;
 } App;
-enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME, OPEN_LIBRARY, OPEN_MATCH };
-enum { REC_AUTO = 1, REC_MANUAL, REC_CLIP, REC_ALL, REC_PLAY, REC_PLAY_CLIP, REC_CRASH, REC_DELETE, REC_MATCHES };
+enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME, OPEN_LIBRARY, OPEN_MATCH, OPEN_DOWNLOAD };
+enum { REC_AUTO = 1, REC_MANUAL, REC_CLIP, REC_ALL, REC_PLAY, REC_PLAY_CLIP, REC_CRASH, REC_DELETE, REC_MATCHES,
+       REC_SHARE, REC_REWIND };
+fw_binding_config_t controls_config(bool local, bool rewind, bool persist);
+void cancel_edit(App *g);
+bool rewind_branch(fw_game_t *game, fw_track_range_t discarded);
+extern const fw_game_timeline_ops_t lodge_timeline;
 bool gameplay_message(const fw_net_message_t *event);
 bool gameplay_input(const fw_game_t *game, const fw_game_event_t *event);
 bool recording_config(Launch *o, fw_game_config_t *config);
@@ -684,9 +700,19 @@ void match_transition(App *g, int previous);
 bool review_init(App *g);
 void review_close(App *g);
 void review_update(App *g);
+void review_connect(App *g);
+void review_disconnect(App *g);
+void gren_review_pump(App *g);
+bool review_available(const App *g);
+void review_start(App *g);
+void review_input(App *g, const fw_game_event_t *e);
+const App *review_scene(const App *g);
+void review_download(App *g, uint64_t id);
+const char *download_status(const App *g);
 fw_match_viewer_t *review_viewer(const App *g);
 App *test_app(void);
 bool replay_init(App *g);
+void replay_capture(fw_game_t *game, void *root);
 void replay_restored(fw_game_t *game, void *root);
 uint64_t replay_digest(const fw_game_t *game, uint64_t hash);
 void resume_controls(App *g);

@@ -11,7 +11,11 @@ _Static_assert(END_ID - 1 <= FW_MATCH_POSES, "Match samples must fit without dro
 struct Review
 {
    fw_match_viewer_t viewer;
-   uint64_t recording, pending;
+   uint64_t recording, pending, available;
+   unsigned run;
+   App *scene;
+   bool hidden, ready, downloading;
+   char filename[96], status[128];
    int phase, power, wave;
    unsigned omitted;
    struct { unsigned generation, shots, hits; V pos; } actors[BIKE];
@@ -34,17 +38,30 @@ void match_transition(App *g, int previous)
       {
          printf("Match %" PRIu64 " %s, %u omitted events\n", r->pending, fw_match_error(status), r->omitted);
          message(g, status == FW_MATCH_OK ? "Match saved for review" : fw_match_error(status));
+         if (status == FW_MATCH_OK && g->sharing && r->run == g->sim->m.run && g->sim->m.phase >= WIN)
+         {
+            r->available = r->pending;
+            if (g->opts.headless)
+               review_start(g);
+         }
          r->pending = 0;
       }
    }
    int phase = g->sim->m.phase;
    if (previous == phase)
       return;
+   if (phase < WIN)
+   {
+      r->available = 0;
+      if (g->sharing && fw_net_replay_review_active(g->net))
+         fw_net_replay_review_end(g->net);
+   }
    if (phase == PREP && fw_game_record_status(g->game).automatic)
    {
       memset(r->actors, 0, sizeof r->actors);
       r->phase = r->power = r->wave = -1;
       r->omitted = 0;
+      r->run = g->sim->m.run;
       r->recording = fw_game_match_begin(g->game, version(g));
       if (!r->recording)
          message(g, "Could not start match recording");
@@ -245,7 +262,15 @@ bool review_init(App *g)
 {
    g->review = fw_alloc_push_struct(g->game->engine, struct Review);
    fw_match_reader_t *reader = NULL;
-   if (strcmp(g->opts.review, "latest"))
+   if (!strcmp(g->opts.review, "downloaded"))
+   {
+      char path[FW_MATCH_PATH], file[96];
+      if (fw_game_preferences_path("Grenville", "GazNotIncluded", "latest-download.txt", path, sizeof path) &&
+          fw_game_preferences_read(path, file, sizeof file) && !strncmp(file, "download-", 9) &&
+          !strpbrk(file, "/\\") && fw_game_preferences_path("Grenville", "GazNotIncluded", file, path, sizeof path))
+         reader = open_complete(g, path);
+   }
+   else if (strcmp(g->opts.review, "latest"))
       reader = open_complete(g, g->opts.review);
    else
    {
@@ -278,6 +303,8 @@ bool review_init(App *g)
 
 void review_close(App *g)
 {
+   if (g->review && g->review->scene && g->review->scene->reg)
+      fw_entity_registry_close(g->review->scene->reg);
    if (g->opts.review && g->review && review_viewer(g)->reader)
       fw_match_close(review_viewer(g)->reader);
 }
@@ -292,4 +319,222 @@ void review_update(App *g)
    else if ((g->opts.headless && vwr->frame->tick == info->last) ||
             (g->opts.frames && vwr->frame->tick - info->first >= (unsigned)g->opts.frames))
       fw_game_exit(g->game, 0);
+}
+
+// Enable the public match service before the listener binds its private
+// recorder. The SDK freezes the eligible participants when a match ends.
+void review_connect(App *g)
+{
+   if (!g->guest && !(g->opts.share && g->opts.store))
+      return;
+   g->sharing = fw_net_replay_enable(g->net, g->opts.store, version(g));
+   if (!g->sharing)
+   {
+      message(g, "Shared match review unavailable");
+      return;
+   }
+   if (!g->review)
+      g->review = fw_alloc_push_struct(g->game->engine, struct Review);
+}
+
+static void clear_stream(App *g)
+{
+   struct Review *r = g->review;
+   g->spectating = false;
+   r->viewer = (fw_match_viewer_t){0};
+   r->ready = r->hidden = false;
+}
+
+void review_disconnect(App *g)
+{
+   if (!g->sharing)
+      return;
+   clear_stream(g);
+   g->sharing = false;
+   g->review->available = 0;
+   g->review->downloading = false;
+   g->review->status[0] = 0;
+   g->offerIndex = 0;
+}
+
+bool review_available(const App *g)
+{
+   return g->sharing && g->sim->m.phase >= WIN &&
+          (g->guest ? fw_net_replay_review_active(g->net) : g->review->available != 0);
+}
+
+void review_start(App *g)
+{
+   if (!review_available(g))
+      return;
+   if (!g->guest && !fw_net_replay_review_begin(g->net, g->review->available))
+   {
+      message(g, "Match no longer available");
+      return;
+   }
+   g->review->hidden = false;
+   g->replayMenu = false;
+   g->spectating = !g->opts.headless;
+}
+
+static void finish_download(App *g)
+{
+   struct Review *r = g->review;
+   fw_net_replay_progress_t p = fw_net_replay_progress(g->net);
+   if (p.active)
+   {
+      snprintf(r->status, sizeof r->status, "Saving match   %.1f / %.1f MiB", p.received / 1048576., p.bytes / 1048576.);
+      return;
+   }
+   r->downloading = false;
+   if (p.result == FW_MATCH_OK)
+   {
+      char path[FW_MATCH_PATH];
+      bool saved = fw_game_preferences_path("Grenville", "GazNotIncluded", "latest-download.txt", path, sizeof path) &&
+                   fw_game_preferences_write(path, r->filename);
+      snprintf(r->status, sizeof r->status, "Saved   %s", saved ? "Replays / Latest download" : r->filename);
+      printf("Saved match %s\n", r->filename);
+   }
+   else
+      snprintf(r->status, sizeof r->status, "Download failed   %s", fw_match_error(p.result));
+   message(g, r->status);
+}
+
+void review_download(App *g, uint64_t id)
+{
+   if (!g->sharing || !g->guest)
+      return;
+   struct Review *r = g->review;
+   if (r->downloading)
+   {
+      fw_net_replay_cancel(g->net);
+      r->downloading = false;
+      strcpy(r->status, "Download cancelled");
+      return;
+   }
+   char path[FW_MATCH_PATH];
+   snprintf(r->filename, sizeof r->filename, "download-%016" PRIx64 "-%016" PRIx64 ".fwm", id, fw_monotonic_ns());
+   if (!id || !fw_game_preferences_path("Grenville", "GazNotIncluded", r->filename, path, sizeof path) ||
+       !fw_net_replay_request(g->net, id, path))
+   {
+      strcpy(r->status, "Could not start download. Check the host connection.");
+      return;
+   }
+   r->downloading = true;
+   finish_download(g);
+}
+
+const char *download_status(const App *g)
+{
+   return g->sharing ? g->review->status : "";
+}
+
+void review_input(App *g, const fw_game_event_t *e)
+{
+   struct Review *r = g->review;
+   fw_match_viewer_t *viewer = &r->viewer;
+   if (fw_game_event_pressed(e) && e->key == FW_KEY_F2 && g->guest && viewer->reader)
+   {
+      review_download(g, fw_match_info(viewer->reader)->id);
+      return;
+   }
+   if (viewer->reader)
+      fw_match_viewer_event(viewer, e, &g->ui);
+   if (viewer->exit_requested || (fw_game_event_pressed(e) && e->key == FW_KEY_ESCAPE))
+   {
+      if (!g->guest)
+         fw_net_replay_review_end(g->net);
+      clear_stream(g);
+      r->hidden = g->guest;
+   }
+}
+
+const App *review_scene(const App *g)
+{
+   return g->spectating && g->review->ready ? g->review->scene : NULL;
+}
+
+static bool prepare_scene(App *g)
+{
+   struct Review *r = g->review;
+   if (!r->scene)
+   {
+      // Share immutable art. The viewer owns a separate pose buffer and
+      // lighting registry. Neither is reachable from the checkpoint root.
+      fw_alloc_t *host = g->game->engine;
+      App *scene = r->scene = fw_alloc_push_struct(host, App);
+      scene->game = g->game;
+      scene->review = r;
+      scene->opts.review = "stream";
+      scene->map = g->map;
+      scene->mist = g->mist;
+      scene->lighting = g->lighting;
+      scene->lighting.open = false;
+      memcpy(scene->model, g->model, sizeof scene->model);
+      scene->sim = fw_alloc_push_struct(host, Simulation);
+      scene->reg = fw_entity_registry_create_with_groups(host, LAMP_COUNT + 1, 1);
+      if (!scene->reg || !grid_bind(scene))
+      {
+         if (scene->reg)
+            fw_entity_registry_close(scene->reg);
+         scene->reg = NULL;
+         return false;
+      }
+   }
+   r->scene->actors = g->actors;
+   r->scene->charactersReady = g->charactersReady;
+   return r->scene->reg != NULL;
+}
+
+void gren_review_pump(App *g)
+{
+   struct Review *r = g->review;
+   if (r->downloading)
+      finish_download(g);
+   if (g->opts.headless)
+      return;
+   // Results still service snapshots, reconnections and the private host
+   // recorder. Spectator controls affect only the local presentation.
+   if (!fw_net_replay_review_active(g->net) || g->sim->m.phase < WIN)
+   {
+      if (g->spectating || r->hidden)
+         clear_stream(g);
+      return;
+   }
+   if (r->hidden)
+      return;
+   g->spectating = true;
+   g->replayMenu = false;
+   // A borrowed reader can disappear on any network pump, even at pause.
+   fw_match_reader_t *reader = fw_net_replay_review(g->net);
+   fw_match_viewer_t *viewer = &r->viewer;
+   if (!reader || reader != viewer->reader)
+   {
+      r->ready = false;
+      *viewer = (fw_match_viewer_t){0};
+      fw_camera_t start = {.eye = {0, 5, 10}, .pitch = -.4f, .vertical_fov = 1.1f};
+      if (!reader || !fw_match_viewer_init(viewer, reader, start))
+      {
+         viewer->reader = NULL;
+         return;
+      }
+      viewer->paused = true;
+      viewer->back_label = g->guest ? "Results" : "End review";
+      viewer->back_hint = g->guest ? "Return to the scoreboard" : "End review for the room";
+   }
+   fw_match_viewer_update(viewer, DT);
+   // A coarse preview has no lodge layout, power or prop rotations. Keep
+   // the last complete scene until the requested exact frame arrives.
+   if (fw_match_quality(reader) != FW_MATCH_EXACT_FRAME)
+      return;
+   if (!prepare_scene(g) || !display_frame(r->scene))
+   {
+      if (!g->guest)
+         fw_net_replay_review_end(g->net);
+      clear_stream(g);
+      r->hidden = g->guest;
+      message(g, "Cannot display this match");
+   }
+   else
+      r->ready = true;
 }

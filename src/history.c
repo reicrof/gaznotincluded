@@ -4,18 +4,6 @@
 #include <sys/file.h>
 #include <unistd.h>
 
-bool gameplay_input(const fw_game_t *game, const fw_game_event_t *e)
-{
-   (void)game;
-   if (e->type != FW_GAME_KEY_DOWN && e->type != FW_GAME_KEY_UP)
-      return true;
-   int k = e->key;
-   return !e->repeat && ((k >= FW_KEY_1 && k <= FW_KEY_5) || k == FW_KEY_RETURN || k == FW_KEY_ESCAPE ||
-          k == FW_KEY_UP || k == FW_KEY_DOWN || k == FW_KEY_SPACE || k == FW_KEY_W || k == FW_KEY_A ||
-          k == FW_KEY_S || k == FW_KEY_D || k == FW_KEY_B || k == FW_KEY_E || k == FW_KEY_G ||
-          k == FW_KEY_Q || k == FW_KEY_R || k == 225 || k == 229);
-}
-
 static bool option(const char *file, bool fallback)
 {
    char path[1024], value[16];
@@ -23,12 +11,16 @@ static bool option(const char *file, bool fallback)
           fw_game_preferences_read(path, value, sizeof value) ? !strcmp(value, "on") : fallback;
 }
 
-static void remember(App *g, const char *file, bool enabled)
+static bool remember(App *g, const char *file, bool enabled)
 {
    char path[1024];
    if (!fw_game_preferences_path("Grenville", "GazNotIncluded", file, path, sizeof path) ||
        !fw_game_preferences_write(path, enabled ? "on" : "off"))
+   {
       message(g, "Could not save replay settings");
+      return false;
+   }
+   return true;
 }
 
 // One exclusive prefix per host, including the match catalog. An abandoned
@@ -56,6 +48,12 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    o->lock = -1;
    o->offline = local;
    o->managed = local || o->hostViewer || (o->host && !tool);
+   bool rewind = local && (o->rewind || option("rewind.txt", false));
+   // The solo lodge image and worker use about 31 MiB. Reserve enough
+   // space for several seconds of deltas within the 128 MiB total.
+   c->rewind_bytes = rewind ? 36u << 20 : 0;
+   c->threaded_rewind = rewind;
+   c->input = controls_config(local, rewind, !tool && !o->headless && !o->review && !o->hostViewer);
    c->live_session = o->host || joining || o->style;
    c->recording = (fw_game_recording_t){.source = FW_RECORD_DISABLED};
    c->checkpoint = (fw_game_checkpoint_t){0};
@@ -95,7 +93,9 @@ bool recording_config(Launch *o, fw_game_config_t *c)
       c->checkpoint = (fw_game_checkpoint_t){.tag = "grenville-solo-v4", .app = "GazNotIncluded", .path = o->slot};
    }
    bool automatic = !o->hostViewer && !o->noHistory && option("history.txt", true);
-   if (o->host && (o->matches || option("match-review.txt", false)))
+   if (o->host && !o->matches)
+      o->share = option("share-matches.txt", false);
+   if (o->host && (o->share || o->matches || option("match-review.txt", false)))
    {
       o->store = fw_match_store_open(o->history, UINT64_C(512) << 20);
       if (!o->store)
@@ -104,7 +104,7 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    c->recording = (fw_game_recording_t){
        .source = local ? FW_RECORD_LOCAL : o->host ? FW_RECORD_AUTHORITY : FW_RECORD_VIEWER,
        .tag = local ? "grenville-solo-v4" : "grenville-host-v1", .path = o->history,
-       .memory_limit = 128u << 20, .history_seconds = 300, .checkpoint_seconds = 30, .reports = 5,
+       .memory_limit = (128u << 20) - c->rewind_bytes, .history_seconds = 300, .checkpoint_seconds = 30, .reports = 5,
        .automatic = automatic, .allow_input = gameplay_input, .match_store = o->store};
    return true;
 }
@@ -158,7 +158,9 @@ bool recording_begin(App *g)
    }
    char path[1100];
    g->hasReport = fw_game_replay_report(g->game, 0, path, sizeof path);
-   g->matchesEnabled = o->matches || option("match-review.txt", false);
+   g->rewindEnabled = fw_game_rewind_info(g->game).capacity != 0;
+   g->shareEnabled = o->host ? o->share : option("share-matches.txt", false);
+   g->matchesEnabled = g->shareEnabled || o->matches || option("match-review.txt", false);
    if (o->record && !fw_game_replay_record(g->game, NULL))
    {
       fprintf(stderr, "Cannot start manual recording\n");
@@ -238,9 +240,27 @@ void recording_controls(App *g)
       case REC_ALL:
          ok = g->savingClip = fw_game_replay_save(game, action == REC_CLIP ? 30 : 0, NULL);
          break;
+      case REC_REWIND:
+         if (st.manual || st.exporting)
+            message(g, "Finish saving or recording before switching rewind");
+         else if (remember(g, "rewind.txt", !g->rewindEnabled))
+            fw_game_exit(game, OPEN_HOME);
+         return;
+      case REC_SHARE:
+         if (remember(g, "share-matches.txt", !g->shareEnabled))
+         {
+            g->shareEnabled = !g->shareEnabled;
+            g->matchesEnabled = g->shareEnabled || option("match-review.txt", false);
+         }
+         return;
       case REC_MATCHES:
-         g->matchesEnabled = !g->matchesEnabled;
-         remember(g, "match-review.txt", g->matchesEnabled);
+         if (g->shareEnabled)
+         {
+            message(g, "Turn off sharing before disabling match recording");
+            return;
+         }
+         if (remember(g, "match-review.txt", !g->matchesEnabled))
+            g->matchesEnabled = !g->matchesEnabled;
          return;
       case REC_PLAY:
       case REC_PLAY_CLIP:

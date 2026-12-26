@@ -25,9 +25,11 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
 
     def run(mode, solo=True):
         env = dict(environment(root), FW_REPLAY_MIB="256" if mode == "crash" else "0", GREN_REPLAY_TEST=mode)
-        if mode in ("history", "opted-out"):
+        if mode in ("history", "opted-out", "rewind", "rewind-play", "rewind-clip"):
             env.pop("FW_REPLAY_MIB")
         args = [exe, "--threaded"]
+        if mode.startswith("rewind"):
+            args.append("--rewind")
         if solo:
             args.append("--solo")
         result = subprocess.run(args, cwd=tmp, env=env, timeout=60)
@@ -40,6 +42,11 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     assert slot.with_name("history.txt").read_text() == "on"
     assert slot.with_name("solo-v4.clip.replay").stat().st_size
     run("switch", solo=False)
+    run("bindings", solo=False)
+    run("rewind")
+    slot.with_name("grenville-controls.txt").unlink()
+    run("rewind-play")
+    run("rewind-clip")
     run("record")
     saved = disk.read_bytes()
     assert slot.stat().st_size and len(saved) > slot.stat().st_size
