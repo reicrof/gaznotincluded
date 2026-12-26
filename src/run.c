@@ -61,10 +61,18 @@ V arrival_point(App *g, int i)
 }
 // The original roster fixes the lodge and wave sizes for this run.
 // Only an authenticated resume of this seat can reuse its inventory.
-void arrive(App *g, int i, bool returning)
+bool arrive(App *g, int i, bool returning)
 {
    Match *m = &g->sim->m;
    Player *p = &m->player[i];
+   // A lobby reservation can outlive an entire round. Only participants
+   // may reclaim a pawn or a place on the finished scoreboard.
+   if (m->phase >= WIN)
+   {
+      p->in = returning && p->joined;
+      return true;
+   }
+   Player previous = *p;
    if (!returning || !p->joined)
    {
       uint16_t generation = p->generation + 1;
@@ -72,21 +80,24 @@ void arrive(App *g, int i, bool returning)
       p->generation = generation ? generation : 1;
    }
    p->in = 1;
+   if (playing(g))
+   {
+      p->pos = arrival_point(g, i);
+      p->hp = m->phase == WAVE ? 0 : maxhp(p);
+      p->flash = p->jump = p->swipe = p->kick = p->cool = p->shield = p->gripTime = 0;
+      p->blocked = p->aim = p->action = p->gripTarget = p->throwTarget = 0;
+      if (!place_pawn(g, i))
+      {
+         *p = previous;
+         return false;
+      }
+      g->teleports |= 1u << i;
+      gren_mark(g, MARK_SPAWN, CREW + i, p->generation, p->pos);
+      memset(g->mp.pages, 0, sizeof g->mp.pages);
+   }
    name_player(g, i);
    g->sim->cmd[i] = (Cmd){.role = p->role, .avatar = p->avatar};
-   if (!playing(g))
-      return;
-   p->pos = arrival_point(g, i);
-   p->hp = m->phase == WAVE ? 0 : maxhp(p);
-   p->flash = p->jump = p->swipe = p->kick = p->cool = p->shield = p->gripTime = 0;
-   p->blocked = p->aim = p->action = p->gripTarget = p->throwTarget = 0;
-   place_pawn(g, i);
-   PlayerLinks *links = player_links(g, i);
-   links->use = (fw_interaction_button_t){0};
-   links->positioned = false;
-   g->teleports |= 1u << i;
-   gren_mark(g, MARK_SPAWN, CREW + i, p->generation, p->pos);
-   memset(g->mp.pages, 0, sizeof g->mp.pages);
+   return true;
 }
 void start(App *g)
 {
@@ -118,15 +129,20 @@ void start(App *g)
          p->generation = 1;
          p->pos = g->map->spawn[j];
       }
+   update_lock(g);
+   grid_sync(g);
+   build_lodge(g, m->count);
+   if (!reset_world(g))
+   {
+      lobby(g);
+      message(g, "Could not create the match");
+      return;
+   }
    fw_game_match_begin(g->game, match_version(g));
    mark_objective(g);
    for (int i = 0; i < MAXP; ++i)
       if (m->player[i].in)
          gren_mark(g, MARK_SPAWN, CREW + i, m->player[i].generation, m->player[i].pos);
-   update_lock(g);
-   grid_sync(g);
-   build_lodge(g, m->count);
-   reset_world(g);
    if (m->debug)
       for (int i = 1; i <= APPLE; i++)
          drop_item(g, equip(i), v(-4 + (i - 1) % 6 * 1.25, 1.12, -4 - (i - 1) / 6 * 1.45), ZERO, -1, false);
@@ -176,7 +192,8 @@ static void carry(App *g, int i, Hit h, bool launch)
 {
    Player *p = &g->sim->m.player[i];
    Cmd *c = &g->sim->cmd[i];
-   if (!c->use || (c->actions & CANCEL))
+   PlayerLinks *links = c->use ? player_links(g, i) : NULL;
+   if (!links || (c->actions & CANCEL))
    {
       if (p->hold)
          p->throwTime = 0;
@@ -205,13 +222,13 @@ static void carry(App *g, int i, Hit h, bool launch)
       p->throwTime = 0;
       Pose a = g->sim->m.prop[h.index];
       a.q[3] *= -1;
-      player_links(g, i)->grip = twist(sub(h.point, a.pos), a.q);
+      links->grip = twist(sub(h.point, a.pos), a.q);
    }
    int j = p->hold - 1;
    Pose pose = g->sim->m.prop[j];
    Furniture *f = &g->sim->furn[j];
    fw_body_t *b = body(g, f->id);
-   V grip = add(pose.pos, twist(player_links(g, i)->grip, pose.q));
+   V grip = add(pose.pos, twist(links->grip, pose.q));
    V delta = sub(add(eye(p), mul(look(p), 1.68)), grip);
    bool large = f->kind == TABLE || f->kind == COUCH || f->kind == SHELF || f->kind == CANOE || f->kind == WOODPILE;
    V reach = sub(grip, eye(p));
@@ -305,7 +322,11 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
    App *g = game->state;
    Match *m = &g->sim->m;
    Quad *q = &m->bike;
-   Player *p = event.actor.value ? fw_entity_lookup(g->reg, event.actor).object : NULL;
+   fw_entity_ref_t actor = fw_entity_lookup(g->reg, event.actor);
+   Player *p = actor.kind == ENTITY_PLAYER ? actor.object : NULL;
+   // Timers can operate lodge controls without a player.
+   if (!p && (event.action == ACT_SHOP || event.action == ACT_GET || event.action == ACT_REVIVE || event.action == ACT_RIDE))
+      return;
    int i = p ? (int)(p - m->player) : -1;
    switch (event.action)
    {
@@ -326,7 +347,7 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
       case ACT_GET:
       {
          Drop *b = fw_entity_lookup(g->reg, event.target).object;
-         if (!give(p, b->gear))
+         if (!b || !give(p, b->gear))
             return;
          for (int k = 0; k < slots(p); k++)
             if (p->gear[k].type == b->gear.type)
@@ -341,6 +362,8 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
       case ACT_REVIVE:
       {
          Player *r = fw_entity_lookup(g->reg, event.target).object;
+         if (!r)
+            return;
          int j = r - m->player;
          V spot = r->pos;
          if (!standing_space(g, &spot, j))
@@ -407,6 +430,8 @@ void interact(App *g, int i)
    V o = eye(p), d = look(p);
    PlayerLinks *links = player_links(g, i);
    p->action = 0;
+   if (!links)
+      return;
    if (p->seat || (c->actions & DROP_WEAPON))
       links->use = (fw_interaction_button_t){0};
    if (p->seat)

@@ -3,7 +3,7 @@ const Build = std.Build;
 const Path = Build.LazyPath;
 const Optimize = std.builtin.OptimizeMode;
 
-const Engine = struct { source: Path, sdk: Path, check: *Build.Step };
+const Engine = struct { source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step };
 
 fn fieldwork(b: *Build, repo: []const u8) Engine {
     const source: Path = .{ .cwd_relative = b.pathFromRoot(repo) };
@@ -25,6 +25,7 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         "include/fieldwork/replay.h",
         "include/fieldwork/network.h",
         "include/fieldwork/players.h",
+        "include/fieldwork/nullability.h",
         "include/fieldwork/match_replay.h",
         "include/fieldwork/fw_volume.glsl",
         "include/fieldwork/fw_sun.glsl",
@@ -43,7 +44,8 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
             break;
         };
     }
-    return .{ .source = source, .sdk = sdk, .check = check };
+    const analyze = b.step("analyze", "Check Grenville and its test drivers with the Fieldwork static analyzer");
+    return .{ .source = source, .sdk = sdk, .check = check, .analyze = analyze };
 }
 
 fn groundMist(b: *Build, engine: Engine) *Build.Step {
@@ -111,6 +113,20 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testi
         m.addCMacro("fw_pose_solve_two_bone", "test_solve_two_bone");
     }
     m.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    // Check each game source once, plus the separate test drivers.
+    if (!testing or driver) {
+        const run = b.addSystemCommand(&.{ "python3", "-B" });
+        run.addFileArg(engine.sdk.path(b, "tools/analyze.py"));
+        run.addArgs(&.{ "-MMD", "-MT", "analysis", "-MF" });
+        _ = run.addDepFileOutputArg("analysis.d");
+        if (driver) run.addPrefixedDirectoryArg("-I", b.path("src"));
+        run.addPrefixedDirectoryArg("-I", engine.sdk.path(b, "include"));
+        run.addArgs(flags);
+        run.addFileArg(b.path(path));
+        run.setName(b.fmt("Analyze {s}", .{path}));
+        run.step.dependOn(engine.check);
+        engine.analyze.dependOn(&run.step);
+    }
     const obj = b.addObject(.{ .name = std.fs.path.stem(path), .root_module = m });
     obj.step.dependOn(engine.check);
     return obj.getEmittedBin();

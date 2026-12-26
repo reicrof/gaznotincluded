@@ -31,7 +31,9 @@ void damage_player(App *g, int i, int dmg, V from)
    if (!p->hp)
    {
       p->hold = p->load = p->charge = p->throwTime = p->gripTime = 0;
-      player_links(g, i)->use = (fw_interaction_button_t){0};
+      PlayerLinks *links = player_links(g, i);
+      if (links)
+         links->use = (fw_interaction_button_t){0};
       if (p->seat)
       {
          Quad *q = &g->sim->m.bike;
@@ -153,7 +155,7 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
           .armed = armed,
           .owner = owner < 0 ? 255 : owner,
           .thrown = owner >= 0});
-      return true;
+      return g->sim->m.loot[pick].serial != 0;
    }
    return false;
 }

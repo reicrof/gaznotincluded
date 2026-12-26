@@ -2,7 +2,7 @@
 
 void release_world(App *g)
 {
-   if (!g->sim || !g->sim->group.value)
+   if (!g->sim || (!g->sim->group.value && !g->matchScope.alloc))
       return;
    if (g->audio && g->sim->world)
       fw_audio_configure_occlusion(g->audio, NULL, NULL);
@@ -36,14 +36,17 @@ static void shape(Furniture *f, V c, V s)
 {
    f->shape[f->count++] = (fw_shape_t){.center = c, .size = s};
 }
-void reset_world(App *g)
+bool reset_world(App *g)
 {
    release_world(g);
    // Managed levels recycle native blocks and own their allocation cursor.
    if (!g->opts.managed)
       g->matchScope = fw_alloc_tmp_begin(g->game->level);
-   open_match(g);
+   if (!open_match(g))
+      goto failed;
    g->sim->world = fw_physics_create(g->game->level);
+   if (!g->sim->world)
+      goto failed;
    fw_nav_box_t boxes[680];
    Lodge *l = &g->sim->lodge;
    for (int i = 0; i < l->ns; i++)
@@ -53,7 +56,7 @@ void reset_world(App *g)
       if (!w.control)
       {
          if (!fw_physics_box(g->sim->world, w.p, w.sz, w.tilt, false))
-            abort();
+            goto failed;
          continue;
       }
       // Reuse the existing solid so interaction hits respect the first real obstruction.
@@ -63,19 +66,19 @@ void reset_world(App *g)
           .collider = {.center = w.p, .dimensions = w.sz, .tilt = w.tilt, .surface_tag = w.control,
                        .report_contacts = g->map->contacts[k]}});
       if (!id.value || !fw_entity_bind_authored(g->reg, id, (fw_placement_id_t){1}, g->map->controlIds[k]))
-         abort();
+         goto failed;
       for (unsigned slot = 0; slot < FW_INTERACTION_SLOTS; ++slot)
       {
          const fw_interaction_t *r = &g->map->actions[k][slot];
          if (r->action && fw_component_attach(g->reg, id, fw_interaction_schema_at(slot), r) != FW_COMPONENT_OK)
-            abort();
+            goto failed;
       }
    }
    for (int i = 0; i < 2; i++)
    {
       g->sim->nav[i] = fw_nav_mesh_build(g->game->level, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});
       if (!g->sim->nav[i])
-         abort();
+         goto failed;
    }
    for (int i = 0; i < PROPS; i++)
    {
@@ -111,17 +114,18 @@ void reset_world(App *g)
               .world = g->sim->world,
               .collider = {.dynamic = true, .center = f->pos, .rigid = &rigid}});
       if (!f->id.value || !lodge_bind_prop(g, i, f->id))
-         abort();
+         goto failed;
       for (int k = 0; k < 2; k++)
          if (!fw_entity_attach_nav_obstacle(g->reg, f->id, g->sim->nav[k]))
-            abort();
+            goto failed;
    }
    for (int i = 0; i < MAXP; i++)
    {
       Player *p = &g->sim->m.player[i];
       if (!p->in)
          continue;
-      place_pawn(g, i);
+      if (!place_pawn(g, i))
+         goto failed;
    }
    // A physics rebuild can keep the current inventory and attacks.
    for (int i = 0; i < DROPS; ++i)
@@ -138,6 +142,11 @@ void reset_world(App *g)
    reset_routes(g);
    if (g->audio)
       fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
+   return true;
+
+failed:
+   release_world(g);
+   return false;
 }
 void sync_props(App *g)
 {
@@ -246,16 +255,22 @@ bool clear(App *g, V a, V b)
 
 // A peer can enter an already live world. Reuse its Fieldwork entity
 // across transport outages without resetting the other players' bodies.
-void place_pawn(App *g, int i)
+bool place_pawn(App *g, int i)
 {
    Player *p = g->sim->m.player + i;
    V pos = p->hp ? p->pos : v(-48, -6, i);
    if (g->sim->pawn[i].value)
    {
-      fw_entity_teleport(g->reg, g->sim->pawn[i], pos, &ZERO);
-      return;
+      PlayerLinks *links = player_links(g, i);
+      if (links && fw_entity_teleport(g->reg, g->sim->pawn[i], pos, &ZERO))
+      {
+         links->use = (fw_interaction_button_t){0};
+         links->positioned = false;
+         return true;
+      }
+      retire_player(g, i);
    }
-   g->sim->pawn[i] = fw_entity_create(
+   Id id = fw_entity_create(
        g->reg,
        (fw_entity_desc_t){
            .group = g->sim->group,
@@ -264,5 +279,5 @@ void place_pawn(App *g, int i)
            .world = g->sim->world,
            .collider = {
                .center = pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .normal_mask = ~0u}});
-   bind_player(g, i);
+   return bind_player(g, i, id);
 }

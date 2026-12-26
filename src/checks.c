@@ -222,7 +222,7 @@ static bool match_records(const App *g)
           !!fw_entity_lookup(g->reg, s->pawn[i]).body == g->guest)
          return false;
       const PlayerLinks *p = fw_component_read(g->reg, s->pawn[i], s->type[ENTITY_PLAYER]);
-      if (p->slot != (unsigned)i || p->generation != s->m.player[i].generation)
+      if (!p || p->slot != (unsigned)i || p->generation != s->m.player[i].generation)
          return false;
    }
    for (int i = 0; i < ENEMIES; ++i)
@@ -286,6 +286,30 @@ static void pool_checks(App *g)
          while (fw_query_next(&q, &id))
             count++;
          CHECK(count == BULLETS);
+
+         // Occupy even the spare player slots. A failed late join must
+         // leave no pawn, scoreboard entry, or input behind.
+         Id spare[MAXP];
+         unsigned n = fw_entity_registry_available(g->reg);
+         CHECK(n && n < MAXP && !s->m.player[1].joined);
+         for (unsigned i = 0; i < n; ++i)
+         {
+            spare[i] = fw_entity_register_in(g->reg, s->group, s->m.player + i + 1, ENTITY_PLAYER);
+            CHECK(spare[i].value);
+         }
+         CHECK(!arrive(g, 1, false));
+         CHECK(!s->pawn[1].value && !s->m.player[1].joined && !s->m.player[1].in && !s->cmd[1].avatar);
+         for (unsigned i = 0; i < n; ++i)
+            CHECK(fw_entity_request_destroy(g->reg, spare[i]));
+         drain_removals(g);
+         CHECK(fw_entity_registry_available(g->reg) == n);
+
+         // A queued removal can precede the replacement in the same tick.
+         Id pending = s->pool.shots[0];
+         CHECK(fw_entity_request_destroy(g->reg, pending));
+         set_round(g, 0, s->round[0]);
+         CHECK(s->pool.shots[0].value && s->pool.shots[0].value != pending.value);
+         CHECK(attack_owner(g, s->pool.shots[0], ENTITY_SHOT) == 0);
       }
       else
       {
@@ -294,6 +318,8 @@ static void pool_checks(App *g)
             for (int i = 0; i < BULLETS; i++)
             {
                const SpawnLinks *a = fw_component_read(g->reg, s->pool.shots[i], s->type[ENTITY_SHOT]);
+               if (!a)
+                  CHECK(a);
                checksum += a->slot + a->type;
             }
          reads[pass] = fw_monotonic_ns() - filled;
@@ -348,7 +374,8 @@ static void furniture_checks(App *g)
       interact(g, 0);
    CHECK(p->hold == 3);
    sync_actors(g);
-   CHECK(player_links(g, 0)->carried.value == g->sim->furn[2].id.value);
+   const PlayerLinks *links = player_links(g, 0);
+   CHECK(links && links->carried.value == g->sim->furn[2].id.value);
    mate->pos = p->pos;
    mate->yaw = p->yaw;
    mate->pitch = p->pitch;
@@ -369,7 +396,7 @@ static void furniture_checks(App *g)
    printf("Chair speed %.3f\n", len(velocity));
    CHECK(len(velocity) > 2 && len(velocity) <= 8.001f);
    *m = original;
-   reset_world(g);
+   CHECK(reset_world(g));
    g->sim->cmd[0] = g->sim->cmd[1] = (Cmd){0};
 }
 
@@ -474,7 +501,7 @@ static void vehicle_checks(App *g)
    CHECK(!p->hp && p->pos.y < 1 && p->pos.z < 10 && standing_space(g, &p->pos, 0));
    g->sim->cmd[1] = (Cmd){0};
    *m = original;
-   reset_world(g);
+   CHECK(reset_world(g));
    *cmd = (Cmd){0};
 }
 
@@ -537,7 +564,7 @@ static void trade_checks(App *g)
    projectiles(g);
    CHECK(m->deposits == 1);
    *m = original;
-   reset_world(g);
+   CHECK(reset_world(g));
 }
 static void inventory_checks(App *g)
 {
@@ -957,7 +984,7 @@ static void enemy_checks(App *g)
    }
    CHECK(r->pos.z < 14);
    *m = original;
-   reset_world(g);
+   CHECK(reset_world(g));
    printf("Enemy target selection, cover, attack timing, flight and barricades passed\n");
 }
 
@@ -968,7 +995,8 @@ static bool siege_check(App *g)
    Match *m = &g->sim->m;
    m->debug = 0;
    build_lodge(g, 10);
-   reset_world(g);
+   if (!reset_world(g))
+      return false;
    for (int w = 4; w <= 5; w++)
    {
       m->phase = BREAK;
@@ -1023,6 +1051,25 @@ static bool siege_check(App *g)
          return false;
    }
    return true;
+}
+
+static void *read_asset(fw_game_t *game, const char *path, size_t *bytes)
+{
+   FILE *file = fopen(path, "rb");
+   if (!file)
+   {
+      perror(path);
+      return NULL;
+   }
+   long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+   bool valid = size > 0 && size <= (32L << 20) && !fseek(file, 0, SEEK_SET);
+   void *data = valid ? fw_alloc_push_uninit(game->frame, size) : NULL;
+   bool ok = data && fread(data, 1, size, file) == (size_t)size;
+   fclose(file);
+   if (!ok)
+      return NULL;
+   *bytes = (size_t)size;
+   return data;
 }
 
 void test_tick(App *g)
@@ -1097,21 +1144,15 @@ void test_tick(App *g)
          CHECK(check_sights());
          for (int library = 0; library < 2; library++)
          {
-            FILE *f = fopen(library ? "assets/equipment.glb" : "assets/grenville.glb", "rb");
-            CHECK(f);
-            fseek(f, 0, SEEK_END);
-            long n = ftell(f);
-            rewind(f);
-            void *data = malloc(n);
-            CHECK(data && fread(data, 1, n, f) == (size_t)n);
-            fclose(f);
+            size_t n;
+            void *data = read_asset(g->game, library ? "assets/equipment.glb" : "assets/grenville.glb", &n);
+            CHECK(data);
             unsigned count;
             const fw_part_colliders_t *parts;
             const char *err = fw_part_decode_colliders(data, n, g->game->frame, &parts, &count);
             if (err)
                fprintf(stderr, "%s\n", err);
             CHECK(!err && count == (library ? 10 : 59));
-            free(data);
             printf("Decoded %u parts\n", count);
          }
          for (int i = 1; i <= 10; i++)
@@ -1868,18 +1909,9 @@ void coop_check(App *g)
 // Validate the staged libraries without opening a window or touching installed assets.
 static bool validate_file(fw_game_t *game, int i, const char *path)
 {
-   FILE *file = fopen(path, "rb");
-   if (!file)
-   {
-      perror(path);
-      return false;
-   }
-   long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
-   rewind(file);
-   void *data = size > 0 && size <= (32L << 20) ? fw_alloc_push_uninit(game->frame, size) : NULL;
-   bool ok = data && fread(data, 1, size, file) == (size_t)size;
-   fclose(file);
-   if (!ok)
+   size_t size;
+   void *data = read_asset(game, path, &size);
+   if (!data)
       return false;
    if (i < 0)
    {
@@ -1891,7 +1923,7 @@ static bool validate_file(fw_game_t *game, int i, const char *path)
       return !error && count == (i == -2 ? 5 : 59);
    }
    fw_alloc_tmp_t rig = fw_alloc_tmp_begin(game->engine);
-   ok = check_character(data, size, game->engine, game->frame, path, i == ACTORS);
+   bool ok = check_character(data, size, game->engine, game->frame, path, i == ACTORS);
    fw_alloc_tmp_end(&rig);
    return ok;
 }

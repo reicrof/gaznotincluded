@@ -363,7 +363,8 @@ void close_net(App *g)
    g->guest = false;
    g->connected = false;
    fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_HOST);
-   g->sim->me = fw_player_local(&g->sim->players)->slot;
+   const fw_player_t *local = fw_player_local(&g->sim->players);
+   g->sim->me = local ? local->slot : 0;
    memset(&g->mp, 0, sizeof g->mp);
    g->mp.lastRole = g->mp.lastAvatar = -1;
    g->sim->host = (Authority){0};
@@ -528,6 +529,12 @@ static size_t pack_frame(Match *m, int seat, float vy, bool grounded, uint8_t da
    state(&w, &copy, seat);
    return w.stream.bad ? 0 : w.stream.pos;
 }
+// A reserved guest who missed this round can still watch its results.
+static bool receives_frame(const Match *m, int seat)
+{
+   const Player *p = m->player + seat;
+   return p->in || (m->phase >= WIN && !p->joined);
+}
 void transmit(App *g)
 {
    if (!g->net || g->guest || g->sim->now % SEND_INTERVAL)
@@ -535,7 +542,7 @@ void transmit(App *g)
    bool sent = false;
    for (int i = 1; i < MAXP; i++)
    {
-      if (!fw_player_connected(&g->sim->players, i) || !g->sim->m.player[i].in)
+      if (!fw_player_connected(&g->sim->players, i) || !receives_frame(&g->sim->m, i))
          continue;
       float vy = 0;
       bool grounded = false;
@@ -569,7 +576,7 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
    bool grounded = number(&w, 0, 1);
    Match next = {0};
    state(&w, &next, seat);
-   if (!fw_net_done(w.stream) || seat < 1 || seat >= MAXP || !next.player[seat].in)
+   if (!fw_net_done(w.stream) || seat < 1 || seat >= MAXP || !receives_frame(&next, seat))
       return;
    bool rebuild = next.run != g->sim->m.run || (next.phase == LOBBY) != (g->sim->m.phase == LOBBY);
    bool change = rebuild || !g->connected || seat != g->sim->me;
@@ -659,7 +666,15 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
    g->sim->m = next;
    if (next.phase)
    {
-      guest_entities(g);
+      if (!guest_entities(g))
+      {
+         // Discard an incomplete scene. Retry from a clean snapshot.
+         release_world(g);
+         guest_acoustics(g, false);
+         g->sim->m = (Match){0};
+         g->connected = false;
+         return;
+      }
       // A newer page can precede this snapshot. Never undo it with an
       // older empty bit. A cleared bit also fences out delayed births.
       for (int i = 0; i < SHOT_PAGES; ++i)
@@ -961,8 +976,8 @@ void receive(App *g)
       }
       if (e.kind == FW_NET_JOIN || e.kind == FW_NET_RESUMED)
       {
-         if (!g->sim->m.player[i].in)
-            arrive(g, i, e.kind == FW_NET_RESUMED);
+         if (!g->sim->m.player[i].in && !arrive(g, i, e.kind == FW_NET_RESUMED))
+            fw_players_refuse(g->net, &e, (uint8_t[]){ROOM_FULL}, 1);
          update_lock(g);
       }
       else if (e.kind == FW_NET_LEFT || e.kind == FW_NET_LOST)
@@ -1311,13 +1326,15 @@ static bool check_wire(App *g)
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    snapshot(g, &msg, 1);
-   VERIFY(g->sim->pawn[9].value == seat.value && !player_links(g, 9)->active);
+   const PlayerLinks *links = player_links(g, 9);
+   VERIFY(g->sim->pawn[9].value == seat.value && links && !links->active);
    m.player[9].in = 1;
    m.player[9].generation++;
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    snapshot(g, &msg, 1);
-   VERIFY(!fw_entity_lookup(g->reg, seat).object && player_links(g, 9)->active);
+   links = player_links(g, 9);
+   VERIFY(!fw_entity_lookup(g->reg, seat).object && links && links->active);
    VERIFY(g->sim->atv.value == bike.value);
    m.run++;
    m.power = POWER_MAINS;
@@ -1331,6 +1348,35 @@ static bool check_wire(App *g)
    VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->sim->m.loot[1].gear.type);
    VERIFY(!fw_entity_lookup(g->reg, stable).object && !fw_entity_lookup(g->reg, bike).object);
    VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS + CONTROL_COUNT);
+
+   // A reservation from the lobby is not a participant in a finished
+   // round. Its guest can see results without getting a synthetic pawn.
+   m.phase = ENDED;
+   m.player[1] = (Player){0};
+   m.count--;
+   msg.tick++;
+   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   snapshot(g, &msg, 1);
+   VERIFY(g->connected && g->sim->m.phase == ENDED && !g->sim->pawn[1].value);
+   VERIFY(arrive(g, 1, true) && !self(g)->joined && !self(g)->in);
+   VERIFY(receives_frame(&g->sim->m, 1));
+   seat = g->sim->pawn[9];
+   drop_player(g, 9, false);
+   VERIFY(arrive(g, 9, true) && g->sim->m.player[9].in);
+   VERIFY(g->sim->pawn[9].value == seat.value && g->sim->m.player[9].kills == m.player[9].kills);
+   drop_player(g, 9, true);
+   VERIFY(g->sim->m.player[9].joined && g->sim->pawn[9].value == seat.value);
+
+   // Missing components and repeated retirement are harmless, even
+   // when an earlier request has already queued the same generation.
+   VERIFY(fw_entity_request_destroy(g->reg, seat));
+   VERIFY(fw_entity_request_destroy(g->reg, g->sim->atv));
+   VERIFY(fw_entity_request_destroy(g->reg, g->sim->botId[0]));
+   VERIFY(!player_links(g, 9));
+   sync_actors(g);
+   retire_player(g, 9);
+   retire_player(g, 9);
+   VERIFY(!g->sim->pawn[9].value && !fw_entity_lookup(g->reg, seat).object);
 #undef VERIFY
    return true;
 }

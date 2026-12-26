@@ -43,98 +43,124 @@ void drain_removals(App *g)
       fw_entity_dispatch(g->reg, NULL, NULL); // Standalone snapshot fixture.
 }
 
-// Spawned targets share the same Use query as the GLB controls. The two
-// seats are separate entries on one vehicle. Only the authority needs them.
-static void use_target(App *g, Id id, unsigned slot, unsigned action, float radius, float clearance)
+// Bind spawned Use targets as part of the entity transaction. Guests only receive prompts.
+static bool bind_interactions(App *g, Id id, int kind)
 {
-   fw_interaction_t r = {.action = action, .binding = INTERACT, .range = 2.01f,
-                         .radius = radius, .clearance = clearance};
-   if (!g->guest && fw_component_attach(g->reg, id, fw_interaction_schema_at(slot), &r) != FW_COMPONENT_OK)
-      abort();
+   if (g->guest || (kind != ENTITY_PLAYER && kind != ENTITY_LOOT && kind != ENTITY_ATV))
+      return true;
+   fw_interaction_t r = {.binding = INTERACT, .range = 2.01f};
+   unsigned slots = 1;
+   if (kind == ENTITY_ATV)
+   {
+      slots = COUNT(g->sim->m.bike.seats);
+      r.action = ACT_RIDE;
+      r.radius = .64f;
+      r.clearance = .05f;
+   }
+   else
+   {
+      r.action = kind == ENTITY_PLAYER ? ACT_REVIVE : ACT_GET;
+      r.radius = kind == ENTITY_PLAYER ? .53f : .33f;
+   }
+   for (unsigned slot = 0; slot < slots; ++slot)
+      if (fw_component_attach(g->reg, id, fw_interaction_schema_at(slot), &r) != FW_COMPONENT_OK)
+         return false;
+   return true;
 }
 
-static void attach(App *g, Id id, int kind, const void *initial)
+static bool attach(App *g, Id id, int kind, const void *initial)
 {
    if (!id.value || !fw_entity_bind_placement(g->reg, id, (fw_placement_id_t){1}) ||
        fw_component_attach(g->reg, id, types + kind, initial) != FW_COMPONENT_OK ||
-       !fw_entity_add_tag(g->reg, id, g->sim->tag[kind]))
+       !fw_entity_add_tag(g->reg, id, g->sim->tag[kind]) || !bind_interactions(g, id, kind))
    {
       fprintf(stderr, "Could not bind %s in match %u\n", types[kind].key, g->sim->m.run);
-      abort();
+      if (id.value)
+      {
+         fw_entity_request_destroy(g->reg, id);
+         drain_removals(g);
+      }
+      return false;
    }
+   return true;
 }
 
-void open_match(App *g)
+bool open_match(App *g)
 {
    Simulation *s = g->sim;
    s->group = fw_entity_group_create(g->reg);
    if (!s->group.value)
-      abort();
+      return false;
    for (int i = 0; i < ENTITY_KINDS; ++i)
       if (types[i].key && !s->type[i].value)
       {
          s->type[i] = fw_component_register(g->reg, types + i);
          s->tag[i] = fw_tag_intern(g->reg, types[i].key);
          if (!s->type[i].value || !s->tag[i].value)
-            abort();
+            return false;
       }
    s->atv = fw_entity_register_in(g->reg, s->group, &s->m.bike, ENTITY_ATV);
-   attach(g, s->atv, ENTITY_ATV, NULL);
-   for (int seat = 0; seat < COUNT(s->m.bike.seats); ++seat)
-      use_target(g, s->atv, seat, ACT_RIDE, .64f, .05f);
+   if (!attach(g, s->atv, ENTITY_ATV, NULL))
+      return false;
    // The navigation agent belongs to the persistent robot slot, including
    // between waves. Guests receive movement without allocating agents.
    for (int i = 0; i < ENEMIES; i++)
    {
       s->botId[i] = fw_entity_register_in(g->reg, s->group, &s->m.enemy[i], ENTITY_ROBOT);
-      attach(g, s->botId[i], ENTITY_ROBOT, &(RobotLinks){.slot = i});
-      if (!g->guest && !fw_entity_attach_navigation(g->reg, s->botId[i]))
-         abort();
+      if (!attach(g, s->botId[i], ENTITY_ROBOT, &(RobotLinks){.slot = i}) ||
+          (!g->guest && !fw_entity_attach_navigation(g->reg, s->botId[i])))
+         return false;
    }
+   return true;
 }
 
-void bind_player(App *g, int slot)
+bool bind_player(App *g, int slot, Id id)
 {
    PlayerLinks links = {.slot = slot, .generation = g->sim->m.player[slot].generation};
-   attach(g, g->sim->pawn[slot], ENTITY_PLAYER, &links);
-   use_target(g, g->sim->pawn[slot], 0, ACT_REVIVE, .53f, 0);
+   if (!attach(g, id, ENTITY_PLAYER, &links))
+      return false;
+   g->sim->pawn[slot] = id;
+   return true;
 }
 
 void retire_player(App *g, int slot)
 {
-   Id *id = g->sim->pawn + slot;
-   if (id->value)
+   Id id = g->sim->pawn[slot];
+   g->sim->pawn[slot] = (Id){0};
+   if (id.value)
    {
-      if (!fw_entity_request_destroy(g->reg, *id))
-         abort();
-      *id = (Id){0};
+      // The registry may already have queued or drained this generation.
+      fw_entity_request_destroy(g->reg, id);
       drain_removals(g);
    }
 }
 
 // A guest binds records at their final addresses after accepting a snapshot.
 // It never builds player bodies, navigation or furniture colliders.
-void guest_entities(App *g)
+bool guest_entities(App *g)
 {
    Simulation *s = g->sim;
    if (!s->group.value)
    {
-      open_match(g);
+      if (!open_match(g))
+         return false;
       for (int i = 0; i < PROPS; ++i)
       {
          Furniture *f = s->furn + i;
          f->id = fw_entity_register_in(g->reg, s->group, f, ENTITY_FURNITURE);
          if (!f->id.value || !lodge_bind_prop(g, i, f->id))
-            abort();
+            return false;
       }
    }
    for (int i = 0; i < MAXP; ++i)
       if (s->m.player[i].joined && !s->pawn[i].value)
       {
-         s->pawn[i] = fw_entity_register_in(g->reg, s->group, s->m.player + i, ENTITY_PLAYER);
-         bind_player(g, i);
+         Id id = fw_entity_register_in(g->reg, s->group, s->m.player + i, ENTITY_PLAYER);
+         if (!bind_player(g, i, id))
+            return false;
       }
    sync_actors(g);
+   return true;
 }
 
 PlayerLinks *player_links(App *g, int slot)
@@ -154,13 +180,18 @@ void sync_actors(App *g)
    Simulation *s = g->sim;
    const Match *m = &s->m;
    VehicleLinks *bike = fw_component_edit(g->reg, s->atv, s->type[ENTITY_ATV]);
-   bike->driver = occupant(s, m->bike.seats[0]);
-   bike->passenger = occupant(s, m->bike.seats[1]);
+   if (bike)
+   {
+      bike->driver = occupant(s, m->bike.seats[0]);
+      bike->passenger = occupant(s, m->bike.seats[1]);
+   }
    for (int i = 0; i < MAXP; ++i)
       if (s->pawn[i].value)
       {
          const Player *p = m->player + i;
          PlayerLinks *links = player_links(g, i);
+         if (!links)
+            continue;
          links->active = p->in;
          links->vehicle = p->seat ? s->atv : (Id){0};
          links->carried = p->hold ? s->furn[p->hold - 1].id : (Id){0};
@@ -169,6 +200,8 @@ void sync_actors(App *g)
    {
       const Robot *r = m->enemy + i;
       RobotLinks *links = fw_component_edit(g->reg, s->botId[i], s->type[ENTITY_ROBOT]);
+      if (!links)
+         continue;
       links->active = r->hp > 0;
       links->wave = m->wave;
       links->kind = r->kind;
@@ -189,50 +222,53 @@ uint32_t spawn_serial(App *g)
 // The record stays at a stable address. Retire its old generation before
 // rebinding it, even on a same-tick pickup/drop or a missed network removal.
 // Normal expirations share the host's end-of-update cleanup pass.
-static void replace(App *g, Id *id, void *record, int kind, int slot, unsigned serial, int type, int owner)
+static bool replace(App *g, Id *id, void *record, int kind, int slot, unsigned serial, int type, int owner)
 {
    Simulation *s = g->sim;
    Id player = (unsigned)owner < MAXP ? s->pawn[owner] : (Id){0};
    if (id->value)
    {
       SpawnLinks *old = fw_component_edit(g->reg, *id, s->type[kind]);
-      if (serial && old->serial == serial && old->type == (unsigned)type)
+      if (serial && old && old->serial == serial && old->type == (unsigned)type)
       {
          old->owner = player;
-         return;
+         return true;
       }
-      if (!fw_entity_request_destroy(g->reg, *id))
-         abort();
+      fw_entity_request_destroy(g->reg, *id);
       *id = (Id){0};
    }
    if (!serial)
-      return;
+      return true;
    drain_removals(g);
-   *id = fw_entity_register_in(g->reg, s->group, record, kind);
-   attach(g, *id, kind, &(SpawnLinks){.slot = slot, .serial = serial, .type = type, .owner = player});
-   if (kind == ENTITY_LOOT)
-      use_target(g, *id, 0, ACT_GET, .33f, 0);
+   Id next = fw_entity_register_in(g->reg, s->group, record, kind);
+   if (!attach(g, next, kind, &(SpawnLinks){.slot = slot, .serial = serial, .type = type, .owner = player}))
+      return false;
+   *id = next;
+   return true;
 }
 
 void set_drop(App *g, int slot, Drop value)
 {
    Simulation *s = g->sim;
-   replace(g, &s->pool.drops[slot], s->m.loot + slot, ENTITY_LOOT, slot,
-           value.serial, value.gear.type, value.owner);
+   if (!replace(g, &s->pool.drops[slot], s->m.loot + slot, ENTITY_LOOT, slot,
+                value.serial, value.gear.type, value.owner))
+      value = (Drop){0};
    s->m.loot[slot] = value;
 }
 
 void set_area(App *g, int slot, Field value)
 {
    Simulation *s = g->sim;
-   replace(g, &s->pool.fields[slot], s->m.area + slot, ENTITY_AREA, slot, value.serial, value.type, value.owner);
+   if (!replace(g, &s->pool.fields[slot], s->m.area + slot, ENTITY_AREA, slot, value.serial, value.type, value.owner))
+      value = (Field){0};
    s->m.area[slot] = value;
 }
 
 void set_round(App *g, int slot, Round value)
 {
    Simulation *s = g->sim;
-   replace(g, &s->pool.shots[slot], s->round + slot, ENTITY_SHOT, slot, value.serial, value.gun, value.owner);
+   if (!replace(g, &s->pool.shots[slot], s->round + slot, ENTITY_SHOT, slot, value.serial, value.gun, value.owner))
+      value = (Round){0};
    s->round[slot] = value;
    uint64_t bit = UINT64_C(1) << (slot % 64);
    if (value.serial)
@@ -259,8 +295,9 @@ bool fire_round(App *g, Round value)
       if (!freeBits)
          continue;
       value.serial = spawn_serial(g);
-      set_round(g, i * 64 + __builtin_ctzll(freeBits), value);
-      return true;
+      int slot = i * 64 + __builtin_ctzll(freeBits);
+      set_round(g, slot, value);
+      return g->sim->round[slot].serial != 0;
    }
    return false;
 }
