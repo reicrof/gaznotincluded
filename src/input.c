@@ -48,7 +48,7 @@ void cancel_edit(App *g)
 bool gameplay_input(const fw_game_t *game, const fw_game_event_t *e)
 {
    const App *g = game->state;
-   if (g->spectating || g->scrubbing || (g->editing && e->type != FW_GAME_FOCUS_LOST))
+   if (g->scrubbing || (g->editing && e->type != FW_GAME_FOCUS_LOST))
       return false;
    if (e->type != FW_GAME_KEY_DOWN && e->type != FW_GAME_KEY_UP)
       return true;
@@ -95,7 +95,6 @@ void go(App *g, int menu)
       return;
    }
    g->startWhenReady = false;
-   g->replayMenu = false;
    clear_controls(g, menu != GAME);
    if (g->audio && g->sounds[7])
       fw_audio_play(g->audio, 1, g->sounds[7], .23, false);
@@ -123,30 +122,12 @@ void control(App *g)
 void event(fw_game_t *game, const fw_game_event_t *e)
 {
    App *g = game->state;
-   if (g->spectating && e->type != FW_GAME_CLOSE)
-   {
-      review_input(g, e);
-      return;
-   }
-   if (g->opts.review && e->type != FW_GAME_CLOSE)
-   {
-      fw_match_viewer_t *viewer = review_viewer(g);
-      fw_match_viewer_event(viewer, e, &g->ui);
-      if (viewer->exit_requested)
-         fw_game_exit(game, OPEN_HOME);
-      return;
-   }
    resume_controls(g);
    int k = e->key;
    bool down = e->type == FW_GAME_KEY_DOWN;
    if (e->type == FW_GAME_CLOSE)
    {
       fw_game_exit(game, 0);
-      return;
-   }
-   if (g->library && down && k == FW_KEY_ESCAPE)
-   {
-      fw_game_exit(game, OPEN_HOME);
       return;
    }
    if (g->opts.characters)

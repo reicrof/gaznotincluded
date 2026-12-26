@@ -4,7 +4,9 @@
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
 #include <fieldwork/network.h>
-#include <fieldwork/match_viewer.h>
+#if !FW_GAME_MANAGED_MATCHES
+#error "Rebuild the Fieldwork SDK with managed match support"
+#endif
 #include <fieldwork/picking.h>
 #include <fieldwork/audio.h>
 #include <fieldwork/collider.h>
@@ -127,7 +129,8 @@ enum
    WAVE,
    BREAK,
    WIN,
-   LOSS
+   LOSS,
+   ENDED
 };
 enum
 {
@@ -371,11 +374,9 @@ typedef struct
        continuity;
    int frames, style;
    bool offline, joinMenu, managed, loopback;
-   bool noHistory, matches, share, rewind, record, hostViewer, recover;
+   bool noHistory, rewind, record, hostViewer, recover;
    const char *playback, *review, *base;
-   bool reviewFailed;
    int lock;
-   fw_match_store_t *store;
    char history[1024], slot[1024];
    const char *connect, *code, *cert, *key, *roots;
    int port, directoryPort;
@@ -626,7 +627,7 @@ typedef struct
 
 MenuInput menu_state(const Simulation *s);
 
-typedef struct
+typedef struct App
 {
    fw_game_t *game;
    Simulation *sim;
@@ -657,16 +658,13 @@ typedef struct
    bool headphones;
    fw_net_t *net;
    bool guest, connected;
-   bool editing, scrubbing, sharing, rewindEnabled, shareEnabled;
+   bool editing, scrubbing, rewindEnabled;
    int bindingPage, bindingRow, bindingSlot;
-   bool spectating;
-   unsigned offerIndex;
-   bool replayMenu, savingClip, hasReport, notified, matchesEnabled, library, confirmDelete;
-   unsigned reportIndex;
-   int replayAction;
    MenuInput pendingMenu;
    uint64_t mapRevision;
-   struct Review *review;
+   struct App *matchScene;  // Presentation only, outside the saved world.
+   unsigned teleports;
+   bool thirdPerson;
    Multiplayer mp;
    float sfx, uiVol, nameSize;
    char prefs[1024];
@@ -680,9 +678,7 @@ typedef struct
    unsigned readyRun;
    unsigned testStart;
 } App;
-enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME, OPEN_LIBRARY, OPEN_MATCH, OPEN_DOWNLOAD };
-enum { REC_AUTO = 1, REC_MANUAL, REC_CLIP, REC_ALL, REC_PLAY, REC_PLAY_CLIP, REC_CRASH, REC_DELETE, REC_MATCHES,
-       REC_SHARE, REC_REWIND };
+enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME };
 fw_binding_config_t controls_config(bool local, bool rewind, bool persist);
 void cancel_edit(App *g);
 bool rewind_branch(fw_game_t *game, fw_track_range_t discarded);
@@ -693,23 +689,17 @@ bool recording_config(Launch *o, fw_game_config_t *config);
 void gren_recording_close(Launch *o);
 bool recording_begin(App *g);
 void recording_tick(App *g);
-void recording_controls(App *g);
+void host_playback_status(App *g);
 void stage_menu(App *g, MenuInput before);
 void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out);
-void match_transition(App *g, int previous);
-bool review_init(App *g);
-void review_close(App *g);
-void review_update(App *g);
-void review_connect(App *g);
-void review_disconnect(App *g);
-void gren_review_pump(App *g);
-bool review_available(const App *g);
-void review_start(App *g);
-void review_input(App *g, const fw_game_event_t *e);
-const App *review_scene(const App *g);
-void review_download(App *g, uint64_t id);
-const char *download_status(const App *g);
-fw_match_viewer_t *review_viewer(const App *g);
+enum { CREW = 1, ROBOTS = CREW + MAXP };
+enum { MARK_SHOT = 1, MARK_KILL, MARK_SPAWN, MARK_IMPACT, MARK_OBJECTIVE };
+fw_match_version_t match_version(const App *g);
+fw_match_version_t match_resume(const fw_game_t *game);
+fw_match_render_ops_t match_render(void);
+bool review_file(App *g);
+void gren_mark(App *g, unsigned kind, unsigned actor, unsigned value, V pos);
+void mark_objective(App *g);
 App *test_app(void);
 bool replay_init(App *g);
 void replay_capture(fw_game_t *game, void *root);
@@ -891,6 +881,7 @@ void coop_check(App *g);
 void continuity_check(App *g);
 void playtest(App *g);
 
+void gaits_tick(App *g);
 void visuals_tick(App *g);
 void burst_fx(App *g, Effect e);
 void surface_mark(App *g, Effect e);

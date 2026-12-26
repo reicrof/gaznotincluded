@@ -69,6 +69,8 @@ void arrive(App *g, int i, bool returning)
    p->flash = p->jump = p->swipe = p->kick = p->cool = p->shield = p->gripTime = 0;
    p->blocked = p->aim = p->action = p->gripTarget = p->consumedToss = 0;
    place_pawn(g, i);
+   g->teleports |= 1u << i;
+   gren_mark(g, MARK_SPAWN, CREW + i, p->generation, p->pos);
    memset(g->mp.pages, 0, sizeof g->mp.pages);
 }
 void start(App *g)
@@ -99,6 +101,11 @@ void start(App *g)
          p->generation = 1;
          p->pos = g->map->spawn[j];
       }
+   fw_game_match_begin(g->game, match_version(g));
+   mark_objective(g);
+   for (int i = 0; i < MAXP; ++i)
+      if (m->player[i].in)
+         gren_mark(g, MARK_SPAWN, CREW + i, m->player[i].generation, m->player[i].pos);
    update_lock(g);
    grid_sync(g);
    build_lodge(g, m->count);
@@ -116,6 +123,7 @@ void begin_wave(App *g)
    m->phase = WAVE;
    m->clock = 0;
    m->wave++;
+   mark_objective(g);
    memset(m->bike.contact, 0, sizeof m->bike.contact);
    memset(m->bike.cooldown, 0, sizeof m->bike.cooldown);
    const char *types =
@@ -132,6 +140,7 @@ void begin_wave(App *g)
                             : 3,
           .pos = {36 * sinf(a), k == DRONE ? 1.65f : botHeight(k) * .5f, 36 * cosf(a)},
           .yaw = -a};
+      gren_mark(g, MARK_SPAWN, ROBOTS + i, m->wave + 1, m->enemy[i].pos);
    }
    cue(g, g->map->controls[CONTROL_BUTTON], g->map->controls[CONTROL_BUTTON], 0, 7);
 }
@@ -255,6 +264,7 @@ void interact(App *g, int i)
                q->seats[p->seat - 1] = 0;
                p->seat = 0;
                p->pos = pos;
+               g->teleports |= 1u << i;
                fw_entity_teleport(g->reg, g->sim->pawn[i], pos, &ZERO);
                break;
             }
@@ -380,6 +390,7 @@ void interact(App *g, int i)
          r->pos = spot;
          r->hp = (maxhp(r) + 1) / 2;
          r->shield = 2;
+         g->teleports |= 1u << j;
          fw_entity_teleport(g->reg, g->sim->pawn[j], r->pos, &ZERO);
          break;
       }
@@ -391,6 +402,7 @@ void interact(App *g, int i)
          q->seats[j] = i + 1;
          p->seat = j + 1;
          p->throwTime = p->charge = p->gripTime = 0;
+         g->teleports |= 1u << i;
          fw_entity_teleport(g->reg, g->sim->pawn[i], v(48, i + 10, 0), &ZERO);
          break;
       default:
@@ -620,6 +632,8 @@ void simulate(App *g)
       if (ready && (h->actions & GO))
          start(g);
    }
+   else if (playing(g) && (h->actions & STOP))
+      m->phase = ENDED;
    else if (playing(g))
    {
       debug_command(g);
@@ -653,6 +667,8 @@ void simulate(App *g)
       else if (m->phase == WAVE && !left(g))
       {
          m->phase = m->wave == m->waves ? WIN : BREAK;
+         if (m->phase == BREAK)
+            mark_objective(g);
          m->clock = 3600;
          for (int i = 0; i < MAXP; i++)
          {
@@ -665,15 +681,17 @@ void simulate(App *g)
                p->hp = fminf(maxhp(p), p->hp + maxhp(p) * .2f);
          }
       }
-      if (!playing(g))
-      {
-         update_lock(g);
-         for (int i = 0; i < MAXP; i++)
-            m->player[i].throwTime = m->player[i].load = m->player[i].charge = m->player[i].hold = 0;
-      }
    }
    else if (h->actions & STOP)
       lobby(g);
+   if (m->phase >= WIN && g->sim->oldphase < WIN)
+   {
+      update_lock(g);
+      for (int i = 0; i < MAXP; i++)
+         m->player[i].throwTime = m->player[i].load = m->player[i].charge = m->player[i].hold = 0;
+      mark_objective(g);
+      fw_game_match_finish(g->game);
+   }
    for (int i = 0; i < MAXP; i++)
       g->sim->cmd[i].actions = g->sim->cmd[i].slot = g->sim->cmd[i].buy = 0;
 }

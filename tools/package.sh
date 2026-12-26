@@ -22,10 +22,9 @@ install -m644 maps/grenville.glb "$game/maps/"
 cp "$bin/grenville" README.md ENGINE_NOTES.md ASSET_IMPORT.md "$game/"
 cp -R assets "$game/"
 # A development prefix may contain stale shaders for another backend.
-mkdir -p "$game/shaders/game"
+mkdir -p "$game/shaders"
 cp "$sdk"/shaders/*."$suffix" "$bin/shaders/ground_mist.frag.$suffix" "$game/shaders/"
-cp "$sdk"/shaders/game/*."$suffix" "$game/shaders/game/"
-cp -R "$sdk"/assets/{ui,audio,network} "$game/assets/"
+cp -R "$sdk"/assets/{ui,audio} "$game/assets/"
 
 (
     cd "$engine/vendor"

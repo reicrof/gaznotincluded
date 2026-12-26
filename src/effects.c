@@ -233,7 +233,7 @@ static void update_gait(Gait *g, V pos, bool active)
    }
    g->weight += (clamp(step * 28, 0, 1) - g->weight) * .17;
 }
-void visuals_tick(App *g)
+void gaits_tick(App *g)
 {
    for (int i = 0; i < MAXP; i++)
    {
@@ -246,6 +246,11 @@ void visuals_tick(App *g)
    }
    for (int i = 0; i < ENEMIES; i++)
       update_gait(g->sim->gait + MAXP + i, g->sim->m.enemy[i].pos, g->sim->m.enemy[i].hp);
+}
+
+void visuals_tick(App *g)
+{
+   gaits_tick(g);
    Player *p = self(g);
    bool same = g->sim->seenRun == g->sim->m.run && playing(g);
    g->sim->hitTime = same && p->hits > g->sim->seenHits ? .14f : fmaxf(0, g->sim->hitTime - DT);

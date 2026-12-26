@@ -34,7 +34,6 @@ void replay_restored(fw_game_t *game, void *root)
    g->sim = root;
    g->reg = game->entities;
    g->mp = (Multiplayer){0};
-   g->library = g->replayMenu = false;
    g->ttl = 0;
    g->menuInput = false;
    g->startWhenReady = false;

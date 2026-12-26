@@ -58,6 +58,7 @@ void damage_bot(App *g, int i, int dmg, int owner)
    r->flash = .12;
    if (!r->hp)
    {
+      gren_mark(g, MARK_KILL, ROBOTS + i, 0, r->pos);
       if (owner >= 0)
          g->sim->m.player[owner].kills++;
       drop_item(g, equip(CORE), r->pos, up(2.7), -1, false);
@@ -207,6 +208,13 @@ static bool deposit(App *g, Drop *d, V from, V to)
    cue(g, point, intake, 7, 11);
    return true;
 }
+static void score_hit(App *g, int i)
+{
+   Player *p = &g->sim->m.player[i];
+   ++p->hits;
+   gren_mark(g, MARK_IMPACT, CREW + i, 1, p->pos);
+}
+
 void projectiles(App *g)
 {
    for (int word = 0; word < COUNT(g->sim->pool.live); ++word)
@@ -220,7 +228,7 @@ void projectiles(App *g)
          {
             int owner = attack_owner(g, g->sim->pool.shots[i], ENTITY_SHOT);
             if (owner >= 0 && impact(g, hit, owner, r->gun, 0))
-               g->sim->m.player[owner].hits++;
+               score_hit(g, owner);
          }
          if (hit.what || r->left <= ds)
             set_round(g, i, (Round){0});
@@ -402,6 +410,7 @@ void weapons(App *g, int i)
    p->kick = .15;
    w->ammo--;
    p->shots++;
+   gren_mark(g, MARK_SHOT, CREW + i, 1, p->pos);
    // A shell reload can be interrupted on this tick. Honour ADS on the
    // accepted trigger and keep the whole ray collinear, including at a wall.
    p->aim = c->ads;
@@ -416,7 +425,7 @@ void weapons(App *g, int i)
    if (close.what)
    {
       if (impact(g, close, i, gun, 0))
-         p->hits++;
+         score_hit(g, i);
       return;
    }
    V aim = p->aim ? d : unit(sub(cast(g, o, d, s->range, BOT, -1).point, muzzle));
@@ -440,5 +449,6 @@ void weapons(App *g, int i)
    if (!s->speed)
       for (int j = 0; j < s->pellets; j++)
          scored |= impact(g, hits[j], i, gun, 0);
-   p->hits += scored;
+   if (scored)
+      score_hit(g, i);
 }

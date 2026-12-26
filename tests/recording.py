@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
                 time.sleep(.45)
                 if server.poll() is None:
                     if shared:
-                        client_env = dict(guest, GREN_REPLAY_TEST="host-guest", GREN_DOWNLOAD_DONE=env["GREN_DOWNLOAD_DONE"])
+                        client_env = dict(guest, GREN_REPLAY_TEST="host-guest", GREN_REVIEW_DONE=env["GREN_REVIEW_DONE"])
                         assert "Guest returned to live results" in run(client, client_env)
                     else:
                         run(client, guest)
@@ -56,8 +56,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
             print(log, flush=True)
             assert server.returncode == 0, server.returncode
             assert "path=direct" in log
-            if not shared:
-                assert not list(preferences(root / "guest").glob("*.fwm"))
+            assert not list(preferences(root / "guest").glob("*.fwm"))
             for pattern in ("*replay*", "host-v*", "solo-v*", "*.part"):
                 assert not list(preferences(root / "guest").glob(pattern))
             return log
@@ -76,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     print("PASS host capture, guest exclusion, offline verification and damaged replay rejection")
     driver = [str(build / "editor_test"), "--threaded"]
     graphics = dict(host, GREN_REPLAY_TEST="host-live")
-    pair(driver + serve + ["--record", "--record-matches"], graphics, exe + join + ["--autoplay"])
+    pair(driver + serve + ["--record"], graphics, exe + join + ["--autoplay"])
     offline = dict(host, GREN_REPLAY_TEST="host-verify")
     assert "phase=4" in run(driver + ["--host-replay", recording], offline)
     clip = run(driver + ["--host-replay", "clip"], offline)
@@ -84,14 +83,23 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     match, = folder.glob("host-v1-*.fwm")
     assert "Match viewer verified" in run(driver + ["--review", match], offline)
     run(exe + ["--review", "latest"], host)
-    shared = dict(graphics, GREN_DOWNLOAD_DONE=str(root / "downloaded"))
-    pair(driver + serve + ["--record", "--share-matches"], shared, driver + join, True)
-    downloaded, = preferences(root / "guest").glob("download-*.fwm")
-    new_match, = set(folder.glob("host-v1-*.fwm")) - {match}
-    assert downloaded.read_bytes() == new_match.read_bytes()
-    assert "Match viewer verified" in run(driver + ["--review", "downloaded"], dict(guest, GREN_REPLAY_TEST="host-verify"))
+    damaged = root / "bad.fwm"
+    damaged.write_bytes(match.read_bytes()[:-16])
+    run(exe + ["--review", damaged], host, False)
+    for name in ("history.txt", "match-review.txt", "share-matches.txt"):
+        (folder / name).write_text("off")
+    shared = dict(graphics, GREN_REVIEW_DONE=str(root / "reviewed"))
+    pair(driver + serve + ["--record"], shared, driver + join, True)
+    assert len(list(folder.glob("host-v1-*.fwm"))) == 2
     assert "Offline host verified" in run(driver + ["--host-replay", recording], offline)
-    print("PASS independent shared review, cancelled and retried download, offline copy and private verification")
+    print("PASS automatic shared review, independent cameras, seek, results and private verification")
+    results = dict(host, GREN_REPLAY_TEST="host-results")
+    for extra in ([], ["--no-history"]):
+        assert "Verified manual end" in run(driver + serve + extra, results)
+    assert len(list(folder.glob("host-v1-*.fwm"))) == 6
+    run(exe + ["--review", "latest"], host)
+    interrupted = dict(host, GREN_REPLAY_TEST="host-interrupted", FW_REPLAY_MIB="0")
+    assert "Verified offline review" in run(driver + serve, interrupted)
     failed = subprocess.run(driver + serve, cwd=build, timeout=30, env=dict(host, GREN_REPLAY_TEST="host-fault"))
     assert failed.returncode == -signal.SIGABRT
     assert "Offline host verified" in run(driver + ["--host-crash"], offline)

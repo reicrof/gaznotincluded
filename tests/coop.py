@@ -13,7 +13,6 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get("GRENVILLE_BIN", ROOT / "zig-out/bin")).resolve()
 sys.path.insert(0, str(BUILD.parent / "tests"))
-from net_proxy import Link
 
 
 def free_port():
@@ -64,6 +63,7 @@ def trial(args, tmp, stack):
                     "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
                     "-subj", f"/CN={name}", "-addext", f"subjectAltName={names}",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
+    host_args = ["--host", "--history-base", str(tmp / "host-match")]
     if args.relay:
         # No service installation, public listing, shared keys or persistent settings.
         cfg = tmp / "directory.toml"
@@ -72,11 +72,11 @@ def trial(args, tmp, stack):
         spawn("directory", [directory.resolve(), cfg])
         time.sleep(.25)
         common += ["--local-directory", str(port), "--ca", str(cert)]
-        host = spawn("host", common + ["--host"])
+        host = spawn("host", common + host_args)
         code = wait_line(host, r"Room (\w+)")
         guest = common + ["--join", code, "--relay"]
     else:
-        host = spawn("host", common + ["--host", "--port", str(port), "--cert", cert, "--key", key])
+        host = spawn("host", common + host_args + ["--port", str(port), "--cert", cert, "--key", key])
         time.sleep(.25)
         guest = common + ["--connect", "127.0.0.1", "--ca", cert]
     if args.continuity:
@@ -86,6 +86,7 @@ def trial(args, tmp, stack):
         if not args.relay:
             endpoint = port
             if args.impaired or args.continuity:
+                from net_proxy import Link
                 sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
                 sock.bind(("127.0.0.1", 0))
                 endpoint = sock.getsockname()[1]
@@ -129,6 +130,13 @@ def trial(args, tmp, stack):
         assert host.read_text().count("Intermission complete after 3600 ticks") == 4
     else:
         assert len(expected) == 2 and "wave=5" in expected[0] and "run=2" in expected[1], expected
+    # A headless authority produces one visual recording per run, including
+    # the last published tick if this driver exits during the match.
+    matches = list(tmp.glob("host-match-*.fwm"))
+    assert len(matches) == len(expected) and all(m.stat().st_size for m in matches), matches
+    for match in matches:
+        subprocess.run([BUILD / "grenville", "--threaded", "--headless", "--review", match],
+                       cwd=BUILD, timeout=45, check=True)
     path = "relay" if args.relay else "direct"
     assert host.read_text().count("path=" + path) >= args.guests
     for name, _, log in processes:

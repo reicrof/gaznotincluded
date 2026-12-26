@@ -79,7 +79,7 @@ static bool init(fw_game_t *game)
       return false;
    lobby(g);
    if (g->opts.review)
-      return review_init(g);
+      return review_file(g);
    if (g->opts.hostViewer)
       return recording_begin(g);
    // Fieldwork budgets the recording stream against the initial world.
@@ -190,11 +190,6 @@ static void automatic(App *g)
 static void update(fw_game_t *game, bool paused)
 {
    App *g = game->state;
-   if (g->opts.review)
-   {
-      review_update(g);
-      return;
-   }
    recording_tick(g);
    if (g->opts.hostViewer && fw_game_replay_info(game).state != FW_REPLAY_PLAYING)
    {
@@ -233,9 +228,10 @@ static void update(fw_game_t *game, bool paused)
          preferences(g, true);
       g->sim->style = 0;
    }
+   g->teleports = 0;
    receive(g);
-   if (g->sharing)
-      gren_review_pump(g);
+   if (fw_game_quitting(game))
+      return;
    if (g->opts.playtest)
       playtest(g);
    else if (g->opts.continuity)
@@ -323,8 +319,6 @@ static void update(fw_game_t *game, bool paused)
    if (!g->guest && g->sim->group.value)
       sync_actors(g);
    int phase = g->sim->m.phase;
-   if (g->opts.store)
-      match_transition(g, g->sim->oldphase);
    if (g->sim->oldphase != phase)
    {
       if (playing(g) && (!g->sim->oldphase || g->sim->oldphase >= WIN))
@@ -335,7 +329,13 @@ static void update(fw_game_t *game, bool paused)
       if (!phase && g->sim->menu != HOME)
          go(g, ROOM);
       if (phase >= WIN)
+      {
+         // Clear live impacts at a deterministic boundary, including
+         // during private replay, before the viewer can seek backwards.
+         fw_decals_clear(game->level);
+         fw_particles_clear(game->level);
          go(g, RESULTS);
+      }
       g->sim->oldphase = phase;
    }
    if (!playing(g))
@@ -356,7 +356,7 @@ static void update(fw_game_t *game, bool paused)
 static fw_physics_t *physics(fw_game_t *game)
 {
    App *g = game->state;
-   return !g->opts.review && (!g->opts.hostViewer || fw_game_replay_info(game).state == FW_REPLAY_PLAYING) &&
+   return (!g->opts.hostViewer || fw_game_replay_info(game).state == FW_REPLAY_PLAYING) &&
           playing(g) && !g->guest ? g->sim->world : NULL;
 }
 static void published(fw_game_t *game)
@@ -369,7 +369,8 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
 {
    App *g = game->state;
    replay_presented(game, info);
-   recording_controls(g);
+   if (g->opts.hostViewer)
+      host_playback_status(g);
    if (info.draws && g->charactersReady < CHARACTER_COUNT && !load_characters(g, false))
       fw_game_exit(game, 1);
 }
@@ -380,7 +381,8 @@ static void shutdown_game(fw_game_t *game)
       return;
    if (g->sim->menu == OPTIONS && !g->watching)
       preferences(g, true);
-   review_close(g);
+   if (g->matchScene && g->matchScene->reg)
+      fw_entity_registry_close(g->matchScene->reg);
    close_net(g);
    release_world(g);
    if (g->audio)
@@ -400,7 +402,7 @@ static int play(fw_game_display_t *display, void *context)
    Session *session = context;
    Launch *o = &session->launch;
    fw_game_config_t *config = &session->config;
-   bool menuReview = false;
+   const char *base = o->base;
    for (;;)
    {
       int result = 2;
@@ -409,17 +411,11 @@ static int play(fw_game_display_t *display, void *context)
          result = fw_game_run_on_display(display, config, &session->module, o);
          gren_recording_close(o);
       }
-      bool reviewFailed = menuReview && result && result < OPEN_HOST;
-      if (reviewFailed)
-         result = OPEN_HOME;
-      menuReview = result == OPEN_MATCH || result == OPEN_DOWNLOAD;
-      if (result < OPEN_HOST || result > OPEN_DOWNLOAD)
+      if (result < OPEN_HOST || result > OPEN_HOME)
          return result;
       *o = (Launch){.port = 42000, .clients = 1, .threaded = o->threaded, .host = result == OPEN_HOST,
                     .joinMenu = result == OPEN_JOIN, .netStats = o->netStats, .noHistory = o->noHistory,
-                    .base = o->base,
-                    .hostViewer = result == OPEN_LIBRARY, .reviewFailed = reviewFailed,
-                    .review = result == OPEN_MATCH ? "latest" : result == OPEN_DOWNLOAD ? "downloaded" : NULL};
+                    .base = base};
    }
 }
 
@@ -435,6 +431,7 @@ int main(int argc, char **argv)
       return 1;
    }
    Launch o = {.port = 42000, .clients = 1};
+   bool legacyMatchFlag = false;
    setbuf(stdout, NULL);
    for (int j = 1; j < argc; j++)
    {
@@ -458,10 +455,8 @@ int main(int argc, char **argv)
          o.record = true;
       else if (!strcmp(a, "--rewind"))
          o.rewind = true;
-      else if (!strcmp(a, "--share-matches"))
-         o.matches = o.share = true;
-      else if (!strcmp(a, "--record-matches"))
-         o.matches = true;
+      else if (!strcmp(a, "--share-matches") || !strcmp(a, "--record-matches"))
+         legacyMatchFlag = true;  // Older host launch commands remain valid.
       else if (!strcmp(a, "--defense"))
          o.test = o.headless = o.defense = true;
       else if (!strcmp(a, "--playtest"))
@@ -522,12 +517,12 @@ int main(int argc, char **argv)
       }
    }
    if (((o.hostViewer || o.review) && (o.host || o.connect || o.code || o.solo || o.characters || o.style ||
-                                      o.test || o.playtest || o.autoPlay || o.record || o.matches ||
+                                      o.test || o.playtest || o.autoPlay || o.record ||
                                       (o.hostViewer && o.review) || (o.playback && o.recover))) ||
        (o.rewind && (o.host || o.connect || o.code || o.review || o.hostViewer || o.test || o.autoPlay ||
                      o.playtest || o.style || o.characters)) ||
        (o.record && (o.connect || o.code || o.characters || o.style || o.test || o.autoPlay || o.playtest)) ||
-       (o.loopback && (!o.host || !o.cert)) || (o.matches && (!o.host || o.autoPlay || o.playtest)) ||
+       (o.loopback && (!o.host || !o.cert)) || (legacyMatchFlag && !o.host) ||
        (o.characters && (o.headless || o.style || o.solo || o.host || o.code || o.connect)) ||
        (o.playtest && (o.test || o.autoPlay || o.style || o.frames || o.solo || o.code || (o.host && !o.cert))) ||
        (o.autoPlay && (!o.headless || (!o.cert && !o.connect && !o.directoryPort))) ||
@@ -578,6 +573,8 @@ int main(int argc, char **argv)
        .timeline = &lodge_timeline,
        .replay_hash = replay_digest,
        .match_frame = gren_match_sample,
+       .match_render = match_render(),
+       .match_resume = match_resume,
        .external_event = replay_menu_event,
        .presented = presented,
        .event = event,

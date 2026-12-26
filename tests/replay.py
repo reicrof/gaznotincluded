@@ -28,7 +28,10 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
         if mode in ("history", "opted-out", "rewind", "rewind-play", "rewind-clip"):
             env.pop("FW_REPLAY_MIB")
         args = [exe, "--threaded"]
-        if mode.startswith("rewind"):
+        if mode == "solo-results" and solo:
+            env.pop("FW_REPLAY_MIB")
+            args.append("--record")
+        if mode.startswith("rewind") or mode == "solo-rewind":
             args.append("--rewind")
         if solo:
             args.append("--solo")
@@ -37,10 +40,17 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
         assert result.returncode == expected, (mode, result.returncode)
 
     run("history", solo=False)
-    assert slot.with_name("history.txt").read_text() == "off"
+    slot.with_name("history.txt").write_text("off")
     run("opted-out", solo=False)
-    assert slot.with_name("history.txt").read_text() == "on"
+    slot.with_name("history.txt").unlink()
     assert slot.with_name("solo-v4.clip.replay").stat().st_size
+    run("solo-results", solo=False)
+    assert len(list(slot.parent.glob("solo-v4-*.fwm"))) == 3
+    run("solo-results")
+    run("solo-verify", solo=False)
+    assert len(list(slot.parent.glob("solo-v4-*.fwm"))) == 6
+    run("solo-rewind")
+    assert len(list(slot.parent.glob("solo-v4-*.fwm"))) == 9
     run("switch", solo=False)
     run("bindings", solo=False)
     run("rewind")

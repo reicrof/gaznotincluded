@@ -6,7 +6,7 @@ The ten survivors and ground robot use Fieldwork skinning, layers, masks, two-bo
 
 Fieldwork includes independent gain and pitch ramps. The ATV and generator change pitch without restarting their loops. The wind, ambient bed, generator, hearth, ATV and individual fires share one ambience bus. Grenville keeps the playback IDs in presentation state and updates the mix from the local listener and match state.
 
-Grenville uses the ABI 56 recording, offline network and match viewer APIs.
+Grenville uses Fieldwork ABI 59. Fieldwork manages the public recorder, review and room streaming. Grenville signals round boundaries, projects poses, marks gameplay events and renders a separate scene.
 The [recording guide](README.md#recording-recovery-and-match-review) covers the private and visual outputs.
 The F12 tests observe the public editor panel and SDL input. They no longer include the engine workspace headers.
 
@@ -15,9 +15,9 @@ In the two-player Debug rotation test, this allowed a clip to be exported during
 The recorder reported a peak of 118,751,232 bytes during the sampled run, within the 128 MiB cap.
 The test uses one-second checkpoints to exercise rotation in a short session.
 
-In the solo Metal test, the initial 32 MiB rewind allocation retained about 81 ticks during a quiet stretch after firing. At 36 MiB the same scene held 251 ticks after a longer run. The reference image occupied 28,208,648 bytes and worker storage took 4,112,240 bytes. The remaining 92 MiB recorder could save a manual file and export a fresh clip after an F12 branch. These are observations from a short Debug test. Retention depends on changes to the world.
+In the solo Metal test, the initial 32 MiB rewind allocation retained about 81 ticks during a quiet stretch after firing. At 36 MiB the same scene held 251 ticks after a longer run. The reference image occupied 28,208,648 bytes and worker storage took 4,112,240 bytes. The combined 108 MiB public and private recorder could save a manual file and export a fresh clip after an F12 branch. These are observations from a short Debug test. Retention depends on changes to the world.
 
-The recording checkpoint hook resolves pending F12 button releases before the next private recording starts. Replay verification covers a movement key released inside F12. The shared viewer has its own render state and lighting registry, and borrows the network reader only between updates. The loopback test compares the guest download with the host file and replays the authoritative session without reopening a room.
+The recording checkpoint hook resolves pending F12 button releases before the next private recording starts. Replay verification covers a movement key released inside F12. The shared viewer has its own render state and lighting registry, and borrows the network reader only between updates. The loopback test changes the guest camera and playhead independently of the host, verifies the guest writes no match file and replays the authoritative session without reopening a room.
 
 | Missing capability in this SDK | What it would improve |
 | --- | --- |

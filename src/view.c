@@ -113,8 +113,6 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
 {
    (void)alpha;
    App *g = game->state;
-   if (g->opts.review || review_scene(g))
-      return review_viewer(g)->camera;
    Player *p = self(g);
    if (g->opts.characters)
       return (fw_camera_t){.eye = {0, 1.15, 3.1}, .pitch = -.08, .vertical_fov = .84};
@@ -312,17 +310,6 @@ static void loose(Models *m, Stage *s, int id, V p, float yaw, float scale)
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
-   const App *sceneApp = review_scene(g);
-   fw_scene_context_t playback;
-   if (sceneApp)
-   {
-      g = sceneApp;
-      playback = *ctx;
-      playback.state = g;
-      playback.entities = g->reg;
-      playback.alpha = 0;
-      ctx = &playback;
-   }
    bool timeline = g->rewindEnabled && g->lighting.open && g->sim->world;
    const Match *m = &g->sim->m;
    fw_alloc_t *f = ctx->frame;
@@ -468,8 +455,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
                 .volumetric = true,
                 .cast_shadows = true};
          }
-         if (g->opts.review ? review_viewer(g)->mode == FW_MATCH_EYES && review_viewer(g)->target == (unsigned)i + 1
-                            : !timeline && i == g->sim->me)
+         if (!timeline && !g->thirdPerson && i == g->sim->me)
             continue;
          models.owner = g->sim->pawn[i];
          V pos = timeline && p->hp && !p->seat ? fw_entity_position(g->reg, models.owner) : p->pos;

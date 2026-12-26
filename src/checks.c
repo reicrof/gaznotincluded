@@ -1385,8 +1385,8 @@ void continuity_check(App *g)
          if (g->sim->me == 1)
          {
             face(g, m->player[0].pos);
-            event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_DOWN, .key = FW_KEY_G});
-            event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_UP, .key = FW_KEY_G});
+            event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_DOWN, .key = FW_KEY_G, .action = DISCARD});
+            event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_UP, .key = FW_KEY_G, .action = DISCARD});
          }
          else
          {
@@ -1702,7 +1702,9 @@ void coop_check(App *g)
          g->sim->local.actions |= RELOAD;
       return;
    }
-   float best = g->guest ? 14 : 30;
+   // Use the playtest sight line on headless guests too. Shooting through
+   // walls wastes the party's magazines before the last heavy arrives.
+   float best = 26;
    int pick = -1;
    for (int i = 0; i < ENEMIES; i++)
    {
@@ -1711,14 +1713,17 @@ void coop_check(App *g)
          continue;
       V pos = add(r->pos, up(botHeight(r->kind) * .35f));
       float d = len(sub(pos, eye(p)));
-      if (d < best && (g->guest || clear(g, eye(p), pos)))
+      if (d < best && sightline(g, eye(p), pos))
       {
          pick = i;
          best = d;
          face(g, pos);
       }
    }
-   if (pick >= 0 && g->sim->now % 16 == 0)
+   // Aim down sights so the test shoots along the chosen sight line.
+   // Let the host use the regular weapon cooldown as in defense_check.
+   g->sim->buttons[AIM_GUN] = pick >= 0;
+   if (pick >= 0 && (!g->guest || g->sim->now % 16 == 0))
       g->sim->local.actions |= DOWN;
 }
 

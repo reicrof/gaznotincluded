@@ -16,6 +16,16 @@
 
 static const char *mode;
 static int frame, transitions;
+static bool failRoom;
+
+fw_net_stats_t test_net_stats(const fw_net_t *session, fw_peer_t peer)
+{
+   fw_net_stats_t stats = fw_net_stats(session, peer);
+   if (failRoom)
+      return (fw_net_stats_t){.state = FW_NET_FAILED, .reason = "Test room closed"};
+   return stats;
+}
+
 static void (*update_game)(fw_game_t *, bool);
 static void (*present_game)(fw_game_t *, fw_frame_info_t);
 
@@ -180,6 +190,10 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
    Match *m = &g->sim->m;
    if (type == 100)
       m->clock = m->waves = 1;
+   else if (type == 103)
+      self(g)->hp = 0;
+   else if (type == 104)
+      g->sim->local.actions |= FREE | TOOL;  // Add a camera target.
    else if (type == 102)
    {
       Requests *q = &g->sim->host.requests[1];
@@ -198,11 +212,17 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
       replay_menu_event(game, type, bytes, size);
 }
 
+static const App *review_scene(const App *g)
+{
+   fw_match_view_t vwr = fw_game_match_view(g->game);
+   return vwr.frame && vwr.quality == FW_MATCH_EXACT_FRAME ? g->matchScene : NULL;
+}
+
 static void guest_review(fw_game_t *game, fw_frame_info_t info)
 {
    App *g = game->state;
    present_game(game, info);
-   REQUIRE(g->sharing && !fw_game_record_status(game).permitted && !fw_game_rewind_info(game).capacity);
+   REQUIRE(fw_game_match_view(g->game).available && !fw_game_record_status(game).permitted && !fw_game_rewind_info(game).capacity);
    static int stage;
    if (stage == 0 && g->connected && g->sim->me && g->sim->menu == ROOM)
    {
@@ -214,9 +234,16 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       click_at(640, 345);
       stage++;
    }
-   if (stage == 6 && !g->spectating)
+   if (stage == 7 && !fw_game_match_view(g->game).active)
    {
-      REQUIRE(g->sim->menu == RESULTS && g->connected);
+      REQUIRE(g->sim->menu == RESULTS && g->connected && fw_net_replay_review_active(g->net));
+      FILE *done = fopen(getenv("GREN_REVIEW_DONE"), "w");
+      REQUIRE(done && !fclose(done));
+      stage++;
+   }
+   if (stage == 8 && !fw_net_replay_review_active(g->net))
+   {
+      REQUIRE(!fw_game_match_view(g->game).active && g->sim->menu == RESULTS && g->connected);
       puts("Guest returned to live results");
       fw_game_exit(game, 0);
       return;
@@ -226,40 +253,177 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       return;
    REQUIRE(stage >= 2 && g->sim->m.phase == WIN && g->sim->menu == RESULTS);
    REQUIRE(scene->reg != g->reg && scene->sim != g->sim && !scene->sim->world && info.draws);
-   fw_match_viewer_t *viewer = review_viewer(g);
-   const fw_match_info_t *match = fw_match_info(viewer->reader);
-   fw_match_info_t offer;
-   if (stage == 2 && fw_net_replay_list(g->net, &offer, 1))
+   fw_match_view_t viewer = fw_game_match_view(g->game);
+   const fw_match_info_t *match = viewer.info;
+   static V initial;
+   if (stage == 2)
    {
-      REQUIRE(offer.id == match->id && scene->sim->m.phase == PREP);
-      puts("Guest received eligible match and first exact frame");
-      REQUIRE(fw_match_viewer_seek(viewer, match->last));
+      REQUIRE(viewer.paused && viewer.frame->tick == match->first && scene->sim->m.phase == PREP);
+      REQUIRE(viewer.mode == FW_MATCH_EYES && viewer.target == 1);
+      tap(SDL_SCANCODE_TAB);
       stage++;
    }
-   else if (stage == 3 && scene->sim->m.phase == WIN)
+   else if (stage == 3)
    {
-      REQUIRE(viewer->frame->tick == match->last);
-      tap(SDL_SCANCODE_F2);
-      tap(SDL_SCANCODE_F2);
+      Player *p = &scene->sim->m.player[1];
+      REQUIRE(viewer.mode == FW_MATCH_EYES && viewer.target == 2 && scene->sim->me == 1);
+      REQUIRE(len(sub(viewer.camera.eye, eye(p))) < .001f);
+      REQUIRE(viewer.camera.yaw == p->yaw && viewer.camera.pitch == p->pitch);
+      initial = viewer.camera.eye;
+      tap(SDL_SCANCODE_C);
+      key(SDL_SCANCODE_W, true);
       stage++;
    }
    else if (stage == 4)
    {
-      REQUIRE(!fw_net_replay_progress(g->net).active && strstr(download_status(g), "cancelled"));
-      tap(SDL_SCANCODE_F2);
+      REQUIRE(viewer.mode == FW_MATCH_FREE && viewer.paused && len(sub(viewer.camera.eye, initial)) > .1f);
+      REQUIRE(viewer.frame->tick == match->first && !g->sim->buttons[MOVE_AHEAD]);
+      key(SDL_SCANCODE_W, false);
+      tap(SDL_SCANCODE_C);
       stage++;
    }
    else if (stage == 5)
    {
-      fw_net_replay_progress_t p = fw_net_replay_progress(g->net);
-      REQUIRE(p.id == match->id);
-      if (p.active)
-         return;
-      REQUIRE(p.result == FW_MATCH_OK && p.received == p.bytes && p.bytes);
-      puts("Guest verified stream, seek, cancellation and complete download");
-      FILE *done = fopen(getenv("GREN_DOWNLOAD_DONE"), "w");
-      REQUIRE(done && !fclose(done));
+      REQUIRE(viewer.mode == FW_MATCH_ORBIT && viewer.target == 2);
+      REQUIRE(fw_game_match_seek(g->game, match->last));
       stage++;
+   }
+   else if (stage == 6 && scene->sim->m.phase == WIN)
+   {
+      REQUIRE(viewer.frame->tick == match->last);
+      tap(SDL_SCANCODE_ESCAPE);
+      stage++;
+   }
+}
+
+// Play consecutive rounds on the same display, with and without a listener.
+static void match_results(App *g)
+{
+   Match *m = &g->sim->m;
+   static uint64_t previous;
+   static V initial;
+   bool solo = g->opts.offline;
+   REQUIRE(solo == !g->net && fw_game_match_view(g->game).available);
+   if (m->phase == LOBBY && (solo || fw_net_telemetry(g->net, 0).state == FW_NET_ONLINE))
+   {
+      if (m->run == 2 && !m->bots)
+         REQUIRE(fw_game_external_event(g->game, 104, NULL, 0));
+      else if (!g->startWhenReady)
+         tap(SDL_SCANCODE_RETURN);
+   }
+   if (m->phase == PREP && m->ticks == 3)
+   {
+      REQUIRE(fw_game_record_status(g->game).match_id);
+      if (m->run == 1)
+         tap(SDL_SCANCODE_ESCAPE);
+      else if (m->run == 2)
+         REQUIRE(fw_game_external_event(g->game, 103, NULL, 0));
+      else
+         REQUIRE(fw_game_external_event(g->game, 100, NULL, 0));
+   }
+   if (m->phase == WAVE && m->run == 3)
+      REQUIRE(fw_game_external_event(g->game, 101, NULL, 0));
+   if (g->sim->menu == PAUSE && m->ticks == 4)
+      click_at(640, 472);  // End run
+   if (m->phase < WIN)
+      return;
+   REQUIRE(m->phase == (m->run == 1 ? ENDED : m->run == 2 ? LOSS : WIN));
+   REQUIRE(g->sim->menu == RESULTS);
+   const App *scene = review_scene(g);
+   if (g->checks == 0 && scene)
+   {
+      fw_match_view_t vwr = fw_game_match_view(g->game);
+      const fw_match_info_t *match = vwr.info;
+      REQUIRE(vwr.paused && vwr.frame->tick == match->first && scene->sim->m.phase == PREP);
+      REQUIRE(vwr.mode == FW_MATCH_EYES && vwr.target == 1 && scene->sim != g->sim);
+      REQUIRE(match->last - match->first == m->ticks + (m->phase == ENDED));
+      REQUIRE(match->id != previous);
+      previous = match->id;
+      if (m->run == 3)
+         key(SDL_SCANCODE_TAB, true);
+      REQUIRE(fw_game_match_seek(g->game, match->last));
+      g->checks++;
+   }
+   else if (g->checks == 1 && scene && scene->sim->m.phase == m->phase)
+   {
+      REQUIRE(scene->sim->m.ticks == m->ticks);
+      if (m->run == 3)
+      {
+         key(SDL_SCANCODE_TAB, false);
+         REQUIRE(fw_game_match_view(g->game).target == 2 && scene->sim->me == 1);
+         initial = fw_game_match_view(g->game).camera.eye;
+         tap(SDL_SCANCODE_C);
+         key(SDL_SCANCODE_W, true);
+      }
+      else
+         tap(SDL_SCANCODE_ESCAPE);
+      g->checks++;
+   }
+   else if (g->checks == 2 && scene)
+   {
+      REQUIRE(fw_game_match_view(g->game).mode == FW_MATCH_FREE && fw_game_match_view(g->game).paused);
+      REQUIRE(len(sub(fw_game_match_view(g->game).camera.eye, initial)) > .1f && !g->sim->buttons[MOVE_AHEAD]);
+      key(SDL_SCANCODE_W, false);
+      tap(SDL_SCANCODE_SPACE);
+      g->checks++;
+   }
+   else if (g->checks == 3 && scene)
+   {
+      REQUIRE(!fw_game_match_view(g->game).paused && scene->sim->m.phase == PREP && m->phase == WIN);
+      tap(SDL_SCANCODE_ESCAPE);
+      g->checks++;
+   }
+   else if (g->checks >= 2 && !fw_game_match_view(g->game).active)
+   {
+      REQUIRE(!fw_game_match_view(g->game).info && (solo || !fw_net_replay_review_active(g->net)));
+      if (m->run == (solo ? 3 : 2))
+      {
+         puts(solo ? "Verified solo end, defeat, victory and first-person target switching" :
+                     "Verified manual end, return to lobby and automatic defeat review");
+         fw_game_exit(g->game, 0);
+      }
+      else
+      {
+         tap(SDL_SCANCODE_RETURN);
+         g->checks = 0;
+      }
+   }
+}
+
+static void interrupted_room(App *g)
+{
+   static uint64_t id;
+   if (g->net)
+   {
+      if (g->sim->menu == ROOM && fw_net_telemetry(g->net, 0).state == FW_NET_ONLINE)
+         tap(SDL_SCANCODE_RETURN);
+      if (playing(g) && g->sim->m.ticks == 10)
+      {
+         id = fw_game_record_status(g->game).match_id;
+         REQUIRE(id);
+         failRoom = true;
+      }
+      return;
+   }
+   if (transitions == 2)
+   {
+      REQUIRE(g->sim->menu == HOME);
+      fw_game_exit(g->game, 0);
+      return;
+   }
+   REQUIRE(transitions == 1 && !g->opts.review);
+   fw_match_view_t view = fw_game_match_view(g->game);
+   if (!view.frame)
+      return;
+   REQUIRE(view.info->id == id && view.paused);
+   if (view.frame->tick != view.info->last)
+      REQUIRE(fw_game_match_seek(g->game, view.info->last));
+   else
+   {
+      REQUIRE(g->matchScene->sim->m.ticks == 10 && g->matchScene->sim->m.phase == PREP);
+      puts("Verified offline review of the interrupted run");
+      tap(SDL_SCANCODE_ESCAPE);
+      failRoom = false;
    }
 }
 
@@ -269,6 +433,12 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
    REQUIRE(++frame < 1800);
    fw_game_replay_info_t r = fw_game_replay_info(game);
    REQUIRE(r.state != FW_REPLAY_DESYNC && r.state != FW_REPLAY_ERROR);
+   if (!strcmp(mode, "host-interrupted"))
+   {
+      present_game(game, info);
+      interrupted_room(g);
+      return;
+   }
    if (!strcmp(mode, "host-guest"))
    {
       guest_review(game, info);
@@ -276,25 +446,43 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
    }
    if (g->opts.review)
    {
-      fw_match_viewer_t *vwr = review_viewer(g);
-      const fw_match_info_t *match = fw_match_info(vwr->reader);
+      fw_match_view_t vwr = fw_game_match_view(g->game);
+      const fw_match_info_t *match = vwr.info;
       REQUIRE(!g->net && !g->sim->world && info.draws);
+      App *scene = g->matchScene;
+      REQUIRE(scene && scene != g);
       if (frame == 1)
       {
-         REQUIRE(g->sim->m.count == 2 && g->sim->m.player[1].in);
-         REQUIRE(fw_match_viewer_seek(vwr, match->last));
+         REQUIRE(scene->sim->m.count == 2 && scene->sim->m.player[1].in);
+         REQUIRE(vwr.paused && vwr.mode == FW_MATCH_EYES);
+         REQUIRE(fw_game_match_seek(g->game, match->last));
       }
       if (frame == 2)
       {
-         REQUIRE(g->sim->m.phase == WIN);
-         unsigned markers;
-         REQUIRE(fw_match_markers(vwr->reader, &markers) && markers >= 5);
-         REQUIRE(fw_match_viewer_seek(vwr, match->first));
+         REQUIRE(scene->sim->m.phase == WIN);
+         REQUIRE(vwr.markers && vwr.marker_count >= 5);
+         REQUIRE(fw_game_match_seek(g->game, match->first));
       }
       if (frame == 3)
       {
-         REQUIRE(playing(g));
-         puts("Match viewer verified first and final frames and backward seek");
+         REQUIRE(playing(scene) && vwr.frame->tick == match->first);
+         unsigned n = vwr.marker_count;
+         const fw_match_marker_t *markers = vwr.markers;
+         unsigned i = 0;
+         while (i < n && markers[i].kind != MARK_SHOT)
+            i++;
+         REQUIRE(i < n && markers[i].actor == 2 && fw_game_match_seek(g->game, markers[i].tick));
+         tap(SDL_SCANCODE_TAB);
+      }
+      if (frame == 4)
+      {
+         REQUIRE(vwr.target == 2 && scene->sim->me == 1 && self(scene)->kick > .14f);
+         tap(SDL_SCANCODE_SPACE);
+      }
+      if (frame == 5)
+      {
+         REQUIRE(!vwr.paused && self(scene)->kick > 0 && self(scene)->kick < .14f);
+         puts("Match viewer verified first and final frames, backward seek and first-person recoil");
          fw_game_exit(game, 0);
       }
       return;
@@ -321,6 +509,11 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       return;
    }
    present_game(game, info);
+   if (!strcmp(mode, "host-results"))
+   {
+      match_results(g);
+      return;
+   }
    fw_record_status_t st = fw_game_record_status(game);
    REQUIRE(st.permitted && st.automatic && st.peak <= st.limit && st.limit == (128u << 20));
    Match *m = &g->sim->m;
@@ -350,29 +543,25 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
    if (m->phase == WIN && !st.exporting && frame > 1)
    {
       REQUIRE(!st.export_failed && st.saved_ticks && !st.match_id);
-      if (g->opts.share)
+      REQUIRE(fw_game_match_view(g->game).available && !fw_game_rewind_info(game).capacity);
+      if (!g->checks && review_scene(g))
       {
-         REQUIRE(g->sharing && !fw_game_rewind_info(game).capacity);
-         if (g->checks == 0 && review_available(g))
-         {
-            click_at(265, 32);
-            g->checks++;
-         }
-         if (g->checks == 1 && review_scene(g))
-         {
-            REQUIRE(review_scene(g)->sim->m.phase == PREP && g->sim->m.phase == WIN);
-            FILE *done = fopen(getenv("GREN_DOWNLOAD_DONE"), "r");
-            if (done)
-            {
-               fclose(done);
-               tap(SDL_SCANCODE_ESCAPE);
-               g->checks++;
-            }
-         }
-         if (g->checks < 2 || g->spectating)
+         fw_match_view_t vwr = fw_game_match_view(g->game);
+         REQUIRE(review_scene(g)->sim->m.phase == PREP && g->sim->m.phase == WIN);
+         REQUIRE(vwr.paused && vwr.mode == FW_MATCH_EYES && vwr.target == 1);
+         REQUIRE(vwr.frame->tick == vwr.info->first);
+         const char *path = getenv("GREN_REVIEW_DONE");
+         FILE *done = path ? fopen(path, "r") : NULL;
+         if (path && !done)
             return;
-         REQUIRE(!fw_net_replay_review_active(g->net) && g->sim->menu == RESULTS);
+         if (done)
+            fclose(done);
+         tap(SDL_SCANCODE_ESCAPE);
+         g->checks++;
       }
+      if (!g->checks || fw_game_match_view(g->game).active)
+         return;
+      REQUIRE(!fw_net_replay_review_active(g->net) && g->sim->menu == RESULTS);
       if (!g->testStart)
          g->testStart = frame;
       if (frame - g->testStart > 45)
@@ -401,6 +590,27 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    Simulation *s = g->sim;
    fw_game_replay_info_t r = fw_game_replay_info(game);
    REQUIRE(++frame < 1200);
+   if (!strcmp(mode, "solo-verify"))
+   {
+      REQUIRE(!fw_game_match_view(g->game).active && !g->net);
+      if (frame == 1)
+         REQUIRE(fw_game_replay_play(game, NULL));
+      else if (r.state == FW_REPLAY_FINISHED)
+      {
+         REQUIRE(s->m.run == 3 && s->m.phase == WIN && s->menu == RESULTS);
+         puts("Verified private playback across solo reviews without starting another review");
+         fw_game_exit(game, 0);
+      }
+      else
+         REQUIRE(r.state == FW_REPLAY_PLAYING);
+      return;
+   }
+   if (!strcmp(mode, "solo-results") || !strcmp(mode, "solo-rewind"))
+   {
+      REQUIRE(g->opts.offline && fw_game_match_view(game).available);
+      match_results(g);
+      return;
+   }
    if (!strcmp(mode, "bindings"))
    {
       switch (frame)
@@ -447,7 +657,12 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    {
       fw_game_rewind_info_t h = fw_game_rewind_info(game);
       fw_record_status_t st = fw_game_record_status(game);
-      REQUIRE(h.capacity == 36u << 20 && st.limit == 92u << 20);
+      REQUIRE(h.capacity == 36u << 20 && st.limit == 108u << 20 && st.peak <= st.limit);
+      static uint64_t round;
+      if (frame == 2)
+         round = st.match_id;
+      if (frame >= 2)
+         REQUIRE(round && st.match_id == round && !fw_game_match_view(game).active);
       REQUIRE(r.state != FW_REPLAY_ERROR && r.state != FW_REPLAY_DESYNC);
       static unsigned tick;
       switch (frame)
@@ -513,25 +728,25 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       }
       if (frame == 2)
       {
-         REQUIRE(g->replayMenu && !memcmp(s->buttons, (bool[GAME_BUTTONS]){0}, GAME_BUTTONS));
+         REQUIRE(s->menu == HOME && !memcmp(s->buttons, (bool[GAME_BUTTONS]){0}, GAME_BUTTONS));
          key(SDL_SCANCODE_Z, false);
-         click_at(480, 222); // Toggle automatic history.
+         REQUIRE(fw_game_record_automatic(game, !enabled));
       }
       if (frame == 3)
       {
          REQUIRE(status.automatic != enabled);
-         click_at(782, 222); // Explicit manual recording works in either mode.
+         REQUIRE(fw_game_replay_record(game, NULL));
       }
       if (frame == 6)
       {
          REQUIRE(status.manual);
-         click_at(480, 275); // Export with the manual sink attached.
+         REQUIRE(fw_game_replay_save(game, 30, NULL));
       }
       if (frame > 6 && !status.exporting)
       {
          REQUIRE(status.saved_ticks && !status.export_failed);
          if (status.manual)
-            click_at(782, 222);
+            REQUIRE(fw_game_replay_stop(game));
          else
          {
             REQUIRE(status.automatic != enabled);
@@ -611,6 +826,12 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       }
       return;
    }
+   static uint64_t before_load;
+   if (frame == 8 && !strcmp(mode, "record"))
+   {
+      uint64_t restored = fw_game_record_status(game).match_id;
+      REQUIRE(restored && restored != before_load && !fw_game_match_view(game).active);
+   }
    if (frame == 7)
    {
       if (!strcmp(mode, "record"))
@@ -647,7 +868,9 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(!fw_entity_lookup(g->reg, shot).object && !fw_entity_lookup(g->reg, area).object);
          grid_set_stage(g, POWER_RESTORED);
          verify_grid(g, true);
-         REQUIRE(fw_game_quickload(game));
+         before_load = fw_game_record_status(game).match_id;
+         REQUIRE(before_load && fw_game_quickload(game));
+         REQUIRE(!fw_game_record_status(game).match_id && !fw_game_match_view(game).active);
          REQUIRE(g->sim->now == tick && g->sim->m.power == POWER_GENERATOR && g->sim->m.powerTick == 315);
          verify_grid(g, false);
          verify_match(g, drop, shot, area);
@@ -735,7 +958,7 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
    mode = scenario;
    update_game = module->fixed_update;
    present_game = module->presented;
-   if (!strncmp(mode, "host-", 5))
+   if (!strncmp(mode, "host-", 5) || !strncmp(mode, "solo-", 5))
    {
       module->external_event = fixture_event;
       module->checkpoint_restored = fixture_restore;

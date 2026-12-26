@@ -105,6 +105,7 @@ void grid_set_stage(App *g, int stage)
    if (supplied(stage) != supplied(m->power))
       m->powerTick = m->ticks;
    m->power = stage;
+   mark_objective(g);
    grid_sync(g);
 }
 

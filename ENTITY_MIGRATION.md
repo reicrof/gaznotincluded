@@ -1,4 +1,6 @@
-# Grenville on Fieldwork ABI 56
+# Grenville entity migration on Fieldwork ABI 56
+
+These measurements describe the earlier entity migration. The [current SDK requirements](README.md#source-checkout) cover managed replay.
 
 The measurements below describe the original entity port at Grenville
 `01d19bc` and Fieldwork `a931fc1`. The subsequent recording integration uses
@@ -110,7 +112,7 @@ interpolation from reviving a previous item. A temporary disconnect
 preserves a reservation. A permanent departure retires the player and
 detaches outstanding attacks.
 
-Use protocol `0x474e490d` for this build. The separate historical
+Use protocol `0x474e490e` for the additional host-ended result. The separate historical
 Grenville branch used `0x474e490c` with a different wire layout.
 The original entity port used `grenville-solo-v3`. Keep its saves and
 recordings with the original game and map. Current builds use a separate

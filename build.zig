@@ -7,11 +7,11 @@ const Engine = struct { source: Path, sdk: Path, check: *Build.Step };
 
 fn fieldwork(b: *Build, repo: []const u8) Engine {
     const source: Path = .{ .cwd_relative = b.pathFromRoot(repo) };
-    const sdk: Path = if (b.option([]const u8, "fieldwork-sdk", "Prebuilt Fieldwork install prefix (default: Fieldwork/zig-out)")) |prefix|
+    const sdk: Path = if (b.option([]const u8, "fieldwork-sdk", "Prebuilt Fieldwork install prefix (default: Fieldwork/zig-out/engine)")) |prefix|
         .{ .cwd_relative = b.pathFromRoot(prefix) }
     else
-        source.path(b, "zig-out");
-    const check = b.step("fieldwork", "Check the prebuilt Fieldwork SDK");
+        source.path(b, "zig-out/engine");
+    const check = b.step("fieldwork-files", "Check the prebuilt Fieldwork files");
     // A launcher-only build can have assets without the SDK libraries.
     for ([_][]const u8{
         "lib/libfieldwork.a",
@@ -19,11 +19,11 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         "lib/libfieldwork_tls.a",
         "lib/libSDL3.a",
         "include/fieldwork/game.h",
+        "include/fieldwork/features.h",
         "include/fieldwork/map_file.h",
         "include/fieldwork/replay.h",
         "include/fieldwork/network.h",
         "include/fieldwork/match_replay.h",
-        "include/fieldwork/match_viewer.h",
         "include/fieldwork/fw_volume.glsl",
         "include/fieldwork/fw_sun.glsl",
         "include/fieldwork/fw_skylight.glsl",
@@ -31,7 +31,6 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         if (b.graph.host.result.os.tag == .macos) "bin/shaders/scene.frag.msl" else "bin/shaders/scene.frag.spv",
         "bin/assets/audio",
         "bin/assets/ui",
-        "bin/assets/network",
     }) |file| {
         const path = sdk.path(b, file).getPath(b);
         std.Io.Dir.accessAbsolute(b.graph.io, path, .{ .read = true }) catch |err| {
@@ -106,6 +105,7 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testi
     if (testing and !driver) {
         m.addCMacro("fw_game_run_on_display", "test_run_on_display");
         m.addCMacro("fw_window_capture", "test_window_capture");
+        m.addCMacro("fw_net_stats", "test_net_stats");
         m.addCMacro("fw_pose_solve_two_bone", "test_solve_two_bone");
     }
     m.addCSourceFile(.{ .file = b.path(path), .flags = flags });
@@ -141,6 +141,10 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: []const Path,
         m.addObjectFile(object(b, engine, optimize, "tests/editor.c", true));
         m.addObjectFile(object(b, engine, optimize, "tests/replay.c", true));
     }
+    return link(b, engine, m, name);
+}
+
+fn link(b: *Build, engine: Engine, m: *Build.Module, name: []const u8) *Build.Step.Compile {
     m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork_net.a"));
     m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork.a"));
     m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork_tls.a"));
@@ -191,14 +195,26 @@ fn imports(b: *Build) void {
     }
 }
 
+fn defaultFieldwork(b: *Build) []const u8 {
+    // An ignored local link can select a worktree without changing the sibling checkout.
+    b.build_root.handle.access(b.graph.io, "build/fieldwork/build.zig", .{ .read = true }) catch
+        return if (b.graph.host.result.os.tag == .macos) "../fieldwork" else "../Fieldwork";
+    return "build/fieldwork";
+}
+
 pub fn build(b: *Build) void {
     const minimum = @import("build.zig.zon").minimum_zig_version;
     if (comptime @import("builtin").zig_version.order(std.SemanticVersion.parse(minimum) catch unreachable) == .lt)
         @compileError("Grenville requires Zig " ++ minimum ++ " or newer");
     const optimize = b.standardOptimizeOption(.{});
-    const repo = b.option([]const u8, "fieldwork", "Fieldwork checkout containing the built zig-out SDK") orelse
-        b.graph.environ_map.get("FIELDWORK") orelse (if (b.graph.host.result.os.tag == .macos) "../fieldwork" else "../Fieldwork");
+    const repo = b.option([]const u8, "fieldwork", "Fieldwork checkout containing the built zig-out/engine SDK") orelse
+        b.graph.environ_map.get("FIELDWORK") orelse defaultFieldwork(b);
     const engine = fieldwork(b, repo);
+    const probe = module(b, optimize);
+    probe.addObjectFile(object(b, engine, optimize, "tests/sdk.c", false));
+    const sdk = link(b, engine, probe, "check-sdk");
+    b.step("fieldwork", "Compile and link a managed match client").dependOn(&sdk.step);
+
     const game = gameCode(b, engine, optimize, false);
     const app = executable(b, engine, optimize, game, false);
     const installed = b.addInstallArtifact(app, .{});
@@ -207,7 +223,7 @@ pub fn build(b: *Build) void {
     b.step("all", "Build Grenville and stage its runtime files").dependOn(install);
 
     const data = b.step("assets", "Stage game assets and shaders");
-    for ([_][]const u8{ "assets/audio", "assets/ui", "assets/network", "shaders" }) |dir| {
+    for ([_][]const u8{ "assets/audio", "assets/ui", "shaders" }) |dir| {
         const tree = installTree(b, engine.sdk.path(b, "bin").path(b, dir), dir);
         tree.dependOn(engine.check);
         data.dependOn(tree);
@@ -222,12 +238,6 @@ pub fn build(b: *Build) void {
     maps.step.dependOn(&installed.step);
     install.dependOn(&maps.step);
     install.dependOn(data);
-    for ([_][]const u8{ "tests/net_proxy.py", "tests/net_process.py" }) |fixture| {
-        const copy = b.addInstallFile(engine.source.path(b, fixture), fixture);
-        copy.step.dependOn(engine.check);
-        install.dependOn(&copy.step);
-    }
-
     const run = launch(b, &.{});
     const solo = launch(b, &.{"--solo"});
     if (b.args) |args| {
@@ -242,6 +252,7 @@ pub fn build(b: *Build) void {
     rigs.dependOn(&launch(b, &.{ "--check-assets", "assets" }).step);
     const tests = b.step("test", "Check assets, both physics modes and the five-wave defense");
     tests.dependOn(rigs);
+    tests.dependOn(&sdk.step);
     tests.dependOn(&launch(b, &.{"--test"}).step);
     tests.dependOn(&launch(b, &.{ "--test", "--threaded" }).step);
     tests.dependOn(&launch(b, &.{"--defense"}).step);
@@ -271,6 +282,15 @@ pub fn build(b: *Build) void {
 
     const coop = b.addSystemCommand(&.{ "python3", "-B", "tests/coop.py" });
     coop.step.dependOn(install);
+    // Only the impairment scenarios need the optional sample's packet proxy.
+    for (b.args orelse &.{}) |arg| {
+        if (!std.mem.eql(u8, arg, "--impaired") and !std.mem.eql(u8, arg, "--continuity")) continue;
+        for ([_][]const u8{ "tests/net_proxy.py", "tests/net_process.py" }) |fixture| {
+            const copy = b.addInstallFile(engine.source.path(b, "test").path(b, fixture), fixture);
+            coop.step.dependOn(&copy.step);
+        }
+        break;
+    }
     coop.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
     coop.addArgs(b.args orelse &.{"1"});
     b.step("test-network", "Run local co-op tests (default one guest)").dependOn(&coop.step);

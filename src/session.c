@@ -150,7 +150,7 @@ static void state(Wire *b, Match *m, int me)
    I(m->bots);
    I(m->invulnerable);
    I(m->freeze);
-   VALID(m->phase <= LOSS && m->count <= MAXP && m->waves >= 1 && m->waves <= 20 &&
+   VALID(m->phase <= ENDED && m->count <= MAXP && m->waves >= 1 && m->waves <= 20 &&
          m->wave <= m->waves && m->power <= POWER_RESTORED);
    for (int i = 0; i < MAXP; i++)
    {
@@ -355,7 +355,6 @@ static void visual(Wire *b, Effect *e)
 void close_net(App *g)
 {
    guest_acoustics(g, false);
-   review_disconnect(g);
    if (g->net)
       fw_net_disconnect(g->net);
    g->net = NULL;
@@ -373,7 +372,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e490d,
+       .protocol = 0x474e490e,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -404,12 +403,8 @@ bool network(App *g)
       message(g, "Could not open the session");
       return false;
    }
-   review_connect(g);
-   if (o->host && o->managed && !fw_net_record_bind(g->game, g->net, gameplay_message))
-   {
-      fprintf(stderr, "Host recording unavailable. Listener could not bind.\n");
-      message(g, "Host recording unavailable");
-   }
+   if (!fw_net_bind_game(g->game, g->net, match_version(g), gameplay_message))
+      fprintf(stderr, "Could not bind session recording\n");
    return true;
 }
 

@@ -208,7 +208,7 @@ void playtest(App *g)
          }
          printf(
              "%s wave %d at %.1fs, HP %.1f, ammo %d+%d, power %d, cores %d, deposited %d, refills bought %d\n",
-             ((const char *[]){"Lobby", "Preparing", "Defending", "After", "Won", "Lost"})[m->phase],
+             ((const char *[]){"Lobby", "Preparing", "Defending", "After", "Won", "Lost", "Ended"})[m->phase],
              m->wave,
              m->ticks * DT,
              p->hp,
