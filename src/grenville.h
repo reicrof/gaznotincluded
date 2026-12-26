@@ -168,8 +168,9 @@ enum
    STOP = 1024,
    TOOL = 2048,
    CANCEL = 4096,
-   PUSH = 8192,
-   DROP_WEAPON = 16384
+   THROW = 8192,
+   DROP_WEAPON = 16384,
+   SHOVE = 32768
 };
 enum
 {
@@ -220,8 +221,7 @@ typedef struct
    V pos;
    float hp, jump, rest, yaw, pitch, stamina, kick, load, charge, throwTime, cool, shield, flash, hitDir, swipe,
        gripTime;
-   int8_t gripTarget;
-   bool consumedToss;
+   int8_t gripTarget, throwTarget;
    int16_t kills, shots, hits;
    uint16_t revision, generation;
    uint8_t refused;
@@ -371,7 +371,7 @@ typedef struct
 {
    int clients;
    bool characters, playtest, defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest,
-       continuity;
+       continuity, interactions;
    int frames, style;
    bool offline, joinMenu, managed, loopback;
    bool noHistory, rewind, record, hostViewer, recover;
@@ -871,6 +871,7 @@ void enemies(App *g);
 float windup(const Robot *r);
 void begin_wave(App *g);
 void interact(App *g, int i);
+void open_supplies(App *g, int i);
 void send_cmd(App *g, Cmd c);
 V walk_velocity(Player *p, const Cmd *c);
 void client_tick(App *g, Cmd c);

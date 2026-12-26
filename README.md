@@ -201,7 +201,9 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
 
-Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e490e`. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
+The host resolves Use with the aim in the ordered command. A guest opens supplies only after receiving the host's reply for this run. Push and throw share a binding. If the ATV moves out of reach before the host receives a shove, that press is cancelled. Throwing requires a fresh press.
+
+Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e490f`. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
 
 ## Source checkout
 
@@ -262,6 +264,7 @@ Grenville’s scripted players use Fieldwork action IDs. A press, release or tap
 - `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
 - `zig build test-network -- 9 --impaired --threaded` runs nine guests through the Fieldwork test proxy. It simulates 100 ms round-trip latency, 15 ms one-way jitter, 4% packet loss, duplication and reordering.
 - `python3 -B tests/coop.py 9 --relay` launches the existing Rust binary on loopback with a temporary certificate and configuration. It checks the actual relay path at both ends. The default binary is `../RoomDirectory/target/release/room-directory`. Set `ROOM_DIRECTORY` to override the path. This test requires OpenSSL and does not contact the public service.
+- `zig build test-network -- 1 --interactions --threaded` delays real loopback traffic by 200 ms round trip. It checks a quick turn from the shop to a revive, opening the shop, a rejected ATV shove and a subsequent deliberate throw.
 - `zig build test-network -- 2 --continuity --threaded` admits a guest during combat, interrupts the connection twice and admits a second guest during intermission. It checks revives, retained stats and ammunition, a fresh loadout, a guest dropping a partially loaded pistol for the host and a remote ATV shove.
 - `SDL_AUDIODRIVER=dummy zig build run -- --test --threaded` also loads the 35 clips, tests the stereo and headphone modes, runs the ATV mix and binds a guest acoustic world.
 - `zig build package` prepares `dist/Grenville` and its compressed archive. Use `zig build package -Doptimize=ReleaseFast` for an optimized game.

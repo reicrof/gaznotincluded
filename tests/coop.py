@@ -50,6 +50,8 @@ def trial(args, tmp, stack):
     mode = "--playtest" if args.playtest else "--coop-test"
     if args.continuity:
         mode = "--continuity-test"
+    elif args.interactions:
+        mode = "--interaction-test"
     common = [str(BUILD / "grenville"), "--headless", mode, "--clients", str(args.guests)]
     if args.threaded:
         common += ["--threaded"]
@@ -85,12 +87,12 @@ def trial(args, tmp, stack):
         connect = list(guest)
         if not args.relay:
             endpoint = port
-            if args.impaired or args.continuity:
+            if args.impaired or args.continuity or args.interactions:
                 from net_proxy import Link
                 sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
                 sock.bind(("127.0.0.1", 0))
                 endpoint = sock.getsockname()[1]
-                links.append(Link(sock, port, 100, 15, .04))
+                links.append(Link(sock, port, 200, 0, 0) if args.interactions else Link(sock, port, 100, 15, .04))
             connect += ["--port", str(endpoint)]
         spawn(f"guest{i+1}", connect + ["--net-stats"])
 
@@ -115,7 +117,7 @@ def trial(args, tmp, stack):
                     spawn("guest2", guest + ["--port", str(port), "--net-stats"])
                     started_second = True
             for link in links:
-                link.pump(not args.continuity, blackout, max_wait=0)
+                link.pump(args.impaired, blackout, max_wait=0)
             time.sleep(.0005)
         else:
             time.sleep(.03)
@@ -125,6 +127,9 @@ def trial(args, tmp, stack):
     if args.continuity:
         assert started_second and len(expected) == 1 and "resumed=1" in expected[0]
         assert host.read_text().count("Reservation ") == 2 and links[0].dropped > 0
+    elif args.interactions:
+        assert expected == ["Result interactions revive=1 shop=1 rejected-shove=1 throw=1"]
+        assert links[0].sent > 0
     elif args.playtest:
         assert len(expected) == 1 and "wave=5" in expected[0] and "victory" in expected[0], expected
         assert host.read_text().count("Intermission complete after 3600 ticks") == 4
@@ -148,13 +153,18 @@ def trial(args, tmp, stack):
             if args.continuity:
                 continue
             assert stats and all("rejected=0 " in line for line in stats), out[-600:]
+            if args.interactions:
+                # Verify the link actually delayed the guest's traffic.
+                assert any(float(ms) >= 150 for ms in re.findall(r"rtt=([\d.]+)ms", out)), stats
             print(name, stats[-1])
-    if links and not args.continuity:
+    if args.impaired:
         assert all(l.dropped and l.duplicates and l.reorder for l in links)
         print("Dropped", sum(l.dropped for l in links), "of", sum(l.sent for l in links), "UDP packets")
     scenario = "five full waves" if args.playtest else "restart"
     if args.continuity:
         scenario = "late joins and two automatic resumes"
+    elif args.interactions:
+        scenario = "stale interaction prompts at 200 ms RTT"
     print(f"PASS {args.guests+1} players, {path}, matching results, {scenario}")
 
 
@@ -164,10 +174,13 @@ if __name__ == "__main__":
     route = cli.add_mutually_exclusive_group()
     route.add_argument("--playtest", action="store_true", help="normal five-wave direct game with earned supplies")
     route.add_argument("--continuity", action="store_true", help="two late arrivals and two outages")
+    route.add_argument("--interactions", action="store_true", help="stale shop and ATV prompts at 200 ms RTT")
     route.add_argument("--relay", action="store_true")
     route.add_argument("--impaired", action="store_true")
     cli.add_argument("--threaded", action="store_true")
     args = cli.parse_args()
+    if args.interactions and args.guests != 1:
+        cli.error("--interactions uses one guest")
     if args.continuity and args.guests != 2:
         cli.error("--continuity uses two guests")
     with tempfile.TemporaryDirectory(prefix="grenville-") as folder, ExitStack() as stack:

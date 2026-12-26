@@ -476,6 +476,8 @@ int main(int argc, char **argv)
          o.host = true;
       else if (!strcmp(a, "--autoplay"))
          o.autoPlay = true;
+      else if (!strcmp(a, "--interaction-test"))
+         o.autoPlay = o.coopTest = o.interactions = true;
       else if (!strcmp(a, "--continuity-test"))
          o.autoPlay = o.continuity = true;
       else if (!strcmp(a, "--coop-test"))

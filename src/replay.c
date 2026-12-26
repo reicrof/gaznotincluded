@@ -304,7 +304,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
       MIX(p->swipe);
       MIX(p->gripTime);
       MIX(p->gripTarget);
-      MIX(p->consumedToss);
+      MIX(p->throwTarget);
       MIX(p->kills);
       MIX(p->shots);
       MIX(p->hits);

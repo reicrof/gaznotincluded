@@ -67,7 +67,7 @@ void arrive(App *g, int i, bool returning)
    p->pos = arrival_point(g, i);
    p->hp = m->phase == WAVE ? 0 : maxhp(p);
    p->flash = p->jump = p->swipe = p->kick = p->cool = p->shield = p->gripTime = 0;
-   p->blocked = p->aim = p->action = p->gripTarget = p->consumedToss = 0;
+   p->blocked = p->aim = p->action = p->gripTarget = p->throwTarget = 0;
    place_pawn(g, i);
    g->teleports |= 1u << i;
    gren_mark(g, MARK_SPAWN, CREW + i, p->generation, p->pos);
@@ -145,26 +145,17 @@ void begin_wave(App *g)
    cue(g, g->map->controls[CONTROL_BUTTON], g->map->controls[CONTROL_BUTTON], 0, 7);
 }
 
-static void offer(App *g, Player *p, V pt, float radius, int action, int target, float *best)
+static bool visible_target(void *context, V origin, V direction, float distance)
 {
-   V d = sub(pt, eye(p));
-   float along = dot(d, look(p));
-   float err = len(sub(d, mul(look(p), along)));
-   float reach = action == ACT_GEN ? 2.63f : action == ACT_SHOP ? 2.23f : 2.01f;
-   if (along <= 0 || len(d) > reach || err > radius || err / radius >= *best)
-      return;
-   if (cast(g, eye(p), unit(d), len(d) - (action == ACT_RIDE ? .05f : radius), 0, -1).what)
-      return;
-   *best = err / radius;
-   p->action = action;
-   p->target = target;
+   return !cast(context, origin, direction, distance, 0, -1).what;
 }
+
 static V twist(V a, float *q)
 {
    V axis = v(q[0], q[1], q[2]), t = mul(cross(axis, a), 2);
    return add(a, add(mul(t, q[3]), cross(axis, t)));
 }
-static void carry(App *g, int i, Hit h)
+static void carry(App *g, int i, Hit h, bool launch)
 {
    Player *p = &g->sim->m.player[i];
    Cmd *c = &g->sim->cmd[i];
@@ -177,13 +168,19 @@ static void carry(App *g, int i, Hit h)
       p->gripTime = 0;
       return;
    }
-   if (!p->hold && (p->action != ACT_PROP || p->gripTarget != h.index + 1))
+   if (!p->hold)
    {
-      p->gripTime = 0;
-      p->gripTarget = p->action == ACT_PROP ? h.index + 1 : 0;
-   }
-   if (!p->hold && p->action == ACT_PROP && (p->gripTime += DT) >= .18f)
-   {
+      // Keeping Use down on a different prop starts a new hold from zero.
+      unsigned target = p->action == ACT_PROP ? h.index + 1 : 0;
+      fw_interaction_button_t grip = {.action = ACT_PROP, .target = p->gripTarget, .elapsed = p->gripTime};
+      fw_interaction_pick_t pick = {
+          .action = target ? ACT_PROP : 0, .target = target, .trigger = FW_INTERACT_HOLD, .seconds = .18f};
+      fw_interaction_input_t input = {.pressed = grip.target != target, .held = true};
+      bool grabbed = fw_interaction_step(&grip, pick, input, DT);
+      p->gripTime = grip.elapsed;
+      p->gripTarget = grip.target;
+      if (!grabbed)
+         return;
       for (int j = 0; j < MAXP; j++)
          if (g->sim->m.player[j].hold == h.index + 1)
             return;
@@ -193,8 +190,6 @@ static void carry(App *g, int i, Hit h)
       a.q[3] *= -1;
       player_links(g, i)->grip = twist(sub(h.point, a.pos), a.q);
    }
-   if (!p->hold)
-      return;
    int j = p->hold - 1;
    Pose pose = g->sim->m.prop[j];
    Furniture *f = &g->sim->furn[j];
@@ -228,7 +223,7 @@ static void carry(App *g, int i, Hit h)
    if (c->actions & DROP)
    {
       push = ZERO;
-      if (!large && p->throwTime >= .4f)
+      if (!large && launch)
       {
          V velocity = fw_entity_velocity(g->reg, f->id);
          // Limit release speed at the next publication, including the
@@ -249,7 +244,6 @@ void interact(App *g, int i)
    Player *p = &m->player[i];
    Cmd *c = &g->sim->cmd[i];
    Quad *q = &m->bike;
-   float best = 2;
    V o = eye(p), d = look(p);
    p->action = 0;
    if (p->seat)
@@ -287,74 +281,71 @@ void interact(App *g, int i)
          p->load = p->charge = p->throwTime = p->kick = 0;
          p->aim = 0;
          p->blocked = c->fire;
-         p->consumedToss = c->toss;
          cue(g, pos, pos, 0, 7);
       }
       return;
    }
    Hit h = cast(g, o, d, 2, 0, -1);
-   if (h.what == PROP)
-   {
-      p->action = ACT_PROP;
-      p->target = h.index;
-      best = 1;
-   }
+   fw_interaction_query_t query = {.origin = o, .direction = d, .visible = visible_target, .context = g};
    if (m->phase != WAVE)
-      offer(g, p, g->map->controls[CONTROL_BUTTON], .37, ACT_START, 0, &best);
+      fw_interaction_offer(&query, (fw_interaction_t){ACT_START, 2.01f, .37f}, g->map->controls[CONTROL_BUTTON], 0);
    if (m->power == POWER_BREAKER)
-      offer(g, p, g->map->controls[CONTROL_BREAKER], .55, ACT_POWER, 0, &best);
+      fw_interaction_offer(&query, (fw_interaction_t){ACT_POWER, 2.01f, .55f}, g->map->controls[CONTROL_BREAKER], 0);
    if (m->power == POWER_GENERATOR)
-      offer(g, p, g->map->controls[CONTROL_GENERATOR], .94, ACT_GEN, 0, &best);
-   offer(g, p, g->map->controls[CONTROL_STORE], .72, ACT_SHOP, 0, &best);
+      fw_interaction_offer(&query, (fw_interaction_t){ACT_GEN, 2.63f, .94f}, g->map->controls[CONTROL_GENERATOR], 0);
+   fw_interaction_offer(&query, (fw_interaction_t){ACT_SHOP, 2.23f, .72f}, g->map->controls[CONTROL_STORE], 0);
    for (int k = 0; k < 2; k++)
-      offer(g, p, add(seat_pos(q, k), up(-.66f)), .64f, ACT_RIDE, k, &best);
+      fw_interaction_offer(&query, (fw_interaction_t){ACT_RIDE, 2.01f, .64f, .05f}, add(seat_pos(q, k), up(-.66f)), k);
    for (int j = 0; j < MAXP; j++)
       if (m->player[j].in && !m->player[j].hp)
-         offer(g, p, add(m->player[j].pos, up(-.49)), .53, ACT_REVIVE, j, &best);
+         fw_interaction_offer(&query, (fw_interaction_t){ACT_REVIVE, 2.01f, .53f}, add(m->player[j].pos, up(-.49f)), j);
    for (int j = 0; j < DROPS; j++)
       if (m->loot[j].gear.type && !m->loot[j].armed)
-         offer(g, p, m->loot[j].pos, .33, ACT_GET, j, &best);
-   // Q edges are ordered, but the continuous sample can arrive later.
-   // Keep a shove consumed until release, even through a missing sample.
-   if (c->actions & PUSH)
-      p->consumedToss = false;
-   if ((c->actions & PUSH) && !p->hold && p->action == ACT_RIDE && !(c->actions & CANCEL))
-   {
-      p->consumedToss = true;
-      p->throwTime = 0;
+         fw_interaction_offer(&query, (fw_interaction_t){ACT_GET, 2.01f, .33f}, m->loot[j].pos, j);
+   if (!query.pick.action && h.what == PROP)
+      query.pick = (fw_interaction_pick_t){.action = ACT_PROP, .target = h.index};
+   p->action = query.pick.action;
+   p->target = query.pick.target;
+   // A throw is the only pending Q gesture. Keep its duration and held prop in the saved player.
+   fw_interaction_button_t button = {
+       .action = p->throwTime > 0 ? THROW : 0, .target = p->throwTarget, .elapsed = p->throwTime};
+   fw_interaction_pick_t toss = {.action = THROW, .trigger = FW_INTERACT_RELEASE, .seconds = .4f, .target = p->hold};
+   if (!p->hold && p->action == ACT_RIDE)
+      toss = (fw_interaction_pick_t){.action = SHOVE};
+   unsigned intent = c->actions & (THROW | SHOVE);
+   fw_interaction_input_t input = {
+       .pressed = intent != 0, .intent = intent, .target = p->hold, .held = c->toss, .released = c->actions & DROP,
+       .cancel = c->slot || c->fire || p->load || (c->actions & (DOWN | BASH | RELOAD | USE | CANCEL))};
+   unsigned fired = fw_interaction_step(&button, toss, input, DT);
+   p->throwTime = button.elapsed;
+   p->throwTarget = button.target;
+   if (fired == SHOVE)
       shove(q, d);
-   }
-   if (c->toss && !p->consumedToss && !p->load && !c->fire && !c->slot &&
-       !(c->actions & (BASH | RELOAD | USE | CANCEL)))
-      p->throwTime += DT;
    bool carrying = p->hold != 0;
-   carry(g, i, h);
+   carry(g, i, h, fired == THROW);
    if (p->hold || carrying)
       return;
    Gear *w = held(p);
-   if (c->actions & DROP)
+   if (fired == THROW && w->type && clear(g, o, add(o, mul(d, .55))))
    {
-      p->consumedToss = false;
-      if (p->throwTime >= .4f && w->type && clear(g, o, add(o, mul(d, .55))))
-      {
-         Gear one = *w;
-         one.n = 1;
-         V velocity = add(mul(d, 4), up(1));
-         if (w->type == CORE)
-            velocity = add(velocity, mul(flat(d), 20));
-         if (drop_item(g, one, add(o, mul(d, .4)), velocity, i, false) && !--w->n)
-            *w = (Gear){0};
-      }
-      p->throwTime = 0;
+      Gear one = *w;
+      one.n = 1;
+      V velocity = add(mul(d, 4), up(1));
+      if (w->type == CORE)
+         velocity = add(velocity, mul(flat(d), 20));
+      if (drop_item(g, one, add(o, mul(d, .4)), velocity, i, false) && !--w->n)
+         *w = (Gear){0};
    }
    if (c->buy &&
        (c->revision != p->revision || c->wallet != m->balance || c->purchases != m->purchases || !buy(g, p, c->buy)))
       p->refused++;
-   if (!(c->actions & USE))
-      return;
+   fw_interaction_input_t use = {.pressed = c->actions & USE, .cancel = c->actions & CANCEL};
    int j = p->target;
-   switch (p->action)
+   switch (fw_interaction_step(NULL, query.pick, use, DT))
    {
+      case ACT_SHOP:
+         open_supplies(g, i);
+         break;
       case ACT_START:
          begin_wave(g);
          break;
@@ -456,12 +447,6 @@ static void player_tick(App *g, int i)
    {
       p->blocked = c->fire;
       p->charge = 0;
-   }
-   if ((c->actions & (DOWN | BASH | RELOAD | USE | CANCEL)) || c->slot || c->fire || p->load)
-   {
-      if (c->toss)
-         p->consumedToss = true;
-      p->throwTime = 0;
    }
    if (c->actions & CANCEL)
    {

@@ -360,6 +360,7 @@ static void furniture_checks(App *g)
    sync_props(g);
    p->pos = v(0, .9, 2);
    p->throwTime = .45f;
+   p->throwTarget = p->hold;
    g->sim->cmd[0].actions = DROP;
    interact(g, 0);
    CHECK(!p->hold && held(p)->type == PISTOL);
@@ -384,7 +385,7 @@ static void vehicle_checks(App *g)
    CHECK(q->grounded && fabsf(q->pos.y - .50f) < .015f && fabsf(q->vy) < .01f);
    p->pos = v(1.3, .92, 21);
    aim(p, q->pos);
-   *cmd = (Cmd){.actions = PUSH, .toss = 1};
+   *cmd = (Cmd){.actions = SHOVE, .toss = 1};
    interact(g, 0);
    CHECK(q->side < -3 && q->parking > 0 && q->shove > .79f && !p->throwTime);
    float sideways = q->side;
@@ -569,9 +570,12 @@ static void inventory_checks(App *g)
    CHECK(give(p, equip(CORE)));
    p->sel = 3;
    c->toss = 1;
-   c->actions = 0;
+   c->actions = THROW;
    for (int t = 0; t < 25; t++)
+   {
       interact(g, 0);
+      c->actions = 0;
+   }
    hands_tick(g, false);
    CHECK(g->sim->hands.toss >= .4f && !g->sim->hands.release);
    c->toss = 0;
@@ -1508,6 +1512,117 @@ void continuity_check(App *g)
    }
 }
 
+// Delayed snapshots leave the previous prompt on screen while an input is in flight.
+static void interaction_check(App *g)
+{
+   Match *m = &g->sim->m;
+   unsigned t = m->ticks;
+   Player *p = m->player + 1;
+   CHECK(t < 480);
+   if (!g->guest)
+   {
+      if (t == 3)
+      {
+         fw_entity_teleport(g->reg, g->sim->pawn[0], v(2.25, .91, -1), &ZERO);
+         fw_entity_teleport(g->reg, g->sim->pawn[1], v(3.45, .91, -1), &ZERO);
+      }
+      if (t == 55)
+      {
+         CHECK(p->action == ACT_SHOP);
+         damage_player(g, 0, 20, ZERO);
+      }
+      if (t == 140)
+      {
+         CHECK(m->player[0].hp == 3 && g->sim->menu == GAME);
+         fw_entity_teleport(g->reg, g->sim->pawn[1], v(1.3, .92, 21), &ZERO);
+      }
+      // Publish a ride prompt, then move the ATV before the guest's press can arrive.
+      if (p->action == ACT_RIDE && !g->testStart)
+         g->testStart = t;
+      if (g->testStart && t == g->testStart + 6)
+         m->bike.pos = v(6, .56, 21);
+      // Both E presses and both complete Q gestures must reach the authority in order.
+      const unsigned expected[] = {USE, USE, SHOVE, DROP, THROW, DROP};
+      unsigned edge = g->sim->cmd[1].actions & (USE | SHOVE | THROW | DROP);
+      if (edge)
+      {
+         CHECK(g->coopSteps < COUNT(expected) && edge == expected[g->coopSteps]);
+         if (edge == SHOVE)
+            CHECK(g->testStart && t > g->testStart + 6 && p->action != ACT_RIDE);
+         if (edge == DROP)
+         {
+            CHECK(!m->bike.shove && held(p)->type == PISTOL);
+            CHECK(expected[g->coopSteps - 1] == SHOVE ? !p->throwTime : p->throwTime >= .4f);
+         }
+         g->coopSteps++;
+      }
+      if (g->coopSteps != COUNT(expected) || held(p)->type)
+         return;
+      if (!g->trial.since)
+         g->trial.since = t;
+      if (t - g->trial.since < 45)
+         return;
+   }
+   else
+   {
+      switch (g->coopSteps)
+      {
+         case 0:
+            face(g, g->map->controls[CONTROL_STORE]);
+            if (m->player[0].hp || p->action != ACT_SHOP)
+               return;
+            face(g, add(m->player[0].pos, up(-.49f)));
+            CHECK(fw_game_tap(g->game, INTERACT));
+            break;
+         case 1:
+            CHECK(g->sim->menu == GAME);
+            if (m->player[0].hp != 3)
+               return;
+            face(g, g->map->controls[CONTROL_STORE]);
+            if (p->action != ACT_SHOP)
+               return;
+            CHECK(fw_game_tap(g->game, INTERACT));
+            g->testStart = g->sim->now;
+            break;
+         case 2:
+            if (g->sim->menu != SHOP)
+               return;
+            CHECK(g->sim->now - g->testStart > 1); // Waited for host confirmation.
+            go(g, GAME);
+            break;
+         case 3:
+            if (p->pos.z < 20)
+               return;
+            face(g, m->bike.pos);
+            if (p->action != ACT_RIDE)
+               return;
+            CHECK(held(p)->type == PISTOL && fw_game_press(g->game, TOSS));
+            g->testStart = g->sim->now;
+            break;
+         case 4:
+         case 6:
+            if (g->sim->now - g->testStart < 40)
+               return;
+            CHECK(p->action != ACT_RIDE && fw_game_release(g->game, TOSS));
+            g->testStart = g->sim->now;
+            break;
+         case 5:
+            if (g->sim->now - g->testStart < 30)
+               return;
+            CHECK(held(p)->type == PISTOL && fw_game_press(g->game, TOSS));
+            g->testStart = g->sim->now;
+            break;
+         default:
+            if (held(p)->type)
+               return;
+      }
+      if (g->coopSteps++ < 7)
+         return;
+   }
+   printf("Result interactions revive=1 shop=1 rejected-shove=1 throw=1\n");
+   fw_game_exit(g->game, 0);
+}
+
 void coop_check(App *g)
 {
    Match *m = &g->sim->m;
@@ -1565,6 +1680,11 @@ void coop_check(App *g)
       return;
    }
    CHECK(m->count == g->opts.clients + 1);
+   if (g->opts.interactions)
+   {
+      interaction_check(g);
+      return;
+   }
    if (m->phase == WIN || m->phase == LOSS)
    {
       CHECK(m->run == 1 ? m->phase == WIN && m->wave == 5 : m->phase == LOSS);
@@ -1672,9 +1792,6 @@ void coop_check(App *g)
          if (t >= 80 && t < 130 && !(g->coopSteps & 2))
          {
             face(g, add(m->player[0].pos, up(-.49)));
-            // The same button still opens the shop until the new prompt arrives.
-            if (p->action != ACT_REVIVE)
-               return;
             CHECK(fw_game_tap(g->game, INTERACT));
             g->coopSteps |= 2;
          }

@@ -19,6 +19,7 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         "lib/libfieldwork_tls.a",
         "lib/libSDL3.a",
         "include/fieldwork/game.h",
+        "include/fieldwork/interaction.h",
         "include/fieldwork/features.h",
         "include/fieldwork/map_file.h",
         "include/fieldwork/replay.h",
@@ -284,7 +285,8 @@ pub fn build(b: *Build) void {
     coop.step.dependOn(install);
     // Only the impairment scenarios need the optional sample's packet proxy.
     for (b.args orelse &.{}) |arg| {
-        if (!std.mem.eql(u8, arg, "--impaired") and !std.mem.eql(u8, arg, "--continuity")) continue;
+        if (!std.mem.eql(u8, arg, "--impaired") and !std.mem.eql(u8, arg, "--continuity") and
+            !std.mem.eql(u8, arg, "--interactions")) continue;
         for ([_][]const u8{ "tests/net_proxy.py", "tests/net_process.py" }) |fixture| {
             const copy = b.addInstallFile(engine.source.path(b, "test").path(b, fixture), fixture);
             coop.step.dependOn(&copy.step);

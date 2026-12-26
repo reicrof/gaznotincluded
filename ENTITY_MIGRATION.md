@@ -112,7 +112,7 @@ interpolation from reviving a previous item. A temporary disconnect
 preserves a reservation. A permanent departure retires the player and
 detaches outstanding attacks.
 
-Use protocol `0x474e490e` for the additional host-ended result. The separate historical
+Protocol `0x474e490f` adds host-confirmed shop interactions and separate shove and throw requests. The separate historical
 Grenville branch used `0x474e490c` with a different wire layout.
 The original entity port used `grenville-solo-v3`. Keep its saves and
 recordings with the original game and map. Current builds use a separate

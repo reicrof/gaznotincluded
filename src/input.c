@@ -249,7 +249,11 @@ void event(fw_game_t *game, const fw_game_event_t *e)
    if (action == FIRE_GUN)
       c->actions |= pressed ? DOWN : UP;
    if (action == TOSS)
-      c->actions |= pressed ? PUSH : DROP;
+   {
+      // Send the displayed action on the ordered edge, independently of held samples.
+      bool shove = !self(g)->hold && self(g)->action == ACT_RIDE;
+      c->actions |= pressed ? (shove ? SHOVE : THROW) : DROP;
+   }
    if (!pressed)
       return;
    if (action >= SLOT_ONE && action <= SLOT_FIVE)
@@ -264,12 +268,7 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          g->sim->aiming = false;
          break;
       case LEAP: c->actions |= JUMP; break;
-      case INTERACT:
-         if (self(g)->action == ACT_SHOP)
-            go(g, SHOP);
-         else
-            c->actions |= USE;
-         break;
+      case INTERACT: c->actions |= USE; break;
       case SUPPLIES:
          if (g->sim->m.debug)
             go(g, SHOP);

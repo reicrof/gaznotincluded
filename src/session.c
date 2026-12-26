@@ -1,5 +1,7 @@
 #include "grenville.h"
 
+enum { ROOM_FULL = 1, OPEN_SUPPLIES = 2 };
+
 // Versioned big-endian records. Never serialize pointers, padding, or unoccupied slots.
 typedef struct
 {
@@ -78,7 +80,7 @@ static void command(Wire *b, Cmd *c)
        abs(c->move) <= 1 && abs(c->strafe) <= 1 && fabsf(c->pitch) <= 1.55 && (unsigned)c->role < 3 &&
        (unsigned)c->avatar < 10 && (unsigned)c->slot <= 5 && (unsigned)c->buy < ITEMS && (unsigned)c->run <= 1 &&
        (unsigned)c->fire <= 1 && (unsigned)c->ads <= 1 && (unsigned)c->use <= 1 && (unsigned)c->toss <= 1);
-   c->actions &= USE | BASH | JUMP | RELOAD | DOWN | UP | DROP | READY | CANCEL | PUSH | DROP_WEAPON;
+   c->actions &= USE | BASH | JUMP | RELOAD | DOWN | UP | DROP | READY | CANCEL | THROW | SHOVE | DROP_WEAPON;
 }
 
 // Each recipient gets a self-contained snapshot, including only their private
@@ -372,7 +374,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e490e,
+       .protocol = 0x474e490f,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -941,10 +943,17 @@ void receive(App *g)
                receive_objects(g, &e);
                break;
             case FW_NET_EVENT:
-               if (e.size == 1 && e.data[0] == 1)
+               if (e.size == 1 && e.data[0] == ROOM_FULL)
                {
                   message(g, "Room is full or the game has ended");
                   g->sim->leave = true;
+               }
+               else if (e.size == 5 && e.data[0] == OPEN_SUPPLIES && g->connected && playing(g) &&
+                        g->sim->menu == GAME && self(g)->hp)
+               {
+                  fw_net_buffer_t b = {e.data, e.size, 1};
+                  if (fw_net_get(&b, 4) == g->sim->m.run)
+                     go(g, SHOP);
                }
                break;
             case FW_NET_LOST:
@@ -970,7 +979,7 @@ void receive(App *g)
          if (i == MAXP || g->sim->m.phase >= WIN)
          {
             // A join may already be in flight when the host locks the room.
-            fw_net_send_event(g->net, e.peer, (uint8_t[]){1}, 1);
+            fw_net_send_event(g->net, e.peer, (uint8_t[]){ROOM_FULL}, 1);
             continue;
          }
          g->sim->host.peers[i] = e.peer;
@@ -1006,6 +1015,25 @@ void receive(App *g)
       if (g->opts.headless)
          fw_game_exit(g->game, 2);
    }
+}
+
+// Resolve USE once, with the aim on the ordered request. Only its owner opens the menu.
+void open_supplies(App *g, int i)
+{
+   if (!i)
+   {
+      if (g->sim->menu == GAME)
+         go(g, SHOP);
+      return;
+   }
+   if (!g->net || !g->sim->host.peers[i])
+      return;
+   uint8_t data[5];
+   fw_net_buffer_t b = {data, sizeof data};
+   fw_net_put(&b, OPEN_SUPPLIES, 1);
+   fw_net_put(&b, g->sim->m.run, 4);
+   if (!fw_net_send_event(g->net, g->sim->host.peers[i], data, b.pos))
+      g->mp.rejected++;
 }
 
 void send_cmd(App *g, Cmd c)
@@ -1256,7 +1284,7 @@ static bool check_wire(App *g)
    host_command(g, 1, &input);
    apply_command(g, 1);
    VERIFY(!g->sim->cmd[1].move && !g->sim->cmd[1].fire);
-   Request push = {.run = m.run, .id = 123, .cmd = {.actions = PUSH | DROP_WEAPON | FREE, .toss = 1}};
+   Request push = {.run = m.run, .id = 123, .cmd = {.actions = SHOVE | DROP_WEAPON | FREE, .toss = 1}};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    request(&data, &push);
    input.kind = FW_NET_EVENT;
@@ -1267,7 +1295,7 @@ static bool check_wire(App *g)
    Wire reader = {{input.data, data.stream.pos, 0, false}, true};
    Request decoded = {0};
    request(&reader, &decoded);
-   VERIFY(fw_net_done(reader.stream) && decoded.cmd.actions == (PUSH | DROP_WEAPON) && decoded.cmd.toss);
+   VERIFY(fw_net_done(reader.stream) && decoded.cmd.actions == (SHOVE | DROP_WEAPON) && decoded.cmd.toss);
    Effect mark = {v(-2, 1.3f, -14.84f), v(0, 0, 1), FX_MOLOTOV, 4, 0}, received = {0};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    visual(&data, &mark);
