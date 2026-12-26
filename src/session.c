@@ -362,7 +362,8 @@ void close_net(App *g)
    g->net = NULL;
    g->guest = false;
    g->connected = false;
-   g->sim->me = 0;
+   fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_HOST);
+   g->sim->me = fw_player_local(&g->sim->players)->slot;
    memset(&g->mp, 0, sizeof g->mp);
    g->mp.lastRole = g->mp.lastAvatar = -1;
    g->sim->host = (Authority){0};
@@ -374,7 +375,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e490f,
+       .protocol = 0x474e4910,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -405,6 +406,8 @@ bool network(App *g)
       message(g, "Could not open the session");
       return false;
    }
+   if (g->guest)
+      fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_GUEST);
    if (!fw_net_bind_game(g->game, g->net, match_version(g), gameplay_message))
       fprintf(stderr, "Could not bind session recording\n");
    return true;
@@ -425,9 +428,7 @@ void emit(App *g, Effect e, int except)
    number(&w, g->sim->m.run, 4);
    number(&w, g->sim->now, 4);
    visual(&w, &e);
-   for (int i = 1; i < MAXP; i++)
-      if (g->sim->host.peers[i] && i != except)
-         fw_net_send_datagram(g->net, g->sim->host.peers[i], data, w.stream.pos);
+   fw_players_broadcast_datagram(g->net, &g->sim->players, except, data, w.stream.pos);
 }
 
 static void send_objects(App *g)
@@ -455,9 +456,7 @@ static void send_objects(App *g)
       prev->tick = g->sim->now;
       prev->size = size;
       memcpy(prev->data, data + header, size);
-      for (int i = 1; i < MAXP; i++)
-         if (g->sim->host.peers[i] && g->sim->m.player[i].in)
-            fw_net_send_datagram(g->net, g->sim->host.peers[i], data, w.stream.pos);
+      fw_players_broadcast_datagram(g->net, &g->sim->players, -1, data, w.stream.pos);
    }
 }
 
@@ -523,7 +522,6 @@ static void receive_objects(App *g, fw_net_message_t *e)
 static size_t pack_frame(Match *m, int seat, float vy, bool grounded, uint8_t data[FW_NET_PAYLOAD])
 {
    Wire w = {{data, FW_NET_PAYLOAD, 0, false}, false};
-   number(&w, seat, 1);
    scalar(&w, vy);
    number(&w, grounded, 1);
    Match copy = *m;
@@ -537,7 +535,7 @@ void transmit(App *g)
    bool sent = false;
    for (int i = 1; i < MAXP; i++)
    {
-      if (!g->sim->host.peers[i] || !g->sim->m.player[i].in)
+      if (!fw_player_connected(&g->sim->players, i) || !g->sim->m.player[i].in)
          continue;
       float vy = 0;
       bool grounded = false;
@@ -550,7 +548,7 @@ void transmit(App *g)
       }
       uint8_t data[FW_NET_PAYLOAD];
       size_t n = pack_frame(&g->sim->m, i, vy, grounded, data);
-      if (n && fw_net_publish(g->net, g->sim->host.peers[i], g->sim->now, g->sim->host.input[i], data, n))
+      if (n && fw_player_publish(g->net, &g->sim->players, i, g->sim->now, g->sim->host.input[i], data, n))
          sent = true;
       else
          g->mp.rejected++;
@@ -561,13 +559,12 @@ void transmit(App *g)
 
 static void detach_attacks(App *g, int i);
 
-static void snapshot(App *g, fw_net_message_t *e)
+static void snapshot(App *g, fw_net_message_t *e, int seat)
 {
    Multiplayer *mp = &g->mp;
    if (e->tick <= mp->lastFrame)
       return;
    Wire w = {{e->data, e->size, 0, false}, true};
-   int seat = number(&w, 0, 1);
    float vertical = scalar(&w, 0);
    bool grounded = number(&w, 0, 1);
    Match next = {0};
@@ -799,20 +796,10 @@ static void apply_command(App *g, int i)
    }
 }
 
-static int free_slot(App *g)
-{
-   for (int i = 1; i < MAXP; i++)
-   {
-      Player *p = g->sim->m.player + i;
-      if (!g->sim->host.peers[i] && !p->in)
-         return i;
-   }
-   return MAXP;
-}
 void update_lock(App *g)
 {
    if (g->net && !g->guest)
-      fw_net_lock(g->net, g->sim->m.phase >= WIN || free_slot(g) == MAXP);
+      fw_players_lock(g->net, &g->sim->players, g->sim->m.phase >= WIN);
 }
 // A seat can be assigned again after the transport releases its reservation.
 // Never award the new occupant credit for an earlier player's projectiles.
@@ -838,7 +825,7 @@ static void detach_attacks(App *g, int i)
          set_area(g, j, area);
       }
 }
-static void drop_peer(App *g, int i, bool left)
+static void drop_player(App *g, int i, bool left)
 {
    Player *p = g->sim->m.player + i;
    g->sim->cmd[i] = (Cmd){0};
@@ -846,10 +833,7 @@ static void drop_peer(App *g, int i, bool left)
    g->sim->host.continuous[i] = (Cmd){0};
    g->mp.path[i] = FW_NET_PATH_NONE;
    if (left)
-   {
-      g->sim->host.peers[i] = 0;
       g->sim->host.input[i] = 0;
-   }
    p->in = p->ready = p->hold = 0;
    p->load = p->charge = p->throwTime = 0;
    if (p->seat)
@@ -862,15 +846,13 @@ static void drop_peer(App *g, int i, bool left)
       p->hp = 0;
       fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48, -6, i), &ZERO);
    }
-   // A reservation survives a transport interruption. Only a final
-   // departure releases the body and removes credit from old attacks.
-   if (left)
+   // Fieldwork already released the slot on LEFT. A finished round keeps
+   // its final player records and entities together until lobby teardown.
+   if (left && g->sim->m.phase < WIN)
    {
       detach_attacks(g, i);
       retire_player(g, i);
-      // Results keep the final roster even if a guest leaves before the host.
-      if (g->sim->m.phase < WIN)
-         *p = (Player){.generation = p->generation};
+      *p = (Player){.generation = p->generation};
       update_lock(g);
    }
 }
@@ -878,7 +860,7 @@ static void drop_peer(App *g, int i, bool left)
 static void observe(App *g, int i)
 {
    Multiplayer *mp = &g->mp;
-   fw_net_stats_t s = fw_net_telemetry(g->net, g->sim->host.peers[i]);
+   fw_net_stats_t s = fw_player_telemetry(g->net, &g->sim->players, i);
    if (s.queued > mp->maxQueue)
       mp->maxQueue = s.queued;
    if (s.path != mp->path[i])
@@ -926,19 +908,20 @@ void receive(App *g)
    }
    fw_net_update(g->net);
    fw_net_message_t e;
-   while (fw_net_poll(g->net, &e))
+   int i;
+   while (fw_players_poll(g->net, &g->sim->players, &e, &i))
    {
       if (g->guest)
       {
          switch (e.kind)
          {
-            case FW_NET_JOIN:
-            case FW_NET_RESUMED:
-               g->sim->host.peers[0] = e.peer;
-               break;
             case FW_NET_SNAPSHOT:
-               snapshot(g, &e);
+            {
+               const fw_player_t *local = fw_player_local(&g->sim->players);
+               if (local && local->slot < MAXP)
+                  snapshot(g, &e, local->slot);
                break;
+            }
             case FW_NET_DATAGRAM:
                receive_objects(g, &e);
                break;
@@ -970,40 +953,32 @@ void receive(App *g)
          }
          continue;
       }
-      int i = 1;
-      while (i < MAXP && g->sim->host.peers[i] != e.peer)
-         i++;
-      if (i == MAXP && e.kind == FW_NET_JOIN)
+      if (i < 0)
       {
-         i = free_slot(g);
-         if (i == MAXP || g->sim->m.phase >= WIN)
-         {
-            // A join may already be in flight when the host locks the room.
-            fw_net_send_event(g->net, e.peer, (uint8_t[]){ROOM_FULL}, 1);
-            continue;
-         }
-         g->sim->host.peers[i] = e.peer;
-         arrive(g, i, false);
+         // A join may already be in flight when the host locks the room.
+         fw_players_refuse(g->net, &e, (uint8_t[]){ROOM_FULL}, 1);
+         continue;
+      }
+      if (e.kind == FW_NET_JOIN || e.kind == FW_NET_RESUMED)
+      {
+         if (!g->sim->m.player[i].in)
+            arrive(g, i, e.kind == FW_NET_RESUMED);
          update_lock(g);
       }
-      if (i >= MAXP)
-         continue;
-      Player *p = g->sim->m.player + i;
-      if (e.kind == FW_NET_RESUMED && !p->in)
-         arrive(g, i, true);
-      if (e.kind == FW_NET_LEFT || e.kind == FW_NET_LOST)
-         drop_peer(g, i, e.kind == FW_NET_LEFT);
-      else if (p->in)
+      else if (e.kind == FW_NET_LEFT || e.kind == FW_NET_LOST)
+         drop_player(g, i, e.kind == FW_NET_LEFT);
+      else if (g->sim->m.player[i].in)
          host_command(g, i, &e);
    }
-   if (!g->guest)
-      for (int i = 1; i < MAXP; i++)
-         if (g->sim->host.peers[i] && g->sim->m.player[i].in)
+   for (i = 0; i < MAXP; i++)
+      if (fw_player_connected(&g->sim->players, i))
+      {
+         if (!g->guest && g->sim->m.player[i].in)
             apply_command(g, i);
-   for (int i = 0; i < MAXP; i++)
-      if (g->sim->host.peers[i] && (mp->path[i] == FW_NET_PATH_NONE || g->sim->now % 30 == 0))
-         observe(g, i);
-   fw_net_stats_t stats = fw_net_stats(g->net, 0);
+         if (mp->path[i] == FW_NET_PATH_NONE || g->sim->now % 30 == 0)
+            observe(g, i);
+      }
+   fw_net_stats_t stats = fw_net_session_stats(g->net);
    if (stats.state == FW_NET_FAILED)
    {
       fprintf(stderr, "Session failed: %s\n", stats.reason);
@@ -1020,19 +995,20 @@ void receive(App *g)
 // Resolve USE once, with the aim on the ordered request. Only its owner opens the menu.
 void open_supplies(App *g, int i)
 {
-   if (!i)
+   const fw_player_t *local = fw_player_local(&g->sim->players);
+   if (local && i == (int)local->slot)
    {
       if (g->sim->menu == GAME)
          go(g, SHOP);
       return;
    }
-   if (!g->net || !g->sim->host.peers[i])
+   if (!g->net || !fw_player_connected(&g->sim->players, i))
       return;
    uint8_t data[5];
    fw_net_buffer_t b = {data, sizeof data};
    fw_net_put(&b, OPEN_SUPPLIES, 1);
    fw_net_put(&b, g->sim->m.run, 4);
-   if (!fw_net_send_event(g->net, g->sim->host.peers[i], data, b.pos))
+   if (!fw_player_send_event(g->net, &g->sim->players, i, data, b.pos))
       g->mp.rejected++;
 }
 
@@ -1079,7 +1055,7 @@ void send_cmd(App *g, Cmd c)
          uint8_t data[64];
          Wire w = {{data, sizeof data, 0, false}, false};
          request(&w, &r);
-         if (w.stream.bad || !fw_net_send_event(g->net, g->sim->host.peers[0], data, w.stream.pos))
+         if (w.stream.bad || !fw_players_send_host(g->net, &g->sim->players, data, w.stream.pos))
          {
             message(g, "Waiting for host");
             mp->rejected++;
@@ -1156,10 +1132,10 @@ static bool check_wire(App *g)
    VERIFY(msg.size > 0 && msg.size <= FW_NET_PAYLOAD);
    printf("Full multiplayer snapshot: %zu/%d bytes\n", msg.size, FW_NET_PAYLOAD);
    msg.size--;
-   snapshot(g, &msg);
+   snapshot(g, &msg, 1);
    VERIFY(!g->connected);
    msg.size++;
-   snapshot(g, &msg);
+   snapshot(g, &msg, 1);
    VERIFY(g->connected && g->sim->me == 1 && g->sim->m.player[9].avatar == 9);
    VERIFY(!g->sim->grid.powered && g->sim->m.powerTick == 64);
    VERIFY(g->sim->m.enemy[39].kind == DRONE && g->sim->m.enemy[39].target == MAXP - 1);
@@ -1242,7 +1218,7 @@ static bool check_wire(App *g)
    msg.acknowledged = 1;
    m.power = POWER_GENERATOR;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
-   snapshot(g, &msg);
+   snapshot(g, &msg, 1);
    VERIFY(!g->sim->grid.powered && g->sim->m.power == POWER_GENERATOR && g->sim->m.powerTick == 64);
    client_tick(g, (Cmd){0});
    VERIFY(fabsf(self(g)->pos.z - m.player[1].pos.z) < .005 && g->mp.prediction.feedbackCount == 1);
@@ -1322,10 +1298,10 @@ static bool check_wire(App *g)
    m.power = POWER_RESTORED;
    m.powerTick = m.ticks;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
-   snapshot(g, &msg);  // Repeated stamp must not change the active grid.
+   snapshot(g, &msg, 1);  // Repeated stamp must not change the active grid.
    VERIFY(!g->sim->grid.powered);
    msg.tick++;
-   snapshot(g, &msg);
+   snapshot(g, &msg, 1);
    VERIFY(g->sim->grid.powered && g->sim->m.powerTick == m.ticks);
    drain_removals(g);
    VERIFY(!fw_entity_lookup(g->reg, oldShot).object && !g->sim->pool.live[0]);
@@ -1333,13 +1309,13 @@ static bool check_wire(App *g)
    m.player[9].in = 0;
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
-   snapshot(g, &msg);
+   snapshot(g, &msg, 1);
    VERIFY(g->sim->pawn[9].value == seat.value && !player_links(g, 9)->active);
    m.player[9].in = 1;
    m.player[9].generation++;
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
-   snapshot(g, &msg);
+   snapshot(g, &msg, 1);
    VERIFY(!fw_entity_lookup(g->reg, seat).object && player_links(g, 9)->active);
    VERIFY(g->sim->atv.value == bike.value);
    m.run++;
@@ -1348,7 +1324,7 @@ static bool check_wire(App *g)
    m.player[1].kills = m.player[1].hits = m.player[1].shots = 0;
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
-   snapshot(g, &msg);
+   snapshot(g, &msg, 1);
    VERIFY(g->sim->grid.powered && !g->sim->m.powerTick);
    VERIFY(!self(g)->kills && !self(g)->hits && !self(g)->shots);
    VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->sim->m.loot[1].gear.type);

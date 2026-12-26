@@ -17,9 +17,9 @@ static const char *mode;
 static int frame, transitions;
 static bool failRoom;
 
-fw_net_stats_t test_net_stats(const fw_net_t *session, fw_peer_t peer)
+fw_net_stats_t test_net_stats(const fw_net_t *session)
 {
-   fw_net_stats_t stats = fw_net_stats(session, peer);
+   fw_net_stats_t stats = fw_net_session_stats(session);
    if (failRoom)
       return (fw_net_stats_t){.state = FW_NET_FAILED, .reason = "Test room closed"};
    return stats;
@@ -166,7 +166,7 @@ static void fixture_restore(fw_game_t *game, void *root)
    {
       Requests *q = &g->sim->host.requests[1];
       REQUIRE(q->count == 1 && q->items[q->head].cmd.buy == GAS);
-      REQUIRE(g->sim->host.peers[1] && g->sim->host.input[1]);
+      REQUIRE(fw_player_connected(&g->sim->players, 1) && g->sim->host.input[1]);
       puts("Restored pending purchase and guest input");
    }
 }
@@ -272,6 +272,9 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       if (!count)
          return;
       REQUIRE(count == 1 && !stars[0].mine && stars[0].color == 0xffb254ff);
+      const fw_player_t *host = fw_player_host(viewer.frame->players);
+      REQUIRE(host && viewer.player == host->id && viewer.player != g->sim->players.local);
+      REQUIRE(stars[0].author == host->id && !strcmp(stars[0].name, host->name));
       // The guest marks the timeline while looking through the host's eyes.
       REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_MOUSE_RIGHT, .x = 940, .y = 630}));
       REQUIRE(fw_game_tap_key(game, FW_KEY_TAB));
@@ -281,6 +284,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    {
       Player *p = &scene->sim->m.player[1];
       REQUIRE(viewer.mode == FW_MATCH_EYES && viewer.target == 2 && scene->sim->me == 1);
+      REQUIRE(viewer.player == g->sim->players.local);
       REQUIRE(len(sub(viewer.camera.eye, eye(p))) < .001f);
       REQUIRE(viewer.camera.yaw == p->yaw && viewer.camera.pitch == p->pitch);
       initial = viewer.camera.eye;
@@ -310,6 +314,8 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       if (count < 2)
          return;
       REQUIRE(count == 2 && stars[1].mine && stars[1].color == 0x67d9f7ff);
+      const fw_player_t *local = fw_player_local(&g->sim->players);
+      REQUIRE(local && stars[1].author == local->id && !strcmp(stars[1].name, local->name));
       REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       stage++;
    }
@@ -324,7 +330,7 @@ static void match_results(App *g)
    static V initial;
    bool solo = g->opts.offline;
    REQUIRE(solo == !g->net && fw_game_match_view(g->game).available);
-   if (m->phase == LOBBY && (solo || fw_net_telemetry(g->net, 0).state == FW_NET_ONLINE))
+   if (m->phase == LOBBY && (solo || fw_net_session_telemetry(g->net).state == FW_NET_ONLINE))
    {
       if (m->run == 2 && !m->bots)
          REQUIRE(fw_game_external_event(g->game, 104, NULL, 0));
@@ -367,6 +373,7 @@ static void match_results(App *g)
       const fw_match_info_t *match = vwr.info;
       REQUIRE(vwr.paused && vwr.frame->tick == match->first && scene->sim->m.phase == PREP);
       REQUIRE(vwr.mode == FW_MATCH_EYES && vwr.target == 1 && scene->sim != g->sim);
+      REQUIRE(vwr.frame->players && vwr.player == g->sim->players.local);
       REQUIRE(match->last - match->first == m->ticks + (m->phase == ENDED));
       REQUIRE(match->id != previous);
       previous = match->id;
@@ -413,6 +420,8 @@ static void match_results(App *g)
       unsigned count;
       const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
       REQUIRE(count == 1 && stars[0].mine && stars[0].color == 0xffb254ff);
+      const fw_player_t *local = fw_player_local(&g->sim->players);
+      REQUIRE(local && stars[0].author == local->id && !strcmp(stars[0].name, local->name));
       if (m->run != 3)
          REQUIRE(view.frame->tick == view.info->last);
       REQUIRE(fw_game_click(game, 125, 40));  // Fieldwork's Back button
@@ -447,7 +456,7 @@ static void interrupted_room(App *g)
    static uint64_t id;
    if (g->net)
    {
-      if (g->sim->menu == ROOM && fw_net_telemetry(g->net, 0).state == FW_NET_ONLINE)
+      if (g->sim->menu == ROOM && fw_net_session_telemetry(g->net).state == FW_NET_ONLINE)
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       if (playing(g) && g->sim->m.ticks == 10)
       {
@@ -625,6 +634,8 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          {
             fclose(done);
             REQUIRE(count == 2 && !stars[1].mine && stars[1].color == 0x67d9f7ff);
+            const fw_player_t *guest = fw_player_at(vwr.frame->players, 1);
+            REQUIRE(guest && stars[1].author == guest->id && !strcmp(stars[1].name, guest->name));
          }
          REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
          g->checks = 1;

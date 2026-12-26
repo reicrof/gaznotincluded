@@ -24,6 +24,7 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         "include/fieldwork/map_file.h",
         "include/fieldwork/replay.h",
         "include/fieldwork/network.h",
+        "include/fieldwork/players.h",
         "include/fieldwork/match_replay.h",
         "include/fieldwork/fw_volume.glsl",
         "include/fieldwork/fw_sun.glsl",
@@ -106,7 +107,7 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testi
     if (testing and !driver) {
         m.addCMacro("fw_game_run_on_display", "test_run_on_display");
         m.addCMacro("fw_window_capture", "test_window_capture");
-        m.addCMacro("fw_net_stats", "test_net_stats");
+        m.addCMacro("fw_net_session_stats", "test_net_stats");
         m.addCMacro("fw_pose_solve_two_bone", "test_solve_two_bone");
     }
     m.addCSourceFile(.{ .file = b.path(path), .flags = flags });

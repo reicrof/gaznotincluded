@@ -1345,6 +1345,11 @@ void continuity_check(App *g)
    CHECK(g->sim->now < 3600);
    if (m->phase && p->joined)
    {
+      const fw_player_t *first = fw_player_at(&g->sim->players.roster, 1);
+      CHECK(first);
+      if (!g->testPlayer)
+         g->testPlayer = first->id;
+      CHECK(g->testPlayer == first->id);
       if (!g->testPawn.value)
          g->testPawn = g->sim->pawn[1];
       CHECK(g->testPawn.value && g->testPawn.value == g->sim->pawn[1].value);
@@ -1445,7 +1450,8 @@ void continuity_check(App *g)
       case 5:
          if (!p->in)
          {
-            CHECK(!p->seat && !p->hold && g->sim->host.peers[1]);
+            const fw_player_t *reserved = fw_player_at(&g->sim->players.roster, 1);
+            CHECK(!p->seat && !p->hold && reserved && (reserved->flags & FW_PLAYER_RESERVED));
             printf("Reservation %d active\n", g->coopSteps == 2 ? 1 : 2);
             g->coopSteps++;
          }
@@ -1482,6 +1488,8 @@ void continuity_check(App *g)
          // Make room for the returning guest's partially spent pistol.
          m->player[0].gear[0] = equip(AXE);
          CHECK(match_records(g));
+         const fw_player_t *late = fw_player_at(&g->sim->players.roster, 2);
+         CHECK(late && late->id != g->testPlayer && late->id != g->sim->players.local);
          CHECK(fresh->hp == 6 && held(fresh)->ammo == 7 && !fresh->kills && !fresh->gear[2].type);
          printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
          g->testStart = g->sim->now;
@@ -1688,6 +1696,13 @@ void coop_check(App *g)
    if (m->phase == WIN || m->phase == LOSS)
    {
       CHECK(m->run == 1 ? m->phase == WIN && m->wave == 5 : m->phase == LOSS);
+      // The guest exits on the second result. Its live ID can disappear
+      // before or after the host observes the first results tick.
+      if (!g->guest && m->run == 2 && !fw_player_at(&g->sim->players.roster, 1))
+      {
+         CHECK(!m->player[1].in && m->player[1].joined);
+         CHECK(match_records(g));
+      }
       if (!g->testStart)
       {
          g->testStart = g->sim->now;

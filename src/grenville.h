@@ -447,11 +447,10 @@ typedef struct
    float maxCorrection;
 } Multiplayer;
 
-// Restorable logical peers and unapplied requests. Transport, presentation
+// Restorable inputs and unapplied requests. Transport, presentation
 // and the guest prediction buffer stay with the session.
 typedef struct
 {
-   fw_peer_t peers[MAXP];
    uint64_t input[MAXP];
    Cmd continuous[MAXP];
    unsigned heard[MAXP], lastRun;
@@ -571,6 +570,7 @@ _Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
 // The complete local timeline lives in the level. Only its native pointers need relocation.
 typedef struct
 {
+   fw_players_t players;
    Authority host;
    PowerGrid grid;
    uint64_t effectTick;
@@ -669,6 +669,7 @@ typedef struct App
    float sfx, uiVol, nameSize;
    char prefs[1024];
    int checks, coopSteps;
+   fw_player_id_t testPlayer;
    Id testPawn;
    struct
    {

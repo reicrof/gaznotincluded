@@ -10,6 +10,8 @@ bool replay_init(App *g)
    for (int i = 0; i < COUNT(s->nav); ++i)
       if (!fw_world_watch_pointer(level, s->nav[i]))
          return false;
+   if (!fw_players_init(&s->players, MAXP, FW_PLAYERS_HOST))
+      return false;
    fw_world_set_root(level, s);
    return true;
 }
@@ -194,10 +196,10 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    const Simulation *s = fw_world_root(game->level);
    const Match *m = &s->m;
    const Authority *a = &s->host;
+   h = fw_players_hash(&s->players, h);
    MIX(a->lastRun);
    for (int i = 1; i < MAXP; i++)
    {
-      MIX(a->peers[i]);
       MIX(a->input[i]);
       MIX(a->heard[i]);
       h = command_hash(h, &a->continuous[i]);

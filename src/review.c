@@ -36,17 +36,19 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
 {
    const App *g = game->state;
    const Match *m = &g->sim->m;
+   out->players = g->sim->players.roster;
    for (int id = CREW; id < BIKE; id++)
    {
       const Player *p = id < ROBOTS ? &m->player[id - CREW] : NULL;
       const Robot *b = p ? NULL : &m->enemy[id - ROBOTS];
       if (p ? !p->in : b->hp <= 0)
          continue;
+      const fw_player_t *owner = p ? fw_player_at(&out->players, id - CREW) : NULL;
       unsigned gen = p ? p->generation : (unsigned)m->wave + 1;
       V pos = p ? p->pos : b->pos;
       bool cut = p && (g->teleports & (1u << (id - CREW)));
       fw_match_pose_t *pose = &out->poses[out->count++];
-      *pose = (fw_match_pose_t){.id = id, .generation = gen, .position = pos,
+      *pose = (fw_match_pose_t){.id = owner ? owner->pose : (unsigned)id, .generation = gen, .position = pos,
           .flags = (p ? FW_MATCH_PLAYER : 0) | (cut ? FW_MATCH_CUT : 0),
           .yaw = p ? p->yaw : b->yaw, .pitch = p ? p->pitch : 0,
           .attributes[HEALTH] = p ? (unsigned)ceilf(fmaxf(p->hp, 0)) : (unsigned)b->hp,
@@ -128,15 +130,16 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       if (id < ROBOTS)
       {
          unsigned avatar = p->attributes[ACTION] & 15, role = p->attributes[ACTION] >> 4 & 15, seat = p->attributes[ACTION] >> 8 & 15;
-         if (avatar >= AVATARS || role > ENGINEER || seat > 2)
+         int slot = fw_match_player_slot(frame, id);
+         if ((unsigned)slot >= MAXP || avatar >= AVATARS || role > ENGINEER || seat > 2)
             return false;
-         m->player[id-CREW] = (Player){.in = 1, .pos = p->position, .yaw = p->yaw, .pitch = p->pitch,
+         m->player[slot] = (Player){.in = 1, .pos = p->position, .yaw = p->yaw, .pitch = p->pitch,
              .hp = p->attributes[HEALTH], .avatar = avatar, .role = role, .seat = seat, .aim = p->attributes[ACTION] >> 12 & 1,
              .hold = p->attributes[ACTION] >> 13 & 1, .kick = (p->attributes[ACTION] >> 14 & 15) / 60.f,
              .swipe = (p->attributes[ACTION] >> 18 & 31) / 60.f, .load = (p->attributes[ACTION] >> 23) / 60.f,
              .gear = {{.type = p->attributes[WEAPON]}}};
          if (seat)
-            m->bike.seats[seat-1] = id;
+            m->bike.seats[seat-1] = slot + 1;
       }
       else if (id < BIKE)
       {
@@ -160,9 +163,10 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       s->now = m->ticks;
    }
    g->thirdPerson = viewer->mode != FW_MATCH_EYES;
-   if (viewer->mode == FW_MATCH_EYES && viewer->target >= CREW && viewer->target < ROBOTS)
+   int target = fw_match_player_slot(frame, viewer->target);
+   if (viewer->mode == FW_MATCH_EYES && (unsigned)target < MAXP)
    {
-      s->me = viewer->target - CREW;
+      s->me = target;
       s->ads = self(g)->aim;
       scene->vertical_fov = view_fov(g);
    }

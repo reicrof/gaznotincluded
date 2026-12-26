@@ -176,14 +176,14 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v4.bin` | F5 and F6 solo save slot |
-| `solo-v4.replay`, `host-v1.replay` | Last completed manual recordings |
+| `quicksave-v5.bin` | F5 and F6 solo save slot |
+| `solo-v5.replay`, `host-v2.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v4-*.fwm`, `host-v1-*.fwm` | Match poses and events, including the final result for a completed match |
+| `solo-v5-*.fwm`, `host-v2-*.fwm` | Match poses and events, including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
-Use only trusted private recordings with their original executable and map. The new files leave the previous `quicksave.bin` and v3 recordings untouched. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
+Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
 
 ### Command line
 
@@ -193,21 +193,21 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v1.replay
+./grenville --headless --host-replay /path/to/host-v2.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v4-000.fwm
-./grenville --review /path/to/host-v1-000.fwm
+./grenville --review /path/to/solo-v5-000.fwm
+./grenville --review /path/to/host-v2-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
 
 The host resolves Use with the aim in the ordered command. A guest opens supplies only after receiving the host's reply for this run. Push and throw share a binding. If the ATV moves out of reach before the host receives a shove, that press is cancelled. Throwing requires a fresh press.
 
-Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e490f`. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
+Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4910`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
 
 ## Source checkout
 
-Use **Zig 0.16.0** and a Fieldwork ABI 59 checkout with `FW_GAME_INPUT_INJECTION`. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
+Use **Zig 0.16.0** and a Fieldwork ABI 60 checkout with `fieldwork/players.h` and `FW_GAME_INPUT_INJECTION`. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
 
 On macOS, install the Xcode Command Line Tools. The build uses Fieldwork’s host shader compiler to convert Grenville’s ground mist to Metal Shading Language with the same resource bindings as the engine. On Linux, install `glslc` on PATH or provide Fieldwork’s `.sdk/bin/glslc`.
 

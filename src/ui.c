@@ -277,11 +277,12 @@ static void room(App *g)
    title(g, x, 69, 33, PAPER, "Ready room");
    int n = 0;
    bool ready = true;
+   const fw_player_t *host = fw_player_host(&g->sim->players.roster);
    for (int i = 0; i < MAXP; i++)
       if (m->player[i].in)
       {
          n++;
-         if (i && !m->player[i].ready)
+         if ((!host || host->slot != (unsigned)i) && !m->player[i].ready)
             ready = false;
       }
    const char *code = g->net ? fw_net_room_name(g->net) : NULL;
@@ -295,6 +296,7 @@ static void room(App *g)
    for (int j = 0; j < MAXP; j++)
    {
       Player *p = m->player + j;
+      const fw_player_t *player = fw_player_at(&g->sim->players.roster, j);
       float px = x + (j % 5) * 73, py = 166 + j / 5 * 37;
       rect(g, px, py, 67, 31, 5, p->in ? TILE : 0x1c343d80);
       center(
@@ -302,13 +304,10 @@ static void room(App *g)
           px + 33,
           py + 6,
           14,
-          p->in ? (j && !p->ready ? MUTE : SEA) : 0x53717aff,
+          p->in ? (player != host && !p->ready ? MUTE : SEA) : 0x53717aff,
           "%s",
-          p->in ? (j == g->sim->me ? "YOU"
-                   : !j       ? "HOST"
-                   : p->ready ? "RDY"
-                              : "...")
-                : "-");
+          !p->in || !player ? "-" : player->id == g->sim->players.local ? "YOU"
+                                  : player == host ? "HOST" : p->ready ? "RDY" : "...");
    }
    label(g, x, 257, MUTE, "YOUR SURVIVOR");
    label(g, x + 186, 257, MUTE, "CLASS");
@@ -362,7 +361,7 @@ static void room(App *g)
             g->sim->local.actions |= READY;
       }
       else if (ready && g->sim->menu == ROOM && !g->sim->leave &&
-               (!g->net || fw_net_telemetry(g->net, 0).state == FW_NET_ONLINE))
+               (!g->net || fw_net_session_telemetry(g->net).state == FW_NET_ONLINE))
       {
          g->startWhenReady = g->charactersReady < CHARACTER_COUNT;
          if (!g->startWhenReady)
@@ -963,9 +962,10 @@ static void results(App *g)
       const Player *p = m->player + i;
       if (!p->joined)
          continue;
-      bool mine = i == g->sim->me;
+      const fw_player_t *player = fw_player_at(&g->sim->players.roster, i);
+      bool mine = player && player->id == g->sim->players.local;
       rect(g, x, py, 612, 36, 3, mine ? TILE : 0xffffff08);
-      title(g, x + 12, py + 7, 17, mine ? accent(g) : PAPER, "%02d   %s%s", i + 1, faces[p->avatar],
+      title(g, x + 12, py + 7, 17, mine ? accent(g) : PAPER, "%s%s", player ? player->name : faces[p->avatar],
             p->bot ? " (AI)" : p->in ? "" : " (left)");
       endtext(g, kills, py + 7, 17, SEA, "%d", p->kills);
       endtext(g, hits, py + 7, 17, PAPER, "%d / %d", p->hits, p->shots);

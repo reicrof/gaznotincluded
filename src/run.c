@@ -1,25 +1,36 @@
 #include "grenville.h"
 
+static void name_player(App *g, int i)
+{
+   char name[FW_PLAYER_NAME];
+   snprintf(name, sizeof name, "%02d %s", i + 1, faces[g->sim->m.player[i].avatar]);
+   fw_player_set_name(&g->sim->players, i, name);
+}
+
 void lobby(App *g)
 {
    release_world(g);
    memset(g->sim->round, 0, sizeof g->sim->round);
    g->sim->lastSpawn = 0;
    fw_decals_clear(g->game->level);
+   fw_players_clear_bots(&g->sim->players);
    Player old[MAXP];
    Match *m = &g->sim->m;
    memcpy(old, m->player, sizeof old);
    unsigned id = m->run;
    *m = (Match){.waves = g->sim->local.waves, .run = id, .debug = m->debug};
    for (int i = 0; i < MAXP; i++)
-      if (!i || (old[i].in && !old[i].bot))
-         m->player[i] = (Player){
-             .in = 1,
-             .joined = 1,
-             .role = i ? old[i].role : g->sim->local.role,
-             .avatar = i ? old[i].avatar : g->sim->local.avatar};
-   if (g->net && !g->guest)
-      fw_net_lock(g->net, false);
+   {
+      const fw_player_t *player = fw_player_at(&g->sim->players.roster, i);
+      if (!player || (player->flags & FW_PLAYER_RESERVED))
+         continue;
+      bool local = player->id == g->sim->players.local;
+      m->player[i] = (Player){.in = 1, .joined = 1,
+          .role = local ? g->sim->local.role : old[i].role,
+          .avatar = local ? g->sim->local.avatar : old[i].avatar};
+      name_player(g, i);
+   }
+   update_lock(g);
    grid_sync(g);
    build_lodge(g, 1);
 }
@@ -61,6 +72,7 @@ void arrive(App *g, int i, bool returning)
       p->generation = generation ? generation : 1;
    }
    p->in = 1;
+   name_player(g, i);
    g->sim->cmd[i] = (Cmd){.role = p->role, .avatar = p->avatar};
    if (!playing(g))
       return;
@@ -79,12 +91,13 @@ void start(App *g)
    Player roster[MAXP];
    memcpy(roster, m->player, sizeof roster);
    int remaining = m->debug ? m->bots : 0;
-   for (int i = 1; i < MAXP && remaining; i++)
-      if (!roster[i].in && !g->sim->host.peers[i])
-      {
-         roster[i] = (Player){.bot = 1, .in = 1, .joined = 1, .role = SUPPORT, .avatar = i};
-         remaining--;
-      }
+   while (remaining-- > 0)
+   {
+      const fw_player_t *bot = fw_players_add_bot(&g->sim->players, NULL);
+      if (!bot)
+         break;
+      roster[bot->slot] = (Player){.bot = 1, .in = 1, .joined = 1, .role = SUPPORT, .avatar = bot->slot};
+   }
    *m = (Match){
        .phase = PREP, .waves = m->waves, .debug = m->debug, .run = m->run + 1, .clock = 3600, .bike.pos = {0, .56, 21}};
    g->sim->lastSpawn = 0;
@@ -98,6 +111,7 @@ void start(App *g)
          int j = m->count++;
          m->bots += roster[i].bot;
          *p = starter(roster[i].role, roster[i].avatar, roster[i].bot);
+         name_player(g, i);
          p->generation = 1;
          p->pos = g->map->spawn[j];
       }
@@ -589,16 +603,18 @@ void simulate(App *g)
             if (p->role != c->role || p->avatar != c->avatar)
                p->ready = 0;
             p->role = c->role;
-            p->avatar = c->avatar;
+            if (p->avatar != c->avatar)
+            {
+               p->avatar = c->avatar;
+               name_player(g, i);
+            }
             if (c->actions & READY)
                p->ready = !p->ready;
             if (i && !p->ready)
                ready = false;
          }
       m->waves = clamp(h->waves, 1, 20);
-      int room = 0;
-      for (int i = 1; i < MAXP; i++)
-         room += !m->player[i].in && !g->sim->host.peers[i];
+      int room = fw_players_available(&g->sim->players);
       if (h->actions & FREE)
          m->debug = !m->debug;
       int bots = m->debug ? clamp(m->bots + !!(h->actions & TOOL), 0, room) : 0;
@@ -679,12 +695,6 @@ void simulate(App *g)
       {
          Player *p = m->player + i;
          p->throwTime = p->load = p->charge = p->hold = 0;
-         if (p->in && !p->bot && (!i || g->sim->host.peers[i]))
-         {
-            char name[FW_MATCH_NAME];
-            snprintf(name, sizeof name, "%02d %s", i + 1, faces[p->avatar]);
-            fw_game_match_set_reviewer_name(g->game, i ? g->sim->host.peers[i] : 0, name);
-         }
       }
       mark_objective(g);
       fw_game_match_finish(g->game);
