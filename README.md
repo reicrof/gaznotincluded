@@ -56,6 +56,12 @@ Personal saves follow the lighting. Moving furniture, editing walls or reorderin
 
 On macOS the source build and package share `~/Library/Application Support/Grenville/GazNotIncluded/lighting.txt`. On Linux they share `$XDG_DATA_HOME/Grenville/GazNotIncluded/lighting.txt`, normally `~/.local/share/Grenville/GazNotIncluded/lighting.txt`. An unsaved draft stays available in F12 until you quit. The **Inspector** tab provides Fieldwork's separate marker tools. A light created through **+ Entity** stays in the local marker layer and only appears in the editor.
 
+### Edit lodge interactions in F12
+
+Run `zig build solo` from a source checkout. Open **F12**, choose **Local layer / Edit GLB** in the upper left, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. It starts with **Input → Use / grab → Press**. Enable **Hit** on the same entry to let a shot start the wave too. Use **+** to give another trigger a different action. Find all hit targets with `trigger=hit`.
+
+Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. The four lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies requires a host-confirmed Use and cannot run on hit, contact, proximity or a timer. The game attaches pickup, revive and the two ATV seats at runtime.
+
 ### Map contents
 
 The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenville catalog](src/lodge.c). Each group has an identity transform and a `grenville.group` role. The role determines how the game reads its children. Display names can change. Preserve the authored UUID when moving or renaming an object and give each duplicate a new UUID. Coordinates use metres with Y up.
@@ -63,12 +69,12 @@ The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenv
 | Group role | Components and authoring rules |
 | --- | --- |
 | Geometry | `grenville.surface` gives a unit box its layout mask, tile, tint and optional lamp UUID or breaker indicator. Keep the mesh order for drawing. |
-| Colliders | `grenville.collider` selects layouts. Keep Fieldwork’s native `collision` role set to `box` for physics and navigation. |
+| Colliders | `grenville.collider` selects layouts. Keep Fieldwork’s native `collision` role set to `box` for physics and navigation. Set `control` on exactly one solid per role in each layout for hit and contact triggers. |
 | Props | `grenville.scenery` selects a reusable part in `assets/grenville.glb`. Each of the 44 movable objects has the `grenville.furniture` component and tag, a unique slot and a kind. |
 | SpawnPoints | `grenville.spawn` identifies the ten player starts by slot. |
 | Lighting | `fieldwork.light` supplies point light color, intensity, radius and shadows. `grenville.lamp` supplies the slot, circuit, grid flicker, pulse and sway. Grenville submits each active light once. |
 | Environment | `fieldwork.environment` supplies fog color. `grenville.sky` identifies the powered or blackout mode and its ambient multiplier. `grenville.moon` and `grenville.fog` supply moonlight and density. |
-| Controls | `grenville.control` sets the interaction point for each role, one each for `button`, `store`, `breaker` and `generator`. Moving an interaction point leaves the surrounding art in place. |
+| Controls | `grenville.control` sets the interaction point for each role, one each for `button`, `store`, `breaker` and `generator`. Attach `fieldwork.interaction` entries here. Moving a marker leaves its art and solid in place. |
 
 The lodge binds its 18 lamps and one sky entity to the `grenville.grid` tag when the level loads. At five seconds the mains fail. Resetting the breaker brings the generator control online. Starting the generator restores power. Only a change in supply switches the group between `powered` and `blackout`. Lamps on the always-on circuit stay lit. F12 previews and personal lighting saves affect your view only.
 
@@ -176,11 +182,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v5.bin` | F5 and F6 solo save slot |
-| `solo-v5.replay`, `host-v2.replay` | Last completed manual recordings |
+| `quicksave-v6.bin` | F5 and F6 solo save slot |
+| `solo-v6.replay`, `host-v3.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v5-*.fwm`, `host-v2-*.fwm` | Match poses and events, including the final result for a completed match |
+| `solo-v6-*.fwm`, `host-v3-*.fwm` | Match poses and events, including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
@@ -193,10 +199,10 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v2.replay
+./grenville --headless --host-replay /path/to/host-v3.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v5-000.fwm
-./grenville --review /path/to/host-v2-000.fwm
+./grenville --review /path/to/solo-v6-000.fwm
+./grenville --review /path/to/host-v3-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
@@ -207,7 +213,7 @@ Co-op still sends each guest a tailored snapshot every three ticks. All peers ne
 
 ## Source checkout
 
-Use **Zig 0.16.0** and a Fieldwork ABI 60 checkout with `fieldwork/players.h` and `FW_GAME_INPUT_INJECTION`. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
+Use **Zig 0.16.0** and a Fieldwork ABI 62 checkout with `fieldwork/players.h` and `FW_GAME_INPUT_INJECTION`. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
 
 On macOS, install the Xcode Command Line Tools. The build uses Fieldwork’s host shader compiler to convert Grenville’s ground mist to Metal Shading Language with the same resource bindings as the engine. On Linux, install `glslc` on PATH or provide Fieldwork’s `.sdk/bin/glslc`.
 

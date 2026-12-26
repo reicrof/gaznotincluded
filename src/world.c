@@ -13,6 +13,7 @@ void release_world(App *g)
    memset(g->sim->pawn, 0, sizeof g->sim->pawn);
    memset(g->sim->botId, 0, sizeof g->sim->botId);
    g->sim->atv = (Id){0};
+   memset(g->sim->control, 0, sizeof g->sim->control);
    g->sim->pool = (SpawnPool){0};
    for (int i = 0; i < PROPS; i++)
       g->sim->furn[i].id = (Id){0};
@@ -49,8 +50,26 @@ void reset_world(App *g)
    {
       Wall w = l->solid[i];
       boxes[i] = (fw_nav_box_t){w.p, w.sz, w.tilt};
-      if (!fw_physics_box(g->sim->world, w.p, w.sz, w.tilt, false))
+      if (!w.control)
+      {
+         if (!fw_physics_box(g->sim->world, w.p, w.sz, w.tilt, false))
+            abort();
+         continue;
+      }
+      // Reuse the existing solid so interaction hits respect the first real obstruction.
+      int k = w.control - 1;
+      Id id = g->sim->control[k] = fw_entity_create(g->reg, (fw_entity_desc_t){
+          .group = g->sim->group, .object = l->solid + i, .kind = ENTITY_CONTROL, .world = g->sim->world,
+          .collider = {.center = w.p, .dimensions = w.sz, .tilt = w.tilt, .surface_tag = w.control,
+                       .report_contacts = g->map->contacts[k]}});
+      if (!id.value || !fw_entity_bind_authored(g->reg, id, (fw_placement_id_t){1}, g->map->controlIds[k]))
          abort();
+      for (unsigned slot = 0; slot < FW_INTERACTION_SLOTS; ++slot)
+      {
+         const fw_interaction_t *r = &g->map->actions[k][slot];
+         if (r->action && fw_component_attach(g->reg, id, fw_interaction_schema_at(slot), r) != FW_COMPONENT_OK)
+            abort();
+      }
    }
    for (int i = 0; i < 2; i++)
    {

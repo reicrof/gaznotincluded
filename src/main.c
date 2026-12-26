@@ -60,6 +60,8 @@ static bool init(fw_game_t *game)
    g->opts = *(const Launch *)game->launch;
    if (!replay_init(g) || !grid_bind(g))
       return false;
+   if (!g->opts.headless && !g->opts.characters && g->lighting.source[0])
+      fw_game_editor_scene(game, NULL, 0, g->lighting.source);
    g->sim->local = (Cmd){.waves = 5, .role = SUPPORT};
    g->sim->sens = .0024;
    g->vol = .7;
@@ -570,6 +572,9 @@ int main(int argc, char **argv)
        .init = init,
        .load_data = load_lodge,
        .components = lodge_catalog(),
+       .interactions = {actions, COUNT(actions)},
+       .contact = interaction_contact,
+       .editor_validate_source = lighting_check_map,
        .checkpoint_saving = replay_capture,
        .checkpoint_restored = replay_restored,
        .rewind_branched = rewind_branch,

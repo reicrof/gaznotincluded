@@ -7,6 +7,9 @@
 static const fw_component_field_t players[] = {
     LINK(PlayerLinks, slot, UINT, 0, MAXP - 1), LINK(PlayerLinks, generation, UINT, 0, UINT16_MAX),
     LINK(PlayerLinks, grip, VEC3, -100, 100),
+    LINK(PlayerLinks, previous, VEC3, -1024, 1024), LINK(PlayerLinks, positioned, BOOL, 0, 1),
+    LINK(PlayerLinks, use.action, UINT, 0, ACT_EXIT), LINK(PlayerLinks, use.target, ENTITY, 0, 0),
+    LINK(PlayerLinks, use.slot, UINT, 0, FW_INTERACTION_SLOTS - 1), LINK(PlayerLinks, use.elapsed, FLOAT, 0, 86400),
     LINK(PlayerLinks, carried, ENTITY, 0, 0), LINK(PlayerLinks, vehicle, ENTITY, 0, 0),
     LINK(PlayerLinks, active, BOOL, 0, 1)};
 static const fw_component_field_t robots[] = {
@@ -40,6 +43,16 @@ void drain_removals(App *g)
       fw_entity_dispatch(g->reg, NULL, NULL); // Standalone snapshot fixture.
 }
 
+// Spawned targets share the same Use query as the GLB controls. The two
+// seats are separate entries on one vehicle. Only the authority needs them.
+static void use_target(App *g, Id id, unsigned slot, unsigned action, float radius, float clearance)
+{
+   fw_interaction_t r = {.action = action, .binding = INTERACT, .range = 2.01f,
+                         .radius = radius, .clearance = clearance};
+   if (!g->guest && fw_component_attach(g->reg, id, fw_interaction_schema_at(slot), &r) != FW_COMPONENT_OK)
+      abort();
+}
+
 static void attach(App *g, Id id, int kind, const void *initial)
 {
    if (!id.value || !fw_entity_bind_placement(g->reg, id, (fw_placement_id_t){1}) ||
@@ -67,6 +80,8 @@ void open_match(App *g)
       }
    s->atv = fw_entity_register_in(g->reg, s->group, &s->m.bike, ENTITY_ATV);
    attach(g, s->atv, ENTITY_ATV, NULL);
+   for (int seat = 0; seat < COUNT(s->m.bike.seats); ++seat)
+      use_target(g, s->atv, seat, ACT_RIDE, .64f, .05f);
    // The navigation agent belongs to the persistent robot slot, including
    // between waves. Guests receive movement without allocating agents.
    for (int i = 0; i < ENEMIES; i++)
@@ -82,6 +97,7 @@ void bind_player(App *g, int slot)
 {
    PlayerLinks links = {.slot = slot, .generation = g->sim->m.player[slot].generation};
    attach(g, g->sim->pawn[slot], ENTITY_PLAYER, &links);
+   use_target(g, g->sim->pawn[slot], 0, ACT_REVIVE, .53f, 0);
 }
 
 void retire_player(App *g, int slot)
@@ -194,6 +210,8 @@ static void replace(App *g, Id *id, void *record, int kind, int slot, unsigned s
    drain_removals(g);
    *id = fw_entity_register_in(g->reg, s->group, record, kind);
    attach(g, *id, kind, &(SpawnLinks){.slot = slot, .serial = serial, .type = type, .owner = player});
+   if (kind == ENTITY_LOOT)
+      use_target(g, *id, 0, ACT_GET, .33f, 0);
 }
 
 void set_drop(App *g, int slot, Drop value)
@@ -260,7 +278,7 @@ static const char *timeline_name(uint16_t kind)
 {
    static const char *const names[ENTITY_KINDS] = {
        [ENTITY_PLAYER] = "Player", [ENTITY_ROBOT] = "Robot", [ENTITY_FURNITURE] = "Furniture",
-       [ENTITY_GRID] = "Lighting", [ENTITY_ATV] = "ATV", [ENTITY_SHOT] = "Projectile",
+       [ENTITY_CONTROL] = "Control", [ENTITY_GRID] = "Lighting", [ENTITY_ATV] = "ATV", [ENTITY_SHOT] = "Projectile",
        [ENTITY_LOOT] = "Loot", [ENTITY_AREA] = "Area effect"};
    return kind < ENTITY_KINDS ? names[kind] : NULL;
 }

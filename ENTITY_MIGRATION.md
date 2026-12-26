@@ -117,7 +117,7 @@ Protocol `0x474e490f` added host-confirmed shop interactions and separate shove 
 Grenville branch used `0x474e490c` with a different wire layout.
 The original entity port used `grenville-solo-v3`. Keep its saves and
 recordings with the original game and map. Current builds use a separate
-`quicksave-v5.bin` slot.
+`quicksave-v6.bin` slot.
 
 
 ## Migrating an edited lodge
@@ -135,9 +135,9 @@ The converter creates a new file and refuses to overwrite an existing
 destination. It assigns initial UUIDs from unique original node names,
 resolves glass using the original lamp slots, and preserves unrelated
 extras and the binary chunk. Keep those UUIDs through future edits.
-The original map at `e8e9464` converts byte for byte to the checked-in
-map. The decoded layouts, furniture and player starts matched the previous
-reader byte for byte on arm64. The original personal lighting fingerprint
+The converter also adds Use interactions to the four control markers and
+links their existing solids to the matching roles. The original ABI 56
+conversion preserved layouts, furniture and player starts on arm64. The original personal lighting fingerprint
 remained `45ad0d9f9d3397d7`.
 
 ## Verification

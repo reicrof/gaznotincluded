@@ -74,6 +74,11 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     north = components(nodes["Hall_north"])
     north["grenville.lamp"].update(circuit="grid", flicker=True)
     north["fieldwork.light"].update(cast_shadows=False, intensity=0)
+    button = components(nodes["Control_button"])
+    for key in list(button):
+        if key.startswith("fieldwork.interaction."):
+            del button[key]
+    button["fieldwork.interaction"] = dict(version=1, action=1, binding=6, range=2.01, radius=.37)
     center = nodes["Hall_center"]
     for field in ("matrix", "rotation", "scale"):
         center.pop(field, None)
@@ -98,6 +103,19 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     run("panel", profile=panel)
     assert (preferences(panel) / "lighting.txt").is_file() and list(panel.rglob("*.markers"))
     assert source.read_bytes() == original
+    # Edit a private GLB through the actual F12 inspector and launch it again.
+    run("interaction-edit", profile=panel)
+    changed, _ = decode(source.read_bytes())
+    button, = [n for n in changed["nodes"] if n.get("name") == "Control_button"]
+    rule = components(button)["fieldwork.interaction"]
+    assert rule["hit"] and not rule.get("no_input") and rule["action"] == 1
+    spawn, = [n for n in changed["nodes"]
+              if n.get("extras", {}).get("fieldwork", {}).get("components", {}).get("grenville.spawn", {}).get("slot") == 0]
+    spawn.pop("matrix", None)
+    spawn["translation"] = [3.1, .91, 1]
+    source.write_bytes(encode(changed, tail))
+    run("interaction-hit", profile=panel)
+    source.write_bytes(original)
     run("entities")
     run("hands")
     run("characters")
@@ -187,6 +205,10 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         ("Chair_1", "grenville.furniture", {"slot": "1"}),
         ("Player_0", "grenville.spawn", {"slot": 1}),
         ("Control_generator", "grenville.control", {"role": "breaker"}),
+        ("Control_button", "fieldwork.interaction", {"action": 5}),  # Runtime-only pickup
+        ("Control_button", "fieldwork.interaction", {"binding": 1}),
+        ("Control_button", "fieldwork.interaction", {"action": 4, "hit": True}),  # Shop requires Use
+        ("Solid_173", "grenville.collider", {"control": "store"}),
         ("Blackout", "grenville.sky", {"mode": "powered"}),
         ("Solid_000", "grenville.collider", {"layouts": 8}),
         ("Box_0000", "grenville.surface", {"lamp": index["Chair_1"]["extras"]["fieldwork"]["id"]}),

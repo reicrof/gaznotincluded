@@ -31,6 +31,7 @@ void damage_player(App *g, int i, int dmg, V from)
    if (!p->hp)
    {
       p->hold = p->load = p->charge = p->throwTime = p->gripTime = 0;
+      player_links(g, i)->use = (fw_interaction_button_t){0};
       if (p->seat)
       {
          Quad *q = &g->sim->m.bike;
@@ -102,6 +103,11 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee)
 {
    if (!h.what)
       return false;
+   if (h.what == MAP && h.index > 0 && h.index <= CONTROL_COUNT)
+      fw_game_interaction_event(g->game, (fw_interaction_event_t){
+          .target = g->sim->control[h.index - 1], .actor = g->sim->pawn[owner], .source = FW_INTERACT_HIT,
+          .hit_source = melee ? FW_HIT_MELEE : item[gun].speed ? FW_HIT_PROJECTILE : FW_HIT_HITSCAN,
+          .damage = melee ? melee : item[gun].body});
    if (h.what == PROP)
    {
       fw_body_t *b = body(g, g->sim->furn[h.index].id);

@@ -236,6 +236,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(s->pool.live);
    MIX(s->lastSpawn);
    MIX(s->atv);
+   MIX(s->control);
    MIX(s->pawn);
    MIX(s->botId);
    for (int i = 0; i < PROPS; i++)

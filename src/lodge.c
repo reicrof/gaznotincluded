@@ -7,7 +7,7 @@ enum { GEOMETRY, COLLIDERS, PROPS_GROUP, SPAWNS, LIGHTING, ENVIRONMENT, CONTROLS
 enum { BLACKOUT, POWERED, MOON, FOG, ENV_COUNT };
 enum { GRID_CIRCUIT, ALWAYS_ON };
 typedef struct { uint32_t role; } Role;
-typedef struct { uint32_t layouts; } Collider;
+typedef struct { uint32_t layouts, control; } Collider;
 typedef struct
 {
    uint32_t layouts, tile;
@@ -47,7 +47,9 @@ static const fw_component_field_t control_fields[] = {CHOICE(Role, role, control
 static const fw_component_field_t surface_fields[] = {
     FIELD(Surface, layouts, UINT, 1, 7), CHOICE(Surface, tile, tiles), FIELD(Surface, tint, COLOR, 0, 16),
     FIELD(Surface, lamp, REFERENCE, 0, 0), FIELD(Surface, breaker, BOOL, 0, 1)};
-static const fw_component_field_t collider_fields[] = {FIELD(Collider, layouts, UINT, 1, 7)};
+static const char *const control_links[] = {"none", "button", "store", "breaker", "generator"};
+static const fw_component_field_t collider_fields[] = {
+    FIELD(Collider, layouts, UINT, 1, 7), CHOICE(Collider, control, control_links)};
 static const fw_component_field_t scenery_fields[] = {FIELD(Scenery, part, UINT, 14, 31)};
 static const fw_component_field_t prop_fields[] = {FIELD(LodgeProp, slot, UINT, 0, PROPS - 1), CHOICE(LodgeProp, kind, kinds)};
 static const fw_component_field_t spawn_fields[] = {FIELD(Spawn, slot, UINT, 0, MAXP - 1)};
@@ -135,7 +137,7 @@ static bool geometry(const fw_map_file_t *file, LodgeMap *map, const MapLighting
                      const fw_map_node_t *node, bool collider)
 {
    fw_instance_t b = {0};
-   unsigned layouts;
+   unsigned layouts, control = 0;
    int fixture = -2;
    if (!node->mesh || !box_transform(node, &b))
       return false;
@@ -149,6 +151,7 @@ static bool geometry(const fw_map_file_t *file, LodgeMap *map, const MapLighting
           fw_map_marker_string(&marker, "collision", type, sizeof type) != FW_MAP_STRING || strcmp(type, "box"))
          return false;
       layouts = wall.layouts;
+      control = wall.control;
    }
    else
    {
@@ -181,7 +184,7 @@ static bool geometry(const fw_map_file_t *file, LodgeMap *map, const MapLighting
       {
          if (l->ns >= COUNT(l->solid) - DEBUG_BOXES)
             return false;
-         l->solid[l->ns++] = (Wall){b.center, b.size, b.tilt};
+         l->solid[l->ns++] = (Wall){b.center, b.size, b.tilt, control};
       }
       else
       {
@@ -372,6 +375,20 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
                   return false;
                control[key.role] = true;
                map->controls[key.role] = p;
+               map->controlIds[key.role] = node.uid;
+               for (unsigned slot = 0; slot < FW_INTERACTION_SLOTS; ++slot)
+               {
+                  fw_interaction_t *r = &map->actions[key.role][slot];
+                  if (!fw_map_file_read(file, node.index, NULL, fw_interaction_schema_at(slot), r, sizeof *r))
+                     continue;
+                  // Only Use is carried as an interaction button on the ordered command stream.
+                  if (r->action > ACT_SHOP || (!r->no_input && (r->binding != INTERACT || !r->range)) ||
+                      (r->action == ACT_SHOP && (r->hit || r->proximity || r->collision || r->timer)))
+                     return false;
+                  map->proximity |= r->proximity;
+                  map->timers |= r->timer;
+                  map->contacts[key.role] |= r->collision;
+               }
                break;
             }
          }
@@ -384,6 +401,17 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
    {
       Lodge *l = &map->layouts[i];
       if (!l->n || !l->ns || !l->nm)
+         return false;
+      unsigned links = 0;
+      for (int j = 0; j < l->ns; ++j)
+         if (l->solid[j].control)
+         {
+            unsigned bit = 1u << (l->solid[j].control - 1);
+            if (links & bit)
+               return false;
+            links |= bit;
+         }
+      if (links != (1u << CONTROL_COUNT) - 1)
          return false;
       l->doors = i + 2;
       l->windows = 2 * (i + 1);

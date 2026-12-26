@@ -53,6 +53,21 @@ static void verify_match(App *g, Id drop, Id shot, Id area)
    REQUIRE(fw_entity_lookup(g->reg, s->pawn[0]).object == s->m.player);
    REQUIRE(fw_entity_lookup(g->reg, s->botId[0]).object == s->m.enemy);
    REQUIRE(fw_entity_lookup(g->reg, s->atv).object == &s->m.bike);
+   for (unsigned seat = 0; seat < 2; ++seat)
+   {
+      const fw_interaction_t *ride = fw_interaction_read(g->reg, s->atv, seat);
+      REQUIRE(ride && ride->action == ACT_RIDE && ride->binding == INTERACT);
+   }
+   for (unsigned i = 0; i < CONTROL_COUNT; ++i)
+   {
+      Id id = fw_entity_find_authored(g->reg, (fw_placement_id_t){1}, g->map->controlIds[i]);
+      REQUIRE(id.value == s->control[i].value && fw_entity_lookup(g->reg, id).body);
+      for (unsigned j = 0; j < FW_INTERACTION_SLOTS; ++j)
+      {
+         const fw_interaction_t *rule = fw_interaction_read(g->reg, id, j);
+         REQUIRE((rule ? rule->action : 0) == g->map->actions[i][j].action);
+      }
+   }
    REQUIRE(s->pool.drops[0].value == drop.value && fw_entity_lookup(g->reg, drop).object == s->m.loot);
    REQUIRE(s->pool.shots[0].value == shot.value && fw_entity_lookup(g->reg, shot).object == s->round);
    REQUIRE(s->pool.fields[0].value == area.value && fw_entity_lookup(g->reg, area).object == s->m.area);
@@ -947,7 +962,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(!fw_entity_find_authored(g->reg, (fw_placement_id_t){1}, g->map->propIds[0]).value);
          start(g);
          verify_furniture(g);
-         REQUIRE(playing(g) && fw_entity_registry_available(g->reg) == ENTITY_CAPACITY - PROPS - ENEMIES - 2 - (LAMP_COUNT + 1));
+         REQUIRE(playing(g) && fw_entity_registry_available(g->reg) == ENTITY_CAPACITY - CONTROL_COUNT - PROPS - ENEMIES - 2 - (LAMP_COUNT + 1));
          REQUIRE(!fw_entity_lookup(g->reg, oldPlayer).object && !fw_entity_lookup(g->reg, oldBot).object);
          REQUIRE(!fw_entity_lookup(g->reg, oldATV).object);
          REQUIRE(drop_item(g, equip(APPLE), v(4, .5, 2), ZERO, 0, false));

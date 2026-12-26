@@ -794,8 +794,18 @@ static void hud(App *g, const fw_view_t *view)
       }
    if (p->action || p->hold)
    {
-      const char *action[] = {"", "Start wave", "Reset breaker", "Start generator", "Open supplies",
-                              "Pick up", "Grab", "Revive", "Ride ATV", "Dismount", ""};
+      const char *label = p->action == ACT_PROP ? "Grab" : p->action == ACT_EXIT ? "Dismount" : actions[p->action].name;
+      const char *gesture = p->action == ACT_PROP ? "Hold " : "";
+      if (p->action && p->action <= ACT_SHOP && (unsigned)p->target < CONTROL_COUNT * FW_INTERACTION_SLOTS)
+      {
+         const fw_interaction_t *r = &g->map->actions[p->target / FW_INTERACTION_SLOTS][p->target % FW_INTERACTION_SLOTS];
+         if (r->action == p->action)
+         {
+            if (*r->label)
+               label = r->label;
+            gesture = r->trigger == FW_INTERACT_HOLD ? "Hold " : r->trigger == FW_INTERACT_RELEASE ? "Release " : "";
+         }
+      }
       const char *key = fw_bindings_hint(g->game->input, INTERACT);
       rect(g, x - 198, y + 72, 396, 40, 6, CARD);
       if (p->hold)
@@ -803,7 +813,7 @@ static void hud(App *g, const fw_view_t *view)
       else if (p->action == ACT_RIDE)
          center(g, x, y + 80, 17, PAPER, "%s   Ride ATV     %s   Push", key, fw_bindings_hint(g->game->input, TOSS));
       else
-         center(g, x, y + 80, 17, PAPER, "%s%s    %s", p->action == ACT_PROP ? "Hold " : "", key, action[p->action]);
+         center(g, x, y + 80, 17, PAPER, "%s%s    %s", gesture, key, label);
    }
    if (p->load > 0 || p->charge > 0 || p->throwTime > 0)
    {

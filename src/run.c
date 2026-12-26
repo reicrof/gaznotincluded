@@ -81,6 +81,9 @@ void arrive(App *g, int i, bool returning)
    p->flash = p->jump = p->swipe = p->kick = p->cool = p->shield = p->gripTime = 0;
    p->blocked = p->aim = p->action = p->gripTarget = p->throwTarget = 0;
    place_pawn(g, i);
+   PlayerLinks *links = player_links(g, i);
+   links->use = (fw_interaction_button_t){0};
+   links->positioned = false;
    g->teleports |= 1u << i;
    gren_mark(g, MARK_SPAWN, CREW + i, p->generation, p->pos);
    memset(g->mp.pages, 0, sizeof g->mp.pages);
@@ -252,6 +255,149 @@ static void carry(App *g, int i, Hit h, bool launch)
    }
    fw_body_push(b, mul(push, fw_body_mass(b)), grip);
 }
+// The game supplies its moving anchors. Fieldwork owns selection, occlusion,
+// button state, activation and cooldowns across all registered targets.
+static bool locate(void *context, Id id, unsigned slot, V *center)
+{
+   App *g = context;
+   fw_entity_ref_t ref = fw_entity_lookup(g->reg, id);
+   switch (ref.kind)
+   {
+      case ENTITY_CONTROL:
+         *center = g->map->controls[((Wall *)ref.object)->control - 1];
+         return true;
+      case ENTITY_ATV:
+         *center = add(seat_pos(ref.object, slot), up(-.66f));
+         return true;
+      case ENTITY_PLAYER:
+      {
+         const Player *p = ref.object;
+         *center = add(p->pos, up(-.49f));
+         return p->in && !p->hp;
+      }
+      case ENTITY_LOOT:
+      {
+         const Drop *drop = ref.object;
+         *center = drop->pos;
+         return drop->gear.type && !drop->armed;
+      }
+      default:
+         return false;
+   }
+}
+
+static bool available(const fw_game_t *game, fw_interaction_event_t event)
+{
+   const App *g = game->state;
+   const Match *m = &g->sim->m;
+   switch (event.action)
+   {
+      case ACT_START: return m->phase == PREP || m->phase == BREAK;
+      case ACT_POWER: return m->power == POWER_BREAKER;
+      case ACT_GEN: return m->power == POWER_GENERATOR;
+      case ACT_SHOP: return event.source == FW_INTERACT_INPUT && event.actor.value;
+      default: return false;
+   }
+}
+
+static void activate(fw_game_t *game, fw_interaction_event_t event)
+{
+   App *g = game->state;
+   Match *m = &g->sim->m;
+   Quad *q = &m->bike;
+   Player *p = event.actor.value ? fw_entity_lookup(g->reg, event.actor).object : NULL;
+   int i = p ? (int)(p - m->player) : -1;
+   switch (event.action)
+   {
+      case ACT_SHOP:
+         open_supplies(g, i);
+         break;
+      case ACT_START:
+         begin_wave(g);
+         break;
+      case ACT_POWER:
+         grid_set_stage(g, POWER_GENERATOR);
+         break;
+      case ACT_GEN:
+         grid_set_stage(g, POWER_RESTORED);
+         m->balance += 2;
+         break;
+
+      case ACT_GET:
+      {
+         Drop *b = fw_entity_lookup(g->reg, event.target).object;
+         if (!give(p, b->gear))
+            return;
+         for (int k = 0; k < slots(p); k++)
+            if (p->gear[k].type == b->gear.type)
+            {
+               p->sel = k;
+               break;
+            }
+         p->load = p->charge = 0;
+         set_drop(g, b - m->loot, (Drop){0});
+         break;
+      }
+      case ACT_REVIVE:
+      {
+         Player *r = fw_entity_lookup(g->reg, event.target).object;
+         int j = r - m->player;
+         V spot = r->pos;
+         if (!standing_space(g, &spot, j))
+            return;
+         r->pos = spot;
+         r->hp = (maxhp(r) + 1) / 2;
+         r->shield = 2;
+         g->teleports |= 1u << j;
+         fw_entity_teleport(g->reg, g->sim->pawn[j], r->pos, &ZERO);
+         break;
+      }
+      case ACT_RIDE:
+      {
+         int j = event.slot;
+         if (hypotf(q->speed, q->side) > 3)
+            return;
+         if (q->seats[j])
+            return;
+         q->seats[j] = i + 1;
+         p->seat = j + 1;
+         p->throwTime = p->charge = p->gripTime = 0;
+         g->teleports |= 1u << i;
+         fw_entity_teleport(g->reg, g->sim->pawn[i], v(48, i + 10, 0), &ZERO);
+         break;
+      }
+      default:
+         return;
+   }
+   V at = p ? eye(p) : fw_entity_position(g->reg, event.target);
+   cue(g, at, at, 0, 11);
+}
+
+const fw_interaction_action_t actions[ACT_EXIT + 1] = {
+    [ACT_START] = {"Start wave", activate, available},
+    [ACT_POWER] = {"Reset breaker", activate, available},
+    [ACT_GEN] = {"Start generator", activate, available},
+    [ACT_SHOP] = {"Open supplies", activate, available},
+    [ACT_GET] = {"Pick up", activate, .runtime_only = true},
+    [ACT_REVIVE] = {"Revive", activate, .runtime_only = true},
+    [ACT_RIDE] = {"Ride ATV", activate, .runtime_only = true}};
+
+void interaction_contact(fw_game_t *game, const fw_physics_contact_t *contact)
+{
+   App *g = game->state;
+   if (!contact->entered || !playing(g) || g->guest)
+      return;
+   Id a = contact->a.id, b = contact->b.id;
+   if (fw_entity_lookup(g->reg, b).kind == ENTITY_CONTROL)
+   {
+      a = contact->b.id;
+      b = contact->a.id;
+   }
+   fw_entity_ref_t actor = fw_entity_lookup(g->reg, b);
+   if (actor.kind == ENTITY_PLAYER && ((Player *)actor.object)->hp)
+      fw_game_interaction_event(game, (fw_interaction_event_t){.target = a, .actor = b, .source = FW_INTERACT_COLLISION});
+}
+
 void interact(App *g, int i)
 {
    Match *m = &g->sim->m;
@@ -259,9 +405,13 @@ void interact(App *g, int i)
    Cmd *c = &g->sim->cmd[i];
    Quad *q = &m->bike;
    V o = eye(p), d = look(p);
+   PlayerLinks *links = player_links(g, i);
    p->action = 0;
+   if (p->seat || (c->actions & DROP_WEAPON))
+      links->use = (fw_interaction_button_t){0};
    if (p->seat)
    {
+      links->positioned = false;
       p->action = ACT_EXIT;
       if ((c->actions & USE) && hypotf(q->speed, q->side) < 3 && q->grounded)
          for (int s = -1; s <= 1; s += 2)
@@ -299,27 +449,36 @@ void interact(App *g, int i)
       }
       return;
    }
-   Hit h = cast(g, o, d, 2, 0, -1);
-   fw_interaction_query_t query = {.origin = o, .direction = d, .visible = visible_target, .context = g};
-   if (m->phase != WAVE)
-      fw_interaction_offer(&query, (fw_interaction_t){ACT_START, 2.01f, .37f}, g->map->controls[CONTROL_BUTTON], 0);
-   if (m->power == POWER_BREAKER)
-      fw_interaction_offer(&query, (fw_interaction_t){ACT_POWER, 2.01f, .55f}, g->map->controls[CONTROL_BREAKER], 0);
-   if (m->power == POWER_GENERATOR)
-      fw_interaction_offer(&query, (fw_interaction_t){ACT_GEN, 2.63f, .94f}, g->map->controls[CONTROL_GENERATOR], 0);
-   fw_interaction_offer(&query, (fw_interaction_t){ACT_SHOP, 2.23f, .72f}, g->map->controls[CONTROL_STORE], 0);
-   for (int k = 0; k < 2; k++)
-      fw_interaction_offer(&query, (fw_interaction_t){ACT_RIDE, 2.01f, .64f, .05f}, add(seat_pos(q, k), up(-.66f)), k);
-   for (int j = 0; j < MAXP; j++)
-      if (m->player[j].in && !m->player[j].hp)
-         fw_interaction_offer(&query, (fw_interaction_t){ACT_REVIVE, 2.01f, .53f}, add(m->player[j].pos, up(-.49f)), j);
-   for (int j = 0; j < DROPS; j++)
-      if (m->loot[j].gear.type && !m->loot[j].armed)
-         fw_interaction_offer(&query, (fw_interaction_t){ACT_GET, 2.01f, .33f}, m->loot[j].pos, j);
-   if (!query.pick.action && h.what == PROP)
-      query.pick = (fw_interaction_pick_t){.action = ACT_PROP, .target = h.index};
-   p->action = query.pick.action;
-   p->target = query.pick.target;
+   fw_interaction_query_t query = {.actor = g->sim->pawn[i], .placement = {1}, .binding = INTERACT,
+                                   .origin = o, .direction = d, .visible = visible_target, .locate = locate, .context = g};
+   if (g->map->proximity)
+   {
+      fw_game_interaction_move(g->game, query, links->positioned ? &links->previous : NULL);
+      links->previous = o;
+      links->positioned = true;
+   }
+   fw_interaction_input_t use = {.pressed = c->actions & USE, .held = c->use, .released = !c->use,
+                                 .cancel = p->hold || (c->actions & CANCEL)};
+   fw_interaction_prompt_t prompt;
+   fw_game_interact(g->game, query, &links->use, use, &prompt);
+   p->action = prompt.pick.action;
+   p->target = prompt.pick.slot;
+   if (p->action && p->action <= ACT_SHOP)
+   {
+      // Only a compact, map-stable prompt index travels to the guest.
+      const Wall *wall = fw_entity_lookup(g->reg, (Id){prompt.pick.target}).object;
+      p->target += (wall->control - 1) * FW_INTERACTION_SLOTS;
+   }
+   Hit h = {0};
+   if (!p->action && !p->hold)
+   {
+      h = cast(g, o, d, 2, 0, -1);
+      if (h.what == PROP)
+      {
+         p->action = ACT_PROP;
+         p->target = h.index;
+      }
+   }
    // A throw is the only pending Q gesture. Keep its duration and held prop in the saved player.
    fw_interaction_button_t button = {
        .action = p->throwTime > 0 ? THROW : 0, .target = p->throwTarget, .elapsed = p->throwTime};
@@ -353,67 +512,6 @@ void interact(App *g, int i)
    if (c->buy &&
        (c->revision != p->revision || c->wallet != m->balance || c->purchases != m->purchases || !buy(g, p, c->buy)))
       p->refused++;
-   fw_interaction_input_t use = {.pressed = c->actions & USE, .cancel = c->actions & CANCEL};
-   int j = p->target;
-   switch (fw_interaction_step(NULL, query.pick, use, DT))
-   {
-      case ACT_SHOP:
-         open_supplies(g, i);
-         break;
-      case ACT_START:
-         begin_wave(g);
-         break;
-      case ACT_POWER:
-         grid_set_stage(g, POWER_GENERATOR);
-         break;
-      case ACT_GEN:
-         grid_set_stage(g, POWER_RESTORED);
-         m->balance += 2;
-         break;
-
-      case ACT_GET:
-      {
-         Drop *b = &m->loot[j];
-         if (!give(p, b->gear))
-            return;
-         for (int k = 0; k < slots(p); k++)
-            if (p->gear[k].type == b->gear.type)
-            {
-               p->sel = k;
-               break;
-            }
-         p->load = p->charge = 0;
-         set_drop(g, j, (Drop){0});
-         break;
-      }
-      case ACT_REVIVE:
-      {
-         Player *r = &m->player[j];
-         V spot = r->pos;
-         if (!standing_space(g, &spot, j))
-            return;
-         r->pos = spot;
-         r->hp = (maxhp(r) + 1) / 2;
-         r->shield = 2;
-         g->teleports |= 1u << j;
-         fw_entity_teleport(g->reg, g->sim->pawn[j], r->pos, &ZERO);
-         break;
-      }
-      case ACT_RIDE:
-         if (hypotf(q->speed, q->side) > 3)
-            return;
-         if (q->seats[j])
-            return;
-         q->seats[j] = i + 1;
-         p->seat = j + 1;
-         p->throwTime = p->charge = p->gripTime = 0;
-         g->teleports |= 1u << i;
-         fw_entity_teleport(g->reg, g->sim->pawn[i], v(48, i + 10, 0), &ZERO);
-         break;
-      default:
-         return;
-   }
-   cue(g, o, o, 0, 11);
 }
 V walk_velocity(Player *p, const Cmd *c)
 {
@@ -642,6 +740,8 @@ void simulate(App *g)
          if (m->player[i].bot)
             companion(g, i);
       m->ticks++;
+      if (g->map->timers)
+         fw_game_interaction_timers(g->game);
       if (m->power == POWER_MAINS && m->ticks >= 300)
          grid_set_stage(g, POWER_BREAKER);
       for (int i = 0; i < MAXP; i++)

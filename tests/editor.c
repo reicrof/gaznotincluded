@@ -465,6 +465,59 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    char expected[4096];
    snprintf(expected, sizeof expected, "%s/build/map-source/grenville.glb", getenv("GREN_EDITOR_ROOT"));
    REQUIRE(!strcmp(expected, l->source));
+   if (!strcmp(mode, "interaction-edit"))
+   {
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, 288 - panel.width + 100, 17); break; // Local layer → Edit GLB
+         case 2:
+            REQUIRE(l->inspector);
+            click(game, 288 - panel.width + 80, 76);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "action=Start wave"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 3: click(game, 288 - panel.width + 100, 148); break; // Controls → button
+         case 4:
+            REQUIRE(panel.selected);
+            click(game, 265, 417); // Enable Hit alongside Input.
+            break;
+         case 5:
+            REQUIRE(panel.dirty);
+            click(game, 168, 17);
+            break;
+         case 6:
+            REQUIRE(!panel.dirty && !g->map->actions[CONTROL_BUTTON][0].hit);
+            click(game, 288 - panel.width + 100, 17); // Return to local markers.
+            break;
+         case 7:
+            REQUIRE(!panel.selected && !panel.dirty);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
+            break;
+         case 8: fw_game_exit(game, 0); break;
+      }
+      return;
+   }
+   if (!strcmp(mode, "interaction-hit"))
+   {
+      // The private map places the first spawn in front of the button's solid.
+      if (!step++)
+      {
+         REQUIRE(g->sim->m.phase == PREP && g->map->actions[CONTROL_BUTTON][0].hit);
+         g->sim->yaw = PI / 2;
+         g->sim->pitch = -.55f;
+         REQUIRE(fw_game_tap(game, FIRE_GUN));
+      }
+      else if (g->sim->m.phase == WAVE)
+      {
+         REQUIRE(self(g)->shots == 1 && g->sim->m.wave == 1);
+         puts("The F12 Hit trigger started a wave on a confirmed shot");
+         fw_game_exit(game, 0);
+      }
+      else
+         REQUIRE(step < 30);
+      return;
+   }
    if (!strcmp(mode, "panel"))
    {
       switch (step++)

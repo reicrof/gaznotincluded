@@ -14,6 +14,17 @@ LAMPS = (
 )
 CONTROLS = {"button": [4.45, 1.1, 1], "store": [5.2, 1.3, -1],
             "breaker": [2, 1.5, -14.5], "generator": [3, 1, -23]}
+# Stable action IDs and the Use binding from grenville.h. Existing maps are edited in F12.
+ACTIONS = {"button": (1, 2.01, .37), "store": (4, 2.23, .72),
+           "breaker": (2, 2.01, .55), "generator": (3, 2.63, .94)}
+SOLIDS = {"Solid_172": "store", "Solid_173": "button", "Solid_174": "breaker", "Solid_175": "generator"}
+
+
+def interaction(role):
+    action, reach, radius = ACTIONS[role]
+    return dict(action=action, binding=6, range=reach, radius=radius)
+
+
 TILES = ("concrete", "panel", "hazard", "signal")
 KINDS = ("chair", "table", "barrel", "crate", "shelf", "couch", "canoe", "woodpile", "log")
 
@@ -59,7 +70,10 @@ def convert_node(group, node):
             data["lamp"] = uid(choice(LAMPS, fixture))
         entity(node, "surface", data)
     elif group == "Colliders":
-        entity(node, "collider", dict(layouts=int(meta.pop("layouts"))))
+        collider = dict(layouts=int(meta.pop("layouts")))
+        if name in SOLIDS:
+            collider["control"] = SOLIDS[name]
+        entity(node, "collider", collider)
     elif group == "Props" and "part" in meta:
         entity(node, "scenery", dict(part=int(meta.pop("part"))))
     elif group == "Props":
@@ -118,7 +132,7 @@ def convert(source):
         node = dict(name="Control_" + role, translation=pos)
         root["children"].append(len(nodes))
         nodes.append(node)
-        entity(node, "control", dict(role=role))
+        entity(node, "control", dict(role=role), {"fieldwork.interaction": interaction(role)})
     ids = [n["extras"]["fieldwork"]["id"] for n in nodes if "fieldwork" in n.get("extras", {})]
     if len(set(ids)) != len(ids):
         raise ValueError("Legacy lodge needs unique node names to assign stable IDs")

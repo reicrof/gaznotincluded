@@ -321,6 +321,7 @@ typedef struct
 {
    V p, sz;
    float tilt;
+   unsigned control; // One-based control role for confirmed hits and solid contacts.
 } Wall;
 typedef struct
 {
@@ -347,6 +348,9 @@ typedef struct
    V spawn[MAXP];
    fw_authored_id_t propIds[PROPS];
    V controls[CONTROL_COUNT];
+   fw_authored_id_t controlIds[CONTROL_COUNT];
+   fw_interaction_t actions[CONTROL_COUNT][FW_INTERACTION_SLOTS];
+   bool proximity, timers, contacts[CONTROL_COUNT];
 } LodgeMap;
 typedef struct
 {
@@ -535,12 +539,14 @@ typedef struct
 // Bind directly to the existing simulation records. Components hold local
 // links and gameplay state that cannot be sent as slot numbers.
 enum { ENTITY_FURNITURE = 1, ENTITY_PLAYER, ENTITY_ROBOT, ENTITY_GRID, ENTITY_ATV,
-       ENTITY_LOOT, ENTITY_SHOT, ENTITY_AREA, ENTITY_KINDS };
-enum { ENTITY_CAPACITY = LAMP_COUNT + 1 + MAXP + ENEMIES + PROPS + 1 + DROPS + BULLETS + FIELDS };
+       ENTITY_LOOT, ENTITY_SHOT, ENTITY_AREA, ENTITY_CONTROL, ENTITY_KINDS };
+enum { ENTITY_CAPACITY = CONTROL_COUNT + LAMP_COUNT + 1 + MAXP + ENEMIES + PROPS + 1 + DROPS + BULLETS + FIELDS };
 typedef struct
 {
    uint32_t slot, generation;
-   V grip;
+   V grip, previous;
+   fw_interaction_button_t use;
+   bool positioned;
    Id carried, vehicle;
    bool active;
 } PlayerLinks;
@@ -593,7 +599,7 @@ typedef struct
    fw_physics_t *world;
    Id pawn[MAXP];
    Furniture furn[PROPS];
-   Id atv;
+   Id atv, control[CONTROL_COUNT];
    fw_component_type_t type[ENTITY_KINDS];
    fw_tag_t tag[ENTITY_KINDS];
    Lodge lodge;
@@ -871,6 +877,8 @@ void projectiles(App *g);
 void enemies(App *g);
 float windup(const Robot *r);
 void begin_wave(App *g);
+extern const fw_interaction_action_t actions[ACT_EXIT + 1];
+void interaction_contact(fw_game_t *game, const fw_physics_contact_t *contact);
 void interact(App *g, int i);
 void open_supplies(App *g, int i);
 void send_cmd(App *g, Cmd c);

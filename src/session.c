@@ -1163,7 +1163,8 @@ static bool check_wire(App *g)
       VERIFY(g->mp.pages[i].tick == 101);
    }
    VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
-   VERIFY(!fw_entity_registry_available(g->reg));
+   // Guests only receive prompts. Control bodies belong to the authority.
+   VERIFY(fw_entity_registry_available(g->reg) == CONTROL_COUNT);
    VERIFY(attack_owner(g, g->sim->pool.shots[255], ENTITY_SHOT) == 1);
    VERIFY(!fw_entity_lookup(g->reg, g->sim->botId[0]).navigation);
    VERIFY(!fw_entity_lookup(g->reg, g->sim->pawn[0]).body);
@@ -1329,7 +1330,7 @@ static bool check_wire(App *g)
    VERIFY(!self(g)->kills && !self(g)->hits && !self(g)->shots);
    VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->sim->m.loot[1].gear.type);
    VERIFY(!fw_entity_lookup(g->reg, stable).object && !fw_entity_lookup(g->reg, bike).object);
-   VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS);
+   VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS + CONTROL_COUNT);
 #undef VERIFY
    return true;
 }

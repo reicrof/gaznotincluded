@@ -61,8 +61,10 @@ def trial(args, tmp, stack):
     cert, key = tmp / "directory.pem", tmp / "directory.key"
     name = "directory.test" if args.relay else "localhost"
     names = f"DNS:{name}" if args.relay else "DNS:localhost,IP:127.0.0.1"
+    # Match Fieldwork's fixture. macOS LibreSSL defaults to explicit EC
+    # parameters, which the SDK's Mbed TLS root loader cannot read.
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
-                    "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                    "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-days", "1",
                     "-subj", f"/CN={name}", "-addext", f"subjectAltName={names}",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     host_args = ["--host", "--history-base", str(tmp / "host-match")]
