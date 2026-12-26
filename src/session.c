@@ -363,7 +363,7 @@ void close_net(App *g)
    g->sim->me = 0;
    memset(&g->mp, 0, sizeof g->mp);
    g->mp.lastRole = g->mp.lastAvatar = -1;
-   memset(g->peers, 0, sizeof g->peers);
+   g->sim->host = (Authority){0};
    memset(g->sim->cmd, 0, sizeof g->sim->cmd);
 }
 bool network(App *g)
@@ -387,9 +387,7 @@ bool network(App *g)
       cfg.directory = (fw_net_endpoint_t){0};
       cfg.route = FW_NET_ROUTE_DIRECT;
       cfg.endpoint = (fw_net_endpoint_t){
-          o->connect                     ? o->connect
-          : (o->autoPlay || o->playtest) ? "127.0.0.1"
-                                         : "0.0.0.0",
+          o->connect ? o->connect : (o->loopback || o->autoPlay || o->playtest) ? "127.0.0.1" : "0.0.0.0",
           o->port,
           NULL};
       cfg.cert = o->cert;
@@ -404,6 +402,11 @@ bool network(App *g)
       g->guest = false;
       message(g, "Could not open the session");
       return false;
+   }
+   if (o->host && o->managed && !fw_net_record_bind(g->game, g->net, gameplay_message))
+   {
+      fprintf(stderr, "Host recording unavailable. Listener could not bind.\n");
+      message(g, "Host recording unavailable");
    }
    return true;
 }
@@ -424,8 +427,8 @@ void emit(App *g, Effect e, int except)
    number(&w, g->sim->now, 4);
    visual(&w, &e);
    for (int i = 1; i < MAXP; i++)
-      if (g->peers[i] && i != except)
-         fw_net_send_datagram(g->net, g->peers[i], data, w.stream.pos);
+      if (g->sim->host.peers[i] && i != except)
+         fw_net_send_datagram(g->net, g->sim->host.peers[i], data, w.stream.pos);
 }
 
 static void send_objects(App *g)
@@ -454,8 +457,8 @@ static void send_objects(App *g)
       prev->size = size;
       memcpy(prev->data, data + header, size);
       for (int i = 1; i < MAXP; i++)
-         if (g->peers[i] && g->sim->m.player[i].in)
-            fw_net_send_datagram(g->net, g->peers[i], data, w.stream.pos);
+         if (g->sim->host.peers[i] && g->sim->m.player[i].in)
+            fw_net_send_datagram(g->net, g->sim->host.peers[i], data, w.stream.pos);
    }
 }
 
@@ -535,7 +538,7 @@ void transmit(App *g)
    bool sent = false;
    for (int i = 1; i < MAXP; i++)
    {
-      if (!g->peers[i] || !g->sim->m.player[i].in)
+      if (!g->sim->host.peers[i] || !g->sim->m.player[i].in)
          continue;
       float vy = 0;
       bool grounded = false;
@@ -548,7 +551,7 @@ void transmit(App *g)
       }
       uint8_t data[FW_NET_PAYLOAD];
       size_t n = pack_frame(&g->sim->m, i, vy, grounded, data);
-      if (n && fw_net_publish(g->net, g->peers[i], g->sim->now, g->mp.input[i], data, n))
+      if (n && fw_net_publish(g->net, g->sim->host.peers[i], g->sim->now, g->sim->host.input[i], data, n))
          sent = true;
       else
          g->mp.rejected++;
@@ -596,7 +599,7 @@ static void snapshot(App *g, fw_net_message_t *e)
          fw_decals_clear(g->game->level);
       memset(&mp->prediction, 0, sizeof mp->prediction);
       memset(mp->pages, 0, sizeof mp->pages);
-      mp->requests[0] = (Requests){0};
+      mp->outgoing = (Requests){0};
       mp->lastAvatar = mp->lastRole = -1;
       mp->propBlend = 0;
       memset(mp->lootBlend, 0, sizeof mp->lootBlend);
@@ -692,6 +695,31 @@ static void request(Wire *w, Request *r)
    r->lobby = number(w, r->lobby, 1);
    command(w, &r->cmd);
 }
+// Exclude chat, discovery, rejected frames and outbound cosmetics. Both
+// recording and live admission use the same complete wire decoders.
+bool gameplay_message(const fw_net_message_t *event)
+{
+   if (event->kind != FW_NET_INPUT && event->kind != FW_NET_EVENT)
+      return false;
+   if (event->kind == FW_NET_INPUT ? event->size != 10 : (event->size != 30 && event->size != 36))
+      return false;
+   Wire w = {{(uint8_t *)event->data, event->size, 0, false}, true};
+   if (event->kind == FW_NET_INPUT)
+   {
+      Cmd c = {0};
+      number(&w, 0, 4);
+      motion(&w, &c);
+   }
+   else
+   {
+      Request r = {0};
+      request(&w, &r);
+      if (!r.id || event->data[8] > 1)
+         return false;
+   }
+   return fw_net_done(w.stream);
+}
+
 static bool enqueue(Requests *q, Request r)
 {
    if (q->count == REQUESTS || !r.id || r.id <= q->last)
@@ -713,6 +741,8 @@ static bool current(App *g, Request r)
 }
 static void host_command(App *g, int i, fw_net_message_t *e)
 {
+   if (!gameplay_message(e))
+      return;
    Multiplayer *mp = &g->mp;
    Wire w = {{e->data, e->size, 0, false}, true};
    if (e->kind == FW_NET_INPUT)
@@ -720,33 +750,33 @@ static void host_command(App *g, int i, fw_net_message_t *e)
       unsigned run = number(&w, 0, 4);
       Cmd c = {0};
       motion(&w, &c);
-      if (!fw_net_done(w.stream) || run != g->sim->m.run || !playing(g) || e->tick <= mp->input[i])
+      if (!fw_net_done(w.stream) || run != g->sim->m.run || !playing(g) || e->tick <= g->sim->host.input[i])
          return;
-      mp->input[i] = e->tick;
-      mp->continuous[i] = c;
-      mp->heard[i] = g->sim->now;
+      g->sim->host.input[i] = e->tick;
+      g->sim->host.continuous[i] = c;
+      g->sim->host.heard[i] = g->sim->now;
    }
    else if (e->kind == FW_NET_EVENT)
    {
       Request r = {0};
       request(&w, &r);
-      if (fw_net_done(w.stream) && current(g, r) && !enqueue(&mp->requests[i], r))
+      if (fw_net_done(w.stream) && current(g, r) && !enqueue(&g->sim->host.requests[i], r))
          mp->rejected++;
    }
 }
 static void apply_command(App *g, int i)
 {
-   Multiplayer *mp = &g->mp;
+   Authority *host = &g->sim->host;
    Cmd *c = &g->sim->cmd[i];
    if (playing(g))
    {
-      if (g->sim->now - mp->heard[i] > 15)
-         mp->continuous[i] = (Cmd){.yaw = c->yaw, .pitch = c->pitch};
-      *c = mp->continuous[i];
+      if (g->sim->now - host->heard[i] > 15)
+         host->continuous[i] = (Cmd){.yaw = c->yaw, .pitch = c->pitch};
+      *c = host->continuous[i];
       c->role = g->sim->m.player[i].role;
       c->avatar = g->sim->m.player[i].avatar;
    }
-   Requests *q = &mp->requests[i];
+   Requests *q = &host->requests[i];
    while (q->count)
    {
       Request r = pop_request(q);
@@ -775,7 +805,7 @@ static int free_slot(App *g)
    for (int i = 1; i < MAXP; i++)
    {
       Player *p = g->sim->m.player + i;
-      if (!g->peers[i] && !p->in)
+      if (!g->sim->host.peers[i] && !p->in)
          return i;
    }
    return MAXP;
@@ -813,13 +843,13 @@ static void drop_peer(App *g, int i, bool left)
 {
    Player *p = g->sim->m.player + i;
    g->sim->cmd[i] = (Cmd){0};
-   g->mp.requests[i] = (Requests){0};
-   g->mp.continuous[i] = (Cmd){0};
+   g->sim->host.requests[i] = (Requests){0};
+   g->sim->host.continuous[i] = (Cmd){0};
    g->mp.path[i] = FW_NET_PATH_NONE;
    if (left)
    {
-      g->peers[i] = 0;
-      g->mp.input[i] = 0;
+      g->sim->host.peers[i] = 0;
+      g->sim->host.input[i] = 0;
    }
    p->in = p->ready = p->hold = 0;
    p->load = p->charge = p->throwTime = 0;
@@ -847,7 +877,7 @@ static void drop_peer(App *g, int i, bool left)
 static void observe(App *g, int i)
 {
    Multiplayer *mp = &g->mp;
-   fw_net_stats_t s = fw_net_stats(g->net, g->peers[i]);
+   fw_net_stats_t s = fw_net_telemetry(g->net, g->sim->host.peers[i]);
    if (s.queued > mp->maxQueue)
       mp->maxQueue = s.queued;
    if (s.path != mp->path[i])
@@ -887,10 +917,10 @@ void receive(App *g)
    if (!g->net)
       return;
    Multiplayer *mp = &g->mp;
-   if (!g->guest && mp->lastRun != g->sim->m.run)
+   if (!g->guest && g->sim->host.lastRun != g->sim->m.run)
    {
-      mp->lastRun = g->sim->m.run;
-      memset(mp->continuous, 0, sizeof mp->continuous);
+      g->sim->host.lastRun = g->sim->m.run;
+      memset(g->sim->host.continuous, 0, sizeof g->sim->host.continuous);
       memset(mp->pages, 0, sizeof mp->pages);
    }
    fw_net_update(g->net);
@@ -903,7 +933,7 @@ void receive(App *g)
          {
             case FW_NET_JOIN:
             case FW_NET_RESUMED:
-               g->peers[0] = e.peer;
+               g->sim->host.peers[0] = e.peer;
                break;
             case FW_NET_SNAPSHOT:
                snapshot(g, &e);
@@ -922,7 +952,7 @@ void receive(App *g)
             case FW_NET_LEFT:
                g->connected = false;
                mp->prediction = (Prediction){0};
-               mp->requests[0] = (Requests){0};
+               mp->outgoing = (Requests){0};
                g->sim->local.actions = g->sim->local.buy = g->sim->local.slot = 0;
                memset(g->sim->mouse, 0, sizeof g->sim->mouse);
                memset(g->sim->keys, 0, sizeof g->sim->keys);
@@ -934,7 +964,7 @@ void receive(App *g)
          continue;
       }
       int i = 1;
-      while (i < MAXP && g->peers[i] != e.peer)
+      while (i < MAXP && g->sim->host.peers[i] != e.peer)
          i++;
       if (i == MAXP && e.kind == FW_NET_JOIN)
       {
@@ -945,7 +975,7 @@ void receive(App *g)
             fw_net_send_event(g->net, e.peer, (uint8_t[]){1}, 1);
             continue;
          }
-         g->peers[i] = e.peer;
+         g->sim->host.peers[i] = e.peer;
          arrive(g, i, false);
          update_lock(g);
       }
@@ -961,10 +991,10 @@ void receive(App *g)
    }
    if (!g->guest)
       for (int i = 1; i < MAXP; i++)
-         if (g->peers[i] && g->sim->m.player[i].in)
+         if (g->sim->host.peers[i] && g->sim->m.player[i].in)
             apply_command(g, i);
    for (int i = 0; i < MAXP; i++)
-      if (g->peers[i] && (mp->path[i] == FW_NET_PATH_NONE || g->sim->now % 30 == 0))
+      if (g->sim->host.peers[i] && (mp->path[i] == FW_NET_PATH_NONE || g->sim->now % 30 == 0))
          observe(g, i);
    fw_net_stats_t stats = fw_net_stats(g->net, 0);
    if (stats.state == FW_NET_FAILED)
@@ -998,7 +1028,7 @@ void send_cmd(App *g, Cmd c)
    if (c.ads)
       sight_angles(&c);
    Multiplayer *mp = &g->mp;
-   Requests *q = &mp->requests[0];
+   Requests *q = &mp->outgoing;
    bool lobby = g->sim->m.phase == LOBBY;
    bool changed = lobby && (c.role != mp->lastRole || c.avatar != mp->lastAvatar);
    if (changed || c.actions || c.slot || c.buy)
@@ -1023,7 +1053,7 @@ void send_cmd(App *g, Cmd c)
          uint8_t data[64];
          Wire w = {{data, sizeof data, 0, false}, false};
          request(&w, &r);
-         if (w.stream.bad || !fw_net_send_event(g->net, g->peers[0], data, w.stream.pos))
+         if (w.stream.bad || !fw_net_send_event(g->net, g->sim->host.peers[0], data, w.stream.pos))
          {
             message(g, "Waiting for host");
             mp->rejected++;
@@ -1211,7 +1241,10 @@ static bool check_wire(App *g)
    number(&data, m.run, 4);
    motion(&data, &drive);
    input.size = data.stream.pos;
-   VERIFY(input.size == 10);
+   VERIFY(input.size == 10 && gameplay_message(&input));
+   input.size--;
+   VERIFY(!gameplay_message(&input));
+   input.size++;
    host_command(g, 1, &input);
    apply_command(g, 1);
    VERIFY(g->sim->cmd[1].move == -1 && g->sim->cmd[1].strafe == 1 && g->sim->cmd[1].fire);
@@ -1223,6 +1256,11 @@ static bool check_wire(App *g)
    Request push = {.run = m.run, .id = 123, .cmd = {.actions = PUSH | DROP_WEAPON | FREE, .toss = 1}};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    request(&data, &push);
+   input.kind = FW_NET_EVENT;
+   input.size = data.stream.pos;
+   VERIFY(gameplay_message(&input));
+   input.size++;
+   VERIFY(!gameplay_message(&input));
    Wire reader = {{input.data, data.stream.pos, 0, false}, true};
    Request decoded = {0};
    request(&reader, &decoded);
@@ -1234,7 +1272,7 @@ static bool check_wire(App *g)
    visual(&reader, &received);
    VERIFY(fw_net_done(reader.stream) && received.kind == FX_MOLOTOV && received.sound == 4);
    VERIFY(received.a.z == mark.a.z && received.b.z == 1);
-   Requests *q = &g->mp.requests[1];
+   Requests *q = &g->sim->host.requests[1];
    Request r = {.id = 1, .run = 7, .cmd = {.buy = FRAG}};
    VERIFY(enqueue(q, r) && !enqueue(q, r));
    r.id++;

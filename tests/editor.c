@@ -1,11 +1,6 @@
 // Only the test executable installs this presented callback. Route synthetic
 // input through SDL and inspect what the game actually hands to the renderer.
-#include <fieldwork/game_internal.h>
-#define RELOAD EDITOR_RELOAD
-#define GRID EDITOR_GRID
-#include <fieldwork/editor_controls.h>
-#undef GRID
-#undef RELOAD
+#include <SDL3/SDL.h>
 #include "poses.h"
 
 #define REQUIRE(cond)                                                   \
@@ -20,6 +15,31 @@
 static const char *mode;
 static int step;
 static unsigned tick, actors, editorFrames;
+// Copy values only. The SDK lends the panel, canvas and camera during the callback.
+static struct {
+   bool open, selected, dirty;
+   float width, height, scale, right;
+   V eye;
+} panel;
+
+static bool observe_panel(fw_game_t *game, fw_editor_panel_t *e)
+{
+   App *g = game->state;
+   bool handled = !g->opts.characters && lighting_panel(game, e);
+   if (e->phase == FW_EDITOR_PANEL_OPEN || e->phase == FW_EDITOR_PANEL_CLOSE)
+      panel.open = e->phase == FW_EDITOR_PANEL_OPEN;
+   if (e->ui && e->ui->scale > 0)
+   {
+      panel.width = e->ui->width;
+      panel.height = e->ui->height;
+      panel.scale = e->ui->scale;
+      panel.right = e->right.w;
+   }
+   panel.selected = e->selected;
+   panel.dirty = e->dirty;
+   panel.eye = e->camera->eye;
+   return handled;
+}
 static float ambient, density, intensity;
 
 static void presented(fw_game_t *game, fw_frame_info_t info);
@@ -168,12 +188,11 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       REQUIRE(!scene->map_count);
       REQUIRE(scene->rigid && (scene->rigid[0].flags & FW_RIGID_STATIC));
    }
-   if (g->opts.characters && game_runtime(g->game)->editor.open && ++tick % 2 == 0)
+   if (g->opts.characters && panel.open && ++tick % 2 == 0)
       preview_editor(g->game);
    ambient = scene->environment->ambient.x;
    density = scene->environment->fog_strength;
-   EditorSession *session = &game_runtime(g->game)->editor;
-   if (g->opts.offline && session->open && session->workspace->ui.scale > 0 && ++editorFrames % 2 == 0)
+   if (g->opts.offline && panel.open && panel.scale > 0 && ++editorFrames % 2 == 0)
       presented(g->game, (fw_frame_info_t){0});
 }
 
@@ -186,62 +205,49 @@ static void key(SDL_Scancode code, SDL_Keymod mod)
    REQUIRE(SDL_PushEvent(&ev));
 }
 
-static void click(const LevelEditor *e, float x, float y)
+static void click(float x, float y)
 {
    SDL_Event ev = {
        .button = {
            .type = SDL_EVENT_MOUSE_BUTTON_DOWN,
            .button = SDL_BUTTON_LEFT,
            .down = true,
-           .x = (e->ui.width - 288 + x) * e->ui.scale,
-           .y = y * e->ui.scale}};
+           .x = (panel.width - 288 + x) * panel.scale,
+           .y = y * panel.scale}};
    REQUIRE(SDL_PushEvent(&ev));
    ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
    ev.button.down = false;
    REQUIRE(SDL_PushEvent(&ev));
 }
 
-static void click_control(const LevelEditor *e, int command)
-{
-   for (int i = 0; i < e->control_count; ++i)
-      if (e->commands[i] == command)
-      {
-         fw_ui_rect_t r = e->controls[i];
-         click(e, r.x + r.w / 2 - e->ui.width + 288, r.y + r.h / 2);
-         return;
-      }
-   REQUIRE(false);
-}
-
 static void preview_editor(fw_game_t *game)
 {
    App *g = game->state;
-   LevelEditor *e = game_runtime(game)->editor.workspace;
    switch (step++ - ACTORS)
    {
       case 1:
-         REQUIRE(e && game_runtime(game)->editor.open);
-         click_control(e, GAME_TOOL);
+         REQUIRE(panel.open && panel.scale > 0);
+         click(208, panel.height - 13);  // Animation
          break;
       case 2:
-         REQUIRE(e->extra.open && g->preview.active);
-         click(e, 288 - e->ui.width + 205, 16);
+         REQUIRE(g->preview.active);
+         click(288 - panel.width + 205, 16);
          break;
       case 3:
          REQUIRE(g->preview.clip == 1);
-         click(e, 288 - e->ui.width + 505, 16);
+         click(288 - panel.width + 505, 16);
          break;
       case 4:
          REQUIRE(g->preview.playing);
-         click(e, 140, 55);
+         click(140, 55);
          break;
       case 5:
          REQUIRE(g->inspected == 1);
-         click(e, 205, 110);
+         click(205, 110);
          break;
       case 6:
          REQUIRE(g->previewAngle > 0);
-         click(e, 140, 140);
+         click(140, 140);
          break;
       case 7:
          REQUIRE(g->previewAngle == 0);
@@ -401,7 +407,6 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    (void)info;
    App *g = game->state;
    Lighting *l = &g->lighting;
-   LevelEditor *e = game_runtime(game)->editor.workspace;
    if (g->sim->now < 8)
       return;
    if (!strcmp(mode, "entities"))
@@ -444,7 +449,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             key(SDL_SCANCODE_F12, 0);
             break;
          case 13:
-            REQUIRE(!g->preview.active && !game_runtime(game)->editor.open);
+            REQUIRE(!g->preview.active && !panel.open);
             puts("Eleven rigs, F12 animation selection, playback and model switching passed");
             fw_game_exit(game, 0);
             break;
@@ -488,9 +493,9 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 1:
          {
-            REQUIRE(l->open && !l->inspector && e && e->layer);
-            float x = (e->ui.width - editor_right(e) + 157.5f) * e->ui.scale;
-            float y = 315 * e->ui.scale;
+            REQUIRE(l->open && !l->inspector && panel.open);
+            float x = (panel.width - panel.right + 157.5f) * panel.scale;
+            float y = 315 * panel.scale;
             SDL_Event press = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT,
                                           .down = true, .x = x, .y = y}};
             SDL_Event move = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = x / 2, .y = y}};
@@ -499,28 +504,28 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          }
          case 2:
          {
-            REQUIRE(l->drag && e->panel_pressed && l->draft.moon == 0);
+            REQUIRE(l->drag && l->draft.moon == 0);
             SDL_Event lost = {.type = SDL_EVENT_WINDOW_FOCUS_LOST};
             REQUIRE(SDL_PushEvent(&lost));
             break;
          }
          case 3:
-            REQUIRE(!l->drag && !e->panel_pressed);
-            click_control(e, NEW);
+            REQUIRE(!l->drag);
+            click(288 - panel.width + 49, panel.height - 43);  // Blank marker
             break;
          case 4:
-            REQUIRE(l->inspector && e->selected >= 0 && e->doc->dirty);
-            click_control(e, SAVE);
+            REQUIRE(l->inspector && panel.selected && panel.dirty);
+            click(168, 17);  // Toolbar Save
             break;
          case 5:
-            REQUIRE(!e->doc->dirty && l->hasLocal && l->saved.moon == 0);
-            click(e, 66, 49);
-            click(e, 140, 146);
-            click(e, 130, 184);
+            REQUIRE(!panel.dirty && l->hasLocal && l->saved.moon == 0);
+            click(66, 49);
+            click(140, 146);
+            click(130, 184);
             break;
          case 6:
             REQUIRE(!l->inspector && l->page == LIGHT_LAMPS);
-            REQUIRE(fabsf(len(sub(e->camera.eye, l->draft.lamps[l->selected].position)) - 3) < .001f);
+            REQUIRE(fabsf(len(sub(panel.eye, l->draft.lamps[l->selected].position)) - 3) < .001f);
             key(SDL_SCANCODE_F12, 0);
             break;
          case 7:
@@ -559,23 +564,23 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             key(SDL_SCANCODE_F12, 0);
             break;
          case 1:
-            REQUIRE(l->open && e);
-            click(e, 215, e->ui.height - 89);  // Load a legacy personal save.
-            click(e, 186.25f, 215);            // Set powered brightness to 3.
-            click(e, 236, 146);                // Edit the center lamp on the Power page.
-            click(e, 63, 222);
-            click(e, 65, 257);
-            click(e, 157.5f, 296);
-            click(e, 242, 106);                // Preview blackout while publishing.
-            click(e, 210, e->ui.height - 54);
+            REQUIRE(l->open && panel.open);
+            click(215, panel.height - 89);  // Load a legacy personal save.
+            click(186.25f, 215);            // Set powered brightness to 3.
+            click(236, 146);                // Edit the center lamp on the Power page.
+            click(63, 222);
+            click(65, 257);
+            click(157.5f, 296);
+            click(242, 106);                // Preview blackout while publishing.
+            click(210, panel.height - 54);
             break;
          case 2:
             REQUIRE(l->mapHash && l->saved.ambient[1] == 3 && l->map.moon == 2);
             REQUIRE(!lighting_powered(g) && g->sim->m.power == 0);
-            click(e, 50, 146);
-            click(e, 157.5f, 315);
-            click(e, 100, 215);
-            click(e, 40, e->ui.height - 89);  // Defaults restores the published map.
+            click(50, 146);
+            click(157.5f, 315);
+            click(100, 215);
+            click(40, panel.height - 89);  // Defaults restores the published map.
             key(SDL_SCANCODE_F12, 0);
             break;
          case 3:
@@ -606,7 +611,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    }
    REQUIRE(!strcmp(mode, "edit"));
    if (step > 0 && step < 14)
-      REQUIRE(e && l->open && g->sim->now == tick && g->sim->m.power == 0);
+      REQUIRE(panel.open && l->open && g->sim->now == tick && g->sim->m.power == 0);
    float mid = 157.5f;  // Center of a slider in the default 288-unit dock.
    switch (step++)
    {
@@ -617,27 +622,27 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          break;
       case 1:
          REQUIRE(!l->inspector && lighting_powered(g) && l->mapHash);
-         click(e, mid, 215);
-         click(e, mid, 315);
-         click(e, 128.75f, 347);
+         click(mid, 215);
+         click(mid, 315);
+         click(128.75f, 347);
          break;
       case 2:
          REQUIRE(l->preview == GRID_ON && ambient == .132f * 2 && l->draft.moon == 2 && density == .89f * .5f);
-         click(e, mid, 247);
+         click(mid, 247);
          break;
       case 3:
          REQUIRE(!lighting_powered(g) && ambient == .018f * 2);
          fw_light_values_t light;
          REQUIRE(g->sim->grid.powered && fw_light_get(g->reg, g->sim->grid.lamps[1], &light));
          REQUIRE(light.effective.enabled && light.effective.light.intensity == l->map.lamps[1].intensity);
-         click(e, mid, 418);
-         click(e, 140, 146);
+         click(mid, 418);
+         click(140, 146);
          break;
       case 4:
          REQUIRE(l->page == LIGHT_LAMPS && lighting_powered(g) && l->draft.fog[0].x > .2f);
-         click(e, mid, 224);
-         click(e, mid, 314);
-         click(e, mid, 418);
+         click(mid, 224);
+         click(mid, 314);
+         click(mid, 418);
          break;
       case 5:
          REQUIRE(l->draft.lamps[1].position.y == 7.5f && intensity > 3 && l->saved.moon == 1);
@@ -645,44 +650,44 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          break;
       case 6:
          REQUIRE(l->saved.moon == 2 && l->saved.lamps[1].intensity == 4);
-         click(e, 34, e->ui.height - 89);  // Defaults
+         click(34, panel.height - 89);  // Defaults
          break;
       case 7:
          REQUIRE(l->draft.moon == 1 && l->saved.moon == 2);
-         click(e, 140, e->ui.height - 89);  // Revert
-         click(e, 213, 49);
+         click(140, panel.height - 89);  // Revert
+         click(213, 49);
          break;
       case 8:
          REQUIRE(l->draft.moon == 2 && l->inspector);
-         click(e, 66, 49);
-         click(e, 242, 106);
+         click(66, 49);
+         click(242, 106);
          break;
       case 9:
          REQUIRE(!l->inspector && !lighting_powered(g));
-         click(e, 115, 106);                    // Power on
-         click(e, 288 - e->ui.width + 60, 76);  // First entry in the lamp list
+         click(115, 106);                    // Power on
+         click(288 - panel.width + 60, 76);  // First entry in the lamp list
          break;
       case 10:
          REQUIRE(l->selected == 0 && lighting_powered(g));
-         click(e, mid, 254);               // Radius
-         click(e, 55, e->ui.height - 54);  // Save locally
+         click(mid, 254);               // Radius
+         click(55, panel.height - 54);  // Save locally
          break;
       case 11:
          REQUIRE(l->saved.lamps[0].radius >= 16);
-         click(e, 129, 284);
-         click(e, 236, 146);  // Power
-         click(e, 63, 222);   // Always on
-         click(e, 65, 257);   // Shadows
-         click(e, 214, 257);  // Disable grid flicker
-         click(e, mid, 296);  // Pulse
-         click_control(e, SAVE);
+         click(129, 284);
+         click(236, 146);  // Power
+         click(63, 222);   // Always on
+         click(65, 257);   // Shadows
+         click(214, 257);  // Disable grid flicker
+         click(mid, 296);  // Pulse
+         click(168, 17);  // Toolbar Save
          break;
       case 12:
          REQUIRE(l->saved.lamps[0].position.x < -20 && l->page == LIGHT_POWER && l->previewTime > 0);
          REQUIRE(!l->saved.lamps[0].grid && l->saved.lamps[0].shadows && !l->saved.lamps[0].flicker);
          REQUIRE(l->saved.lamps[0].pulse == .5f);
-         click(e, 34, e->ui.height - 89);
-         click(e, 242, 106);
+         click(34, panel.height - 89);
+         click(242, 106);
          break;
       case 13:
          REQUIRE(l->draft.moon == 1 && l->saved.moon == 2 && !lighting_powered(g));
@@ -711,6 +716,7 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
    REQUIRE(getenv("XDG_DATA_HOME") && getenv("FW_TEST_OFFSCREEN"));
    REQUIRE(replay || (mode && getenv("GREN_EDITOR_ROOT")));
    fw_game_module_t test = *module;
+   test.editor_panel = observe_panel;
    test.presented = presented;
    test.build_scene = scene;
    fw_game_config_t options = *config;
@@ -721,6 +727,8 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
    {
       test = *module;
       replay_test_setup(&test, replay);
+      if (!strcmp(replay, "host-live"))
+         options.recording.checkpoint_seconds = 1;
    }
    else if (!strcmp(mode, "hands"))
    {

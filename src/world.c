@@ -39,8 +39,7 @@ void reset_world(App *g)
 {
    release_world(g);
    // Managed levels recycle native blocks and own their allocation cursor.
-   // Live sessions can release all transient match storage at once.
-   if (!g->opts.offline)
+   if (!g->opts.managed)
       g->matchScope = fw_alloc_tmp_begin(g->game->level);
    open_match(g);
    g->sim->world = fw_physics_create(g->game->level);

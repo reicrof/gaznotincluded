@@ -1438,7 +1438,7 @@ void continuity_check(App *g)
       case 5:
          if (!p->in)
          {
-            CHECK(!p->seat && !p->hold && g->peers[1]);
+            CHECK(!p->seat && !p->hold && g->sim->host.peers[1]);
             printf("Reservation %d active\n", g->coopSteps == 2 ? 1 : 2);
             g->coopSteps++;
          }

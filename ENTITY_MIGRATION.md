@@ -1,6 +1,11 @@
 # Grenville on Fieldwork ABI 56
 
-The macOS build uses local changes on Grenville `main` at
+The measurements below describe the original entity port at Grenville
+`01d19bc` and Fieldwork `a931fc1`. The subsequent recording integration uses
+new solo v4 and host v1 files. See the [current recording guide](README.md#recording-recovery-and-match-review)
+for the new paths, controls, recovery and offline match review.
+
+The original macOS build used local changes on Grenville `main` at
 `e8e946465d1be648a635367d9993053caf4befd2` and the Fieldwork checkout at
 `0282abf9c1176fc364956f51693a52d68ff3a1e3` with its local GLB optimizations,
 read-only node support and shader preload changes. The grid and match use
@@ -107,9 +112,9 @@ detaches outstanding attacks.
 
 Use protocol `0x474e490d` for this build. The separate historical
 Grenville branch used `0x474e490c` with a different wire layout.
-The solo checkpoint tag is `grenville-solo-v3`. Keep older saves and
-recordings with the original game and map. The save paths are unchanged,
-so preserve older slots before saving over them.
+The original entity port used `grenville-solo-v3`. Keep its saves and
+recordings with the original game and map. Current builds use a separate
+`quicksave-v4.bin` slot.
 
 
 ## Migrating an edited lodge

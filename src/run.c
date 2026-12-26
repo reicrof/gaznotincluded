@@ -78,7 +78,7 @@ void start(App *g)
    memcpy(roster, m->player, sizeof roster);
    int remaining = m->debug ? m->bots : 0;
    for (int i = 1; i < MAXP && remaining; i++)
-      if (!roster[i].in && !g->peers[i])
+      if (!roster[i].in && !g->sim->host.peers[i])
       {
          roster[i] = (Player){.bot = 1, .in = 1, .joined = 1, .role = SUPPORT, .avatar = i};
          remaining--;
@@ -601,7 +601,7 @@ void simulate(App *g)
       m->waves = clamp(h->waves, 1, 20);
       int room = 0;
       for (int i = 1; i < MAXP; i++)
-         room += !m->player[i].in && !g->peers[i];
+         room += !m->player[i].in && !g->sim->host.peers[i];
       if (h->actions & FREE)
          m->debug = !m->debug;
       int bots = m->debug ? clamp(m->bots + !!(h->actions & TOOL), 0, room) : 0;

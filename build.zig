@@ -20,6 +20,10 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         "lib/libSDL3.a",
         "include/fieldwork/game.h",
         "include/fieldwork/map_file.h",
+        "include/fieldwork/replay.h",
+        "include/fieldwork/network.h",
+        "include/fieldwork/match_replay.h",
+        "include/fieldwork/match_viewer.h",
         "include/fieldwork/fw_volume.glsl",
         "include/fieldwork/fw_sun.glsl",
         "include/fieldwork/fw_skylight.glsl",
@@ -97,11 +101,7 @@ fn module(b: *Build, optimize: Optimize) *Build.Module {
 fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testing: bool) Path {
     const m = module(b, optimize);
     const driver = std.mem.startsWith(u8, path, "tests/");
-    if (driver) {
-        m.addIncludePath(b.path("src"));
-        m.addIncludePath(engine.source.path(b, "src"));
-        m.addIncludePath(engine.source.path(b, "vendor/cgltf"));
-    }
+    if (driver) m.addIncludePath(b.path("src"));
     m.addIncludePath(engine.sdk.path(b, "include"));
     if (testing and !driver) {
         m.addCMacro("fw_game_run_on_display", "test_run_on_display");
@@ -262,6 +262,12 @@ pub fn build(b: *Build) void {
         test_cmd.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
         b.step(b.fmt("test-{s}", .{suite}), b.fmt("Run offscreen {s} tests", .{suite})).dependOn(&test_cmd.step);
     }
+
+    const recording = b.addSystemCommand(&.{ "python3", "-B", "tests/recording.py" });
+    recording.step.dependOn(install);
+    recording.step.dependOn(&installed_driver.step);
+    recording.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
+    b.step("test-recording", "Verify host recording, recovery and match review over loopback").dependOn(&recording.step);
 
     const coop = b.addSystemCommand(&.{ "python3", "-B", "tests/coop.py" });
     coop.step.dependOn(install);

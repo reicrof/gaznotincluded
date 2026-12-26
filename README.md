@@ -138,31 +138,46 @@ The Support host walks to the breaker and generator, attempts a core pickup and 
 
 In a solo five-wave trial the Support player needed 37 shots for 30 kills. The starting 35 rounds would have run out. The player deposited three cores and bought one refill. In a two-player direct trial the team used 65 shots for 40 kills and deposited four cores. This supports keeping the two-core refill for now. Both runs collected too few cores to judge the late upgrades. A team that prioritizes salvage should test the upgrade prices next.
 
-## Solo replay and crash recovery
+## Recording, recovery and match review
 
-Start with **Play solo** or `zig build solo`. Press the grave key (below Esc on a US keyboard) to open the Fieldwork console.
+Open **Replays** in the upper left of the main menu, ready room, field menu or results. Solo and host sessions keep a rolling private history by default. A guest can join and reconnect without running a recorder. A session never restores a recording into a live room.
 
-1. Enter `replay record` and play. The console closes automatically.
-2. Enter `replay stop` to save the latest recording. The console prints the full path.
-3. Enter `replay play` from solo or the main menu. This replaces the current game with the starting checkpoint and replays the recorded inputs. Press Esc to take over early. Use `replay` to check the result.
+- **Save last 30 seconds** or **Save all history** exports a clip while play continues. The panel shows the time available, memory usage and export status. Wait for the saved duration before leaving.
+- **Start recording** and **Stop recording** control a separate manual file. Stopping it keeps automatic history running. To opt out across launches, finish any manual recording or active match recording, then choose **Disable history**. Manual recording still works.
+- From the main menu, play the solo recording or clip, or select **Host recordings** to open the offline host library. Use **Esc** to stop playback. With a development console, use `replay seek N` to seek to a zero-based interval in a clip, `timescale 0` to freeze and `step` to advance.
+- After a supported crash, choose **Safe crash replay** for the selected report. **Next** cycles reports, newest first. Deletion requires a second click. Safe playback stops at the last completed interval. A forced kill or storage failure may leave no usable report. The solo console command `replay crash` can retry an unverified input and reproduce a fault. Prefer `replay crash safe`.
+- To save visual timelines, turn on **Record hosted matches** before opening a room. Leave automatic history enabled. After a win or loss, leave the room and choose **Review latest match**. Use the timeline to pause, seek, follow actors or fly through the lodge. Hosts retain up to 512 MiB locally. The game never distributes match files to guests.
 
-On macOS saves and recordings live in `~/Library/Application Support/Grenville/GazNotIncluded/`. On Linux the files live in `${XDG_DATA_HOME:-$HOME/.local/share}/Grenville/GazNotIncluded/`. Keep a copy of any recording you want to retain. Each file has one slot.
+Fieldwork requests five minutes of history, 30-second checkpoints and five recent crash reports per base. The recorder has a 128 MiB ceiling including pending exports and match storage buffers. Large worlds can shorten the retained range. F12, world replacement and a new session can start separate segments. `FW_REPLAY_MIB=0` turns off automatic capture for one launch. A positive value requests capture up to the ceiling. This override never enables a guest recorder.
+
+On macOS the profile is in `~/Library/Application Support/Grenville/GazNotIncluded/`. On Linux it is in `${XDG_DATA_HOME:-$HOME/.local/share}/Grenville/GazNotIncluded/`.
 
 | File | Contents |
 | --- | --- |
-| `quicksave.bin` | One resumable game state saved with F5 and restored with F6 |
-| `quicksave.bin.replay` | Last completed disk recording, including its starting state and per-tick checks |
-| `quicksave.bin.crash.replay` | Last successful capture from the crash buffer |
+| `quicksave-v4.bin` | F5 and F6 solo save slot |
+| `solo-v4.replay`, `host-v1.replay` | Last completed manual recordings |
+| `<base>.clip.replay` | Last completed clip for that profile |
+| `<base>.crash.*.replay` | Local crash reports |
+| `host-v1-*.fwm` | Match poses and events, including the final result for a completed match |
 
-Back up older saves and recordings before using the same slots. Match entities use `grenville-solo-v3`. Use the original build and map to open earlier files.
+Use only trusted private recordings with their original executable and map. The new files leave the previous `quicksave.bin` and v3 recordings untouched. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
 
-These are private simulation files. Playback needs the same executable and map revision. Publishing a changed GLB with F12 can invalidate older recordings. Entering F12 ends a manual recording at the last complete tick.
+### Command line
 
-**To investigate a crash**, enter `replay memory` before reproducing it or launch with `FW_REPLAY_MIB=256 zig build solo`. This arms a separate, bounded RAM recorder. Only one recorder can run at a time. Use `replay stop` to switch modes. Normal exit or stopping the RAM recorder discards its contents. A manual disk recording alone does not arm crash capture.
+Add `--record` to a solo or host launch for a manual recording, `--no-history` to opt out of automatic capture for that launch, and `--record-matches` to a host launch for local match review. Headless hosts print the active base and budget. Use `--history-base /existing/folder/name` for a dedicated profile and repeat it for playback. Concurrent default hosts use separate prefixes when the first is busy. For private direct tests, `--loopback` restricts the certificate-based host to 127.0.0.1.
 
-After a fatal signal, relaunch the same build without automatic recording and enter `replay crash`. Fieldwork verifies completed ticks and may retry one interrupted input. The retry can trigger the same crash. Use `timescale 0` before playback and `step` to inspect one interval at a time. Resume with `timescale 1`. A power loss or SIGKILL prevents the handler from saving.
+```sh
+./grenville --host-replay manual
+./grenville --host-replay clip
+./grenville --host-crash
+./grenville --headless --host-replay /path/to/host-v1.replay
+./grenville --review latest
+./grenville --review /path/to/host-v1-000.fwm
+```
 
-**Co-op** sends each guest a tailored snapshot every three ticks. The host includes the repair stage and the tick when power last changed so a returning guest sees the correct lights and repair prompt. All peers need the same protocol (`0x474e490d`). Furniture, loot, area effects and in-flight rounds travel on separate pages. Guests rebuild local entity IDs from the match, slot and generation. A reconnect keeps the original seat while a new occupant gets a fresh ID. Guests briefly retain unacknowledged inputs to correct movement. No complete session is saved, and local replay and quickload are disabled while hosting or joining.
+Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
+
+Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e490d`. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
 
 ## Source checkout
 
@@ -196,7 +211,7 @@ The first command builds `zig-out/bin/grenville`. The second opens the menu. The
 
 Grenville links the static libraries in Fieldwork’s `zig-out/lib` and stages the SDK’s shaders and runtime assets. A missing SDK stops the build. After rebuilding Fieldwork, run `zig build`, `zig build run` or `zig build solo` in Grenville to pick up the changes. Running an existing executable directly keeps the engine it was linked with.
 
-Keep the checkout and its SDK together. The lighting panel uses Fieldwork’s public `editor_panel` callback. The lodge reader and publisher use the public `map_file.h` API. Rebuild the SDK with support for typed mesh and parent nodes before building this version. The test driver still uses private headers from the matching source tree. Ground mist includes `shaders/volume_noise.glsl`.
+Keep the checkout and its SDK together. The lighting panel uses Fieldwork’s public `editor_panel` callback. The lodge reader and publisher use the public `map_file.h` API. Rebuild the SDK with support for typed mesh and parent nodes before building this version. The editor test driver uses only installed Fieldwork and SDL headers. Startup requests the built-in passes used by Grenville and preloads the ground mist volume shader, part libraries and texture atlases. Ground mist includes `shaders/volume_noise.glsl`.
 
 To build an optimized package without replacing the Debug SDK, use a separate prefix. These commands assume the macOS sibling path.
 
@@ -213,6 +228,7 @@ The macOS package is a command-line game folder, for example `dist/Grenville-mac
 - `zig build reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
 - `zig build test` validates every rig, runs deterministic game checks with both physics modes and completes the five-wave defense.
 - `SDL_AUDIODRIVER=dummy zig-out/bin/grenville --test --threaded` includes the full-pool stress check. It reports median and p95 component read times and the cost of creating and retiring 408 transient entities. Run in ReleaseFast for timings.
+- `zig build test-recording` runs direct loopback recording, offline host verification, guest exclusion, checkpoint rotation with a pending purchase, backward seeking, safe crash recovery and visual match review. It uses OpenSSL 3 for disposable localhost certificates. Set `OPENSSL` to select the executable.
 - `zig build test-replay` runs the console and worker physics offscreen. It restores live match records, owner IDs and transient slots across quickload and world relocation. It uses a temporary profile and map, checks playback in a fresh process, rejects damaged or incompatible recordings and recovers an interrupted update after a deliberate abort in a child process.
 - `zig build test-editor` uses offscreen Metal on macOS or Vulkan on Linux. It simulates input in a private profile and keeps the desktop and mouse free. It checks entity IDs on rendered models, parts and boxes across three layouts and four power stages. It also checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, slider capture, focus loss, shared lighting and marker saves, map publishing, upgrades, fresh installs and invalid files. Run it after rebuilding Fieldwork.
 - `zig build run -- --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.

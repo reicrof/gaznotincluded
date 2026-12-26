@@ -26,11 +26,23 @@ void go(App *g, int menu)
       return;
    }
    g->sim->menu = menu;
+   // A recorded overlay resolves the action now and applies its side
+   // effects once, after the previous physics result has been published.
+   if (g->menuInput)
+   {
+      if (menu != GAME)
+      {
+         g->sim->local.actions = CANCEL;
+         g->sim->local.buy = g->sim->local.slot = 0;
+      }
+      return;
+   }
    g->startWhenReady = false;
+   g->replayMenu = false;
    clear_controls(g, menu != GAME);
    if (g->audio && g->sounds[7])
       fw_audio_play(g->audio, 1, g->sounds[7], .23, false);
-   if (g->game->window && !g->opts.style)
+   if (g->game->window && !g->opts.style && !g->watching)
       fw_window_capture(g->game->window, menu == GAME);
 }
 void control(App *g)
@@ -54,12 +66,25 @@ void control(App *g)
 void event(fw_game_t *game, const fw_game_event_t *e)
 {
    App *g = game->state;
+   if (g->opts.review && e->type != FW_GAME_CLOSE)
+   {
+      fw_match_viewer_t *viewer = review_viewer(g);
+      fw_match_viewer_event(viewer, e, &g->ui);
+      if (viewer->exit_requested)
+         fw_game_exit(game, OPEN_HOME);
+      return;
+   }
    resume_controls(g);
    int k = e->key;
    bool down = e->type == FW_GAME_KEY_DOWN;
    if (e->type == FW_GAME_CLOSE)
    {
       fw_game_exit(game, 0);
+      return;
+   }
+   if (g->library && down && k == FW_KEY_ESCAPE)
+   {
+      fw_game_exit(game, OPEN_HOME);
       return;
    }
    if (g->opts.characters)
@@ -70,8 +95,11 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          fw_game_exit(game, 0);
       return;
    }
+   if (g->sim->menu != JOIN && !gameplay_input(game, e))
+      return;
    if (e->type == FW_GAME_FOCUS_LOST)
    {
+      clear_controls(g, true);
       if (g->sim->menu == GAME && !g->opts.style)
          go(g, PAUSE);
       return;

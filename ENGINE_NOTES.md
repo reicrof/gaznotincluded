@@ -6,12 +6,18 @@ The ten survivors and ground robot use Fieldwork skinning, layers, masks, two-bo
 
 Fieldwork includes independent gain and pitch ramps. The ATV and generator change pitch without restarting their loops. The wind, ambient bed, generator, hearth, ATV and individual fires share one ambience bus. Grenville keeps the playback IDs in presentation state and updates the mix from the local listener and match state.
 
+Grenville uses the ABI 56 recording, offline network and match viewer APIs.
+The [recording guide](README.md#recording-recovery-and-match-review) covers the private and visual outputs.
+The F12 tests observe the public editor panel and SDL input. They no longer include the engine workspace headers.
+
+The host prepares reusable physics and navigation storage before the recorder sizes its input stream.
+In the two-player Debug rotation test, this allowed a clip to be exported during manual and match recording.
+The recorder reported a peak of 118,751,232 bytes during the sampled run, within the 128 MiB cap.
+The test uses one-second checkpoints to exercise rotation in a short session.
+
 | Missing capability in this SDK | What it would improve |
 | --- | --- |
-| Host recording during live play with offline replay | Use one replay format and console for solo and co-op. Have the host capture the initial world, the commands actually applied for each seat, roster changes and host decisions. Keep sockets and credentials outside the recording. Only restore or seek after leaving the live room. |
-| Crash capture alongside manual disk recording | Reuse the same input stream for both destinations so playtesters can keep a recording and preserve a crash without switching modes. |
 | Profile-driven offline FBX import with staged GLB validation | Share the converter, cache and diagnostics between games. Each game would supply its own skeleton mapping, material rules and clip list. |
-| Public callbacks for live-session F12 dock panels and save actions | Grenville could replace the two Linux linker hooks in `src/lighting_editor.c` and stop depending on the private workspace layout. The game already owns the lighting data and file. |
 | Shadowed volumetric cones for local spotlights | The Engineer's flashlight could reveal drifting snow and dust in a blacked-out room. The existing sun shaft follows directional light. |
 | Dynamic furniture in mixer occlusion queries | Pulling a shelf across a doorway could muffle footsteps and impacts. Fixed lodge walls already occlude spatial sound on host and guest. |
 | More than ten visible local media, or a cheaper shared field for many nearby smoke clouds | Keep atmospheric details visible in crowded fights. The game submits grenade plumes first and retains the particle layer for every field. |

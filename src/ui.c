@@ -357,14 +357,14 @@ static void room(App *g)
             g->sim->local.actions |= READY;
       }
       else if (ready && g->sim->menu == ROOM && !g->sim->leave &&
-               (!g->net || fw_net_stats(g->net, 0).state == FW_NET_ONLINE))
+               (!g->net || fw_net_telemetry(g->net, 0).state == FW_NET_ONLINE))
       {
          g->startWhenReady = g->charactersReady < CHARACTER_COUNT;
          if (!g->startWhenReady)
          {
             g->sim->local.actions |= GO;
             // Record the command when it takes effect, even if Enter was several frames ago.
-            g->menuInput = g->opts.offline;
+            g->menuInput = g->opts.managed;
          }
       }
    }
@@ -919,6 +919,86 @@ static void results(App *g)
       g->sim->leave = true;
    }
 }
+static void replay_panel(App *g)
+{
+   fw_record_status_t st = fw_game_record_status(g->game);
+   float x = g->ui.width * .5f - 276, y = g->ui.height * .5f - 293;
+   bool local = g->opts.offline && g->sim->menu == HOME;
+   backdrop(g, 612, 586, g->library ? "Host recordings" : "Replays");
+   if (g->library)
+      bodytext(g, x, y + 96, 17, MUTE, "Offline playback    /    No room or connection required");
+   else
+   {
+      bodytext(g, x, y + 92, 17, PAPER, "%.1f s retained     %.1f / %.0f MiB     %s",
+               (double)(st.end - st.first) / FW_TICK_RATE, st.used / 1048576., st.limit / 1048576.,
+               st.exporting ? "Saving clip" : st.manual ? "Recording" : st.automatic ? "History on" : "History off");
+      if (button(g, x, y + 133, 270, 44, st.automatic ? "Disable history" : "Enable history", false))
+         g->replayAction = REC_AUTO;
+      if (button(g, x + 282, y + 133, 270, 44, st.manual ? "Stop recording" : "Start recording", st.manual))
+         g->replayAction = REC_MANUAL;
+      if (button(g, x, y + 186, 270, 44, "Save last 30 seconds", true))
+         g->replayAction = REC_CLIP;
+      if (button(g, x + 282, y + 186, 270, 44, "Save all history", false))
+         g->replayAction = REC_ALL;
+      if (st.error && *st.error)
+         bodytext(g, x, y + 239, 15, WARN, "%.68s", st.error);
+   }
+   if (local || g->library)
+   {
+      float row = y + (local ? 271 : 143);
+      label(g, x, row, accent(g), g->library ? "HOST   /   LOCAL FILES" : "SOLO   /   LOCAL FILES");
+      if (button(g, x, row + 25, 270, 43, "Play recording", false))
+         g->replayAction = REC_PLAY;
+      if (button(g, x + 282, row + 25, 270, 43, "Play saved clip", false))
+         g->replayAction = REC_PLAY_CLIP;
+      if (g->hasReport)
+      {
+         char text[64];
+         snprintf(text, sizeof text, "Safe crash replay %u", g->reportIndex + 1);
+         if (button(g, x, row + 76, 241, 43, text, false))
+            g->replayAction = REC_CRASH;
+         if (button(g, x + 250, row + 76, 127, 43, "Next", false))
+         {
+            char path[1100];
+            if (!fw_game_replay_report(g->game, ++g->reportIndex, path, sizeof path))
+               g->reportIndex = 0;
+            g->confirmDelete = false;
+         }
+         if (button(g, x + 386, row + 76, 166, 43, g->confirmDelete ? "Confirm delete" : "Delete report", false))
+         {
+            if (g->confirmDelete)
+               g->replayAction = REC_DELETE;
+            g->confirmDelete = !g->confirmDelete;
+         }
+      }
+      else
+         bodytext(g, x, row + 87, 17, MUTE, "No crash reports for this profile");
+      if (local)
+      {
+         if (button(g, x, y + 405, 270, 43, "Host recordings", false))
+            fw_game_exit(g->game, OPEN_LIBRARY);
+         if (button(g, x + 282, y + 405, 270, 43, "Review latest match", false))
+            fw_game_exit(g->game, OPEN_MATCH);
+         if (button(g, x, y + 456, 552, 43, g->matchesEnabled ? "Record hosted matches     On" :
+                    "Record hosted matches     Off", false))
+            g->replayAction = REC_MATCHES;
+      }
+   }
+   else
+   {
+      bodytext(g, x, y + 283, 17, MUTE, "Open saved recordings from the main menu.");
+      if (g->opts.host)
+         bodytext(g, x, y + 322, 17, PAPER, "Match review    /    %s", st.match_id ? "Recording" :
+                  g->opts.store && st.automatic ? "Ready for next run" : "Off");
+   }
+   if (button(g, x, y + 517, 552, 43, "Back", false))
+   {
+      if (g->library)
+         fw_game_exit(g->game, OPEN_HOME);
+      g->replayMenu = g->confirmDelete = false;
+   }
+}
+
 void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)
 {
    (void)scene;
@@ -928,6 +1008,11 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
    g->ui.artwork_width = 1024;
    g->ui.artwork_height = 896;
    out->ui = &g->ui;
+   if (g->opts.review)
+   {
+      fw_match_viewer_draw(review_viewer(g), &g->ui);
+      return;
+   }
    if (g->opts.characters)
    {
       label(
@@ -944,9 +1029,13 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
       viewmodel(g, view, out);
    if (g->watching)
       g->sim->click = g->sim->enter = false;
-   else if (g->opts.offline && (g->sim->click || g->sim->enter))
+   else if (g->opts.managed && !g->library && (g->sim->click || g->sim->enter))
       g->menuInput = true;
-   switch (g->sim->menu)
+   MenuInput before = menu_state(g->sim);
+   bool showPanel = g->replayMenu;
+   if (showPanel)
+      replay_panel(g);
+   else switch (g->sim->menu)
    {
       case HOME:
          home(g);
@@ -979,6 +1068,18 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
          results(g);
          break;
    }
+   int menu = g->sim->menu;
+   if (!showPanel && !g->watching && (menu == HOME || menu == PAUSE || menu == ROOM || menu == RESULTS))
+   {
+      if (g->guest)
+         label(g, 24, 18, MUTE, "ONLY THE HOST CAN SAVE REPLAYS");
+      else if (g->opts.managed && button(g, 24, 12, 152, 39, g->hasReport ? "Crash reports" : "Replays", false))
+         g->replayMenu = true;
+   }
+   if (g->watching)
+      label(g, 24, 18, accent(g), "OFFLINE REPLAY    /    ESC TO STOP");
+   if (g->menuInput)
+      stage_menu(g, before);
    if (g->guest && !g->connected && g->sim->me > 0)
       center(g, g->ui.width / 2, 148, 19, WARN, "Waiting for host to reconnect...");
    else if (g->ttl > 0)

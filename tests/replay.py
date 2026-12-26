@@ -20,12 +20,13 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     (root / "maps").mkdir()
     lodge = root / "maps/grenville.glb"
     shutil.copy2("maps/grenville.glb", lodge)
-    slot = preferences(root) / "quicksave.bin"
-    disk = slot.with_suffix(".bin.replay")
-    crash = slot.with_suffix(".bin.crash.replay")
+    slot = preferences(root) / "quicksave-v4.bin"
+    disk = slot.with_name("solo-v4.replay")
 
     def run(mode, solo=True):
         env = dict(environment(root), FW_REPLAY_MIB="256" if mode == "crash" else "0", GREN_REPLAY_TEST=mode)
+        if mode in ("history", "opted-out"):
+            env.pop("FW_REPLAY_MIB")
         args = [exe, "--threaded"]
         if solo:
             args.append("--solo")
@@ -33,6 +34,11 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
         expected = -signal.SIGABRT if mode == "crash" else 0
         assert result.returncode == expected, (mode, result.returncode)
 
+    run("history", solo=False)
+    assert slot.with_name("history.txt").read_text() == "off"
+    run("opted-out", solo=False)
+    assert slot.with_name("history.txt").read_text() == "on"
+    assert slot.with_name("solo-v4.clip.replay").stat().st_size
     run("switch", solo=False)
     run("record")
     saved = disk.read_bytes()
@@ -48,6 +54,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     run("reject")
     lodge.write_bytes(layout)
     run("crash", solo=False)
+    crash, = slot.parent.glob("solo-v4.crash.*")
     assert crash.stat().st_size and disk.read_bytes() == saved
     run("recover", solo=False)
     assert disk.read_bytes() == saved

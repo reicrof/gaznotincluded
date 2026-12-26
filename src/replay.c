@@ -20,6 +20,8 @@ void replay_restored(fw_game_t *game, void *root)
    // Even the old root's address can be unmapped by this point.
    g->sim = root;
    g->reg = game->entities;
+   g->mp = (Multiplayer){0};
+   g->library = g->replayMenu = false;
    g->ttl = 0;
    g->menuInput = false;
    g->startWhenReady = false;
@@ -39,18 +41,36 @@ void replay_restored(fw_game_t *game, void *root)
    if (g->audio)
       fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
    if (game->window)
-      fw_window_capture(game->window, g->sim->menu == GAME);
+      fw_window_capture(game->window, !g->watching && g->sim->menu == GAME);
 }
 
 // A button is resolved during presentation, after zero or more ticks. Replay
 // the resulting action at that boundary, independent of the viewer's frame rate.
-typedef struct
+MenuInput menu_state(const Simulation *s)
 {
-   Cmd local;
-   int menu, back, tab, debugCmd;
-   float sens;
-   bool toggle, leave;
-} MenuInput;
+   return (MenuInput){s->local, s->menu, s->back, s->tab, s->debugCmd, s->sens, s->toggle, s->leave};
+}
+
+static void apply_menu(Simulation *s, MenuInput input)
+{
+   s->menu = input.menu;
+   s->local = input.local;
+   s->back = input.back;
+   s->tab = input.tab;
+   s->debugCmd = input.debugCmd;
+   s->sens = input.sens;
+   s->toggle = input.toggle;
+   s->leave = input.leave;
+}
+
+// The last local physics solve can still be in flight while drawing. Put
+// the previous tick back before the SDK hashes it. Dispatch the new command
+// through external_event after presentation, independently of frame rate.
+void stage_menu(App *g, MenuInput before)
+{
+   g->pendingMenu = menu_state(g->sim);
+   apply_menu(g->sim, before);
+}
 
 void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t size)
 {
@@ -62,13 +82,7 @@ void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t 
    Simulation *s = g->sim;
    if (s->menu != input.menu)
       go(g, input.menu);
-   s->local = input.local;
-   s->back = input.back;
-   s->tab = input.tab;
-   s->debugCmd = input.debugCmd;
-   s->sens = input.sens;
-   s->toggle = input.toggle;
-   s->leave = input.leave;
+   apply_menu(s, input);
    s->click = s->enter = false;
 }
 
@@ -81,11 +95,13 @@ void resume_controls(App *g)
       g->lighting.releaseInput = false;
       clear_controls(g, true);
    }
-   if (!g->watching || fw_game_replay_info(g->game).state == FW_REPLAY_PLAYING)
+   if (g->opts.hostViewer || !g->watching || fw_game_replay_info(g->game).state == FW_REPLAY_PLAYING)
       return;
    g->watching = false;
    g->sim->sens = g->liveSens;
    g->sim->toggle = g->liveToggle;
+   if (g->game->window)
+      fw_window_capture(g->game->window, g->sim->menu == GAME);
    // The last recorded tick can have movement or a trigger held down.
    clear_controls(g, true);
 }
@@ -95,16 +111,13 @@ void replay_presented(fw_game_t *game, fw_frame_info_t info)
    (void)info;
    App *g = game->state;
    resume_controls(g);
-   if (!g->menuInput)
+   if (!g->menuInput || g->watching)
       return;
    g->menuInput = false;
-   const Simulation *s = g->sim;
-   g->liveSens = s->sens;
-   g->liveToggle = s->toggle;
-   if (fw_game_replay_info(game).state != FW_REPLAY_RECORDING)
-      return;
-   MenuInput input = {s->local, s->menu, s->back, s->tab, s->debugCmd, s->sens, s->toggle, s->leave};
-   fw_game_external_event(game, 1, &input, sizeof input);
+   g->liveSens = g->pendingMenu.sens;
+   g->liveToggle = g->pendingMenu.toggle;
+   if (!fw_game_external_event(game, 1, &g->pendingMenu, sizeof g->pendingMenu))
+      replay_menu_event(game, 1, &g->pendingMenu, sizeof g->pendingMenu);
 }
 
 // Only initialized values go into the digest. Fieldwork contributes the
@@ -138,6 +151,26 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
 {
    const Simulation *s = fw_world_root(game->level);
    const Match *m = &s->m;
+   const Authority *a = &s->host;
+   MIX(a->lastRun);
+   for (int i = 1; i < MAXP; i++)
+   {
+      MIX(a->peers[i]);
+      MIX(a->input[i]);
+      MIX(a->heard[i]);
+      h = command_hash(h, &a->continuous[i]);
+      const Requests *q = a->requests + i;
+      MIX(q->last);
+      MIX(q->count);
+      for (unsigned j = 0; j < q->count; j++)
+      {
+         const Request *r = &q->items[(q->head + j) % REQUESTS];
+         MIX(r->id);
+         MIX(r->run);
+         MIX(r->lobby);
+         h = command_hash(h, &r->cmd);
+      }
+   }
    MIX(s->now);
    MIX(s->effectTick);
    MIX(s->time);

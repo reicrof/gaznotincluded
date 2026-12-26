@@ -50,6 +50,7 @@ static bool load_lodge(fw_game_t *game, const void *bytes, size_t size)
    if (g->map)
       return false;
    g->game = game;
+   g->mapRevision = fw_replay_hash_bytes(UINT64_C(14695981039346656037), bytes, size);
    return lodge_load(g, bytes, size);
 }
 static bool init(fw_game_t *game)
@@ -77,6 +78,19 @@ static bool init(fw_game_t *game)
    if (!g->opts.headless && !media(g))
       return false;
    lobby(g);
+   if (g->opts.review)
+      return review_init(g);
+   if (g->opts.hostViewer)
+      return recording_begin(g);
+   // Fieldwork budgets the recording stream against the initial world.
+   // Prime the managed physics and navigation pools before the first host
+   // checkpoint so an in-match clip can borrow an image during rotation.
+   if (g->opts.host && g->opts.managed)
+   {
+      build_lodge(g, MAXP);
+      reset_world(g);
+      lobby(g);
+   }
    if (g->opts.host || g->opts.code || g->opts.connect)
    {
       if (!network(g))
@@ -102,7 +116,7 @@ static bool init(fw_game_t *game)
       g->sim->local.role = ENGINEER;
       g->sim->local.actions |= FREE;
    }
-   return true;
+   return recording_begin(g);
 }
 // Integration harness uses the same command stream, admission and match code as a live room.
 static void automatic(App *g)
@@ -176,6 +190,18 @@ static void automatic(App *g)
 static void update(fw_game_t *game, bool paused)
 {
    App *g = game->state;
+   if (g->opts.review)
+   {
+      review_update(g);
+      return;
+   }
+   recording_tick(g);
+   if (g->opts.hostViewer && fw_game_replay_info(game).state != FW_REPLAY_PLAYING)
+   {
+      if (g->ttl)
+         --g->ttl;
+      return;
+   }
    if (paused || (g->lighting.open && !g->net))
       return;
    resume_controls(g);
@@ -295,6 +321,8 @@ static void update(fw_game_t *game, bool paused)
    if (!g->guest && g->sim->group.value)
       sync_actors(g);
    int phase = g->sim->m.phase;
+   if (g->opts.store)
+      match_transition(g, g->sim->oldphase);
    if (g->sim->oldphase != phase)
    {
       if (playing(g) && (!g->sim->oldphase || g->sim->oldphase >= WIN))
@@ -326,7 +354,8 @@ static void update(fw_game_t *game, bool paused)
 static fw_physics_t *physics(fw_game_t *game)
 {
    App *g = game->state;
-   return playing(g) && !g->guest && (!g->lighting.open || g->net) ? g->sim->world : NULL;
+   return !g->opts.review && (!g->opts.hostViewer || fw_game_replay_info(game).state == FW_REPLAY_PLAYING) &&
+          playing(g) && !g->guest && (!g->lighting.open || g->net) ? g->sim->world : NULL;
 }
 static void published(fw_game_t *game)
 {
@@ -338,6 +367,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
 {
    App *g = game->state;
    replay_presented(game, info);
+   recording_controls(g);
    if (info.draws && g->charactersReady < CHARACTER_COUNT && !load_characters(g, false))
       fw_game_exit(game, 1);
 }
@@ -348,6 +378,7 @@ static void shutdown_game(fw_game_t *game)
       return;
    if (g->sim->menu == OPTIONS && !g->watching)
       preferences(g, true);
+   review_close(g);
    close_net(g);
    release_world(g);
    if (g->audio)
@@ -367,18 +398,26 @@ static int play(fw_game_display_t *display, void *context)
    Session *session = context;
    Launch *o = &session->launch;
    fw_game_config_t *config = &session->config;
+   bool menuReview = false;
    for (;;)
    {
-      bool online = o->host || o->connect || o->code || o->joinMenu;
-      o->offline = !online && !o->characters && !o->style;
-      config->live_session = online || o->style;
-      config->checkpoint = o->offline ? (fw_game_checkpoint_t){.tag = "grenville-solo-v3", .app = "GazNotIncluded"}
-                                      : (fw_game_checkpoint_t){0};
-      int result = fw_game_run_on_display(display, config, &session->module, o);
-      if (result != OPEN_HOST && result != OPEN_JOIN && result != OPEN_HOME)
+      int result = 2;
+      if (recording_config(o, config))
+      {
+         result = fw_game_run_on_display(display, config, &session->module, o);
+         gren_recording_close(o);
+      }
+      bool reviewFailed = menuReview && result && result < OPEN_HOST;
+      if (reviewFailed)
+         result = OPEN_HOME;
+      menuReview = result == OPEN_MATCH;
+      if (result < OPEN_HOST || result > OPEN_MATCH)
          return result;
       *o = (Launch){.port = 42000, .clients = 1, .threaded = o->threaded, .host = result == OPEN_HOST,
-                    .joinMenu = result == OPEN_JOIN, .netStats = o->netStats};
+                    .joinMenu = result == OPEN_JOIN, .netStats = o->netStats, .noHistory = o->noHistory,
+                    .base = o->base, .matches = o->matches,
+                    .hostViewer = result == OPEN_LIBRARY, .reviewFailed = reviewFailed,
+                    .review = result == OPEN_MATCH ? "latest" : NULL};
    }
 }
 
@@ -398,7 +437,26 @@ int main(int argc, char **argv)
    for (int j = 1; j < argc; j++)
    {
       const char *a = argv[j];
-      if (!strcmp(a, "--defense"))
+      if (!strcmp(a, "--host-replay") && j + 1 < argc)
+      {
+         o.hostViewer = true;
+         o.playback = argv[++j];
+      }
+      else if (!strcmp(a, "--host-crash"))
+         o.hostViewer = o.recover = true;
+      else if (!strcmp(a, "--review") && j + 1 < argc)
+         o.review = argv[++j];
+      else if (!strcmp(a, "--history-base") && j + 1 < argc)
+         o.base = argv[++j];
+      else if (!strcmp(a, "--loopback"))
+         o.loopback = true;
+      else if (!strcmp(a, "--no-history"))
+         o.noHistory = true;
+      else if (!strcmp(a, "--record"))
+         o.record = true;
+      else if (!strcmp(a, "--record-matches"))
+         o.matches = true;
+      else if (!strcmp(a, "--defense"))
          o.test = o.headless = o.defense = true;
       else if (!strcmp(a, "--playtest"))
          o.playtest = o.headless = true;
@@ -457,7 +515,12 @@ int main(int argc, char **argv)
          return 2;
       }
    }
-   if ((o.characters && (o.headless || o.style || o.solo || o.host || o.code || o.connect)) ||
+   if (((o.hostViewer || o.review) && (o.host || o.connect || o.code || o.solo || o.characters || o.style ||
+                                      o.test || o.playtest || o.autoPlay || o.record || o.matches ||
+                                      (o.hostViewer && o.review) || (o.playback && o.recover))) ||
+       (o.record && (o.connect || o.code || o.characters || o.style || o.test || o.autoPlay || o.playtest)) ||
+       (o.loopback && (!o.host || !o.cert)) || (o.matches && (!o.host || o.autoPlay || o.playtest)) ||
+       (o.characters && (o.headless || o.style || o.solo || o.host || o.code || o.connect)) ||
        (o.playtest && (o.test || o.autoPlay || o.style || o.frames || o.solo || o.code || (o.host && !o.cert))) ||
        (o.autoPlay && (!o.headless || (!o.cert && !o.connect && !o.directoryPort))) ||
        (o.directoryPort && (!o.roots || (!o.host && !o.code) || o.connect || o.cert)) || (o.relay && !o.code) ||
@@ -471,7 +534,16 @@ int main(int argc, char **argv)
       return 2;
    }
    fw_hdr_t hdr = {.tone_mapper = FW_TONE_MAP_ACES, .exposure_ev = 0, .bloom_strength = .15, .bloom_threshold = 1};
+   static const fw_shader_request_t shaders[] = {{"ground_mist.frag", FW_SHADER_VOLUME}, {0}};
+   static const char *const parts[] = {"assets/grenville.glb", "assets/equipment.glb", "assets/sights.glb", NULL};
+   static const char *const images[] = {"assets/impacts.png", "assets/winter.png", NULL};
    fw_game_config_t config = {
+       .preload = {.parts = parts, .images = images, .shaders = shaders,
+                   .pipelines = FW_PIPELINE_SCENE | FW_PIPELINE_SKY | FW_PIPELINE_PARTS | FW_PIPELINE_SKINNED |
+                                FW_PIPELINE_TONEMAP | FW_PIPELINE_BLOOM_DOWN | FW_PIPELINE_BLOOM_UP |
+                                FW_PIPELINE_PARTICLES | FW_PIPELINE_DECALS | FW_PIPELINE_DECAL_LIGHT |
+                                FW_PIPELINE_LOCAL_SHADOWS | FW_PIPELINE_VOLUME_UNIFORM | FW_PIPELINE_VOLUME_PLUME |
+                                FW_PIPELINE_VOLUME_SHAFT | FW_PIPELINE_VOLUME_UPSAMPLE},
        .title = "Gaz Not Included",
        .ui_artwork = {"assets/supply.r8", 1024, 896},
        .width = 1280,
@@ -485,7 +557,7 @@ int main(int argc, char **argv)
        .group_capacity = 1,
        .gameplay_file = lodge_file(),
        .threaded_physics = o.threaded,
-       .fixed_frame = o.test || (o.playtest && !o.host && !o.connect),
+       .fixed_frame = (o.headless && (o.hostViewer || o.review)) || o.test || (o.playtest && !o.host && !o.connect),
        .hdr = &hdr};
    fw_game_module_t module = {
        .state_size = sizeof(App),
@@ -494,6 +566,7 @@ int main(int argc, char **argv)
        .components = lodge_catalog(),
        .checkpoint_restored = replay_restored,
        .replay_hash = replay_digest,
+       .match_frame = gren_match_sample,
        .external_event = replay_menu_event,
        .presented = presented,
        .event = event,
@@ -509,7 +582,13 @@ int main(int argc, char **argv)
        .editor_select = o.characters ? select_character : NULL,
        .shutdown = shutdown_game};
    if (o.headless)
-      return fw_game_run_headless(&config, &module, &o);
+   {
+      if (!recording_config(&o, &config))
+         return 2;
+      int result = fw_game_run_headless(&config, &module, &o);
+      gren_recording_close(&o);
+      return result;
+   }
    Session session = {config, module, o};
    return fw_game_with_display(&config, play, &session);
 }

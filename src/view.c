@@ -113,6 +113,8 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
 {
    (void)alpha;
    App *g = game->state;
+   if (g->opts.review)
+      return review_viewer(g)->camera;
    Player *p = self(g);
    if (g->opts.characters)
       return (fw_camera_t){.eye = {0, 1.15, 3.1}, .pitch = -.08, .vertical_fov = .84};
@@ -450,7 +452,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
                 .volumetric = true,
                 .cast_shadows = true};
          }
-         if (i == g->sim->me)
+         if (g->opts.review ? review_viewer(g)->mode == FW_MATCH_EYES && review_viewer(g)->target == (unsigned)i + 1
+                            : i == g->sim->me)
             continue;
          models.owner = g->sim->pawn[i];
          survivor(&models, i, add(p->pos, up(-.90)), p->yaw, 1.8, p, p->avatar);

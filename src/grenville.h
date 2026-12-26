@@ -4,6 +4,7 @@
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
 #include <fieldwork/network.h>
+#include <fieldwork/match_viewer.h>
 #include <fieldwork/picking.h>
 #include <fieldwork/audio.h>
 #include <fieldwork/collider.h>
@@ -364,7 +365,13 @@ typedef struct
    bool characters, playtest, defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest,
        continuity;
    int frames, style;
-   bool offline, joinMenu;
+   bool offline, joinMenu, managed, loopback;
+   bool noHistory, matches, record, hostViewer, recover;
+   const char *playback, *review, *base;
+   bool reviewFailed;
+   int lock;
+   fw_match_store_t *store;
+   char history[1024], slot[1024];
    const char *connect, *code, *cert, *key, *roots;
    int port, directoryPort;
 } Launch;
@@ -423,10 +430,9 @@ typedef struct
 {
    Match target;  // Latest authoritative state. Only the guest's display is smoothed.
    Prediction prediction;
-   uint64_t seq, lastFrame, sceneSince, input[MAXP];
-   Cmd continuous[MAXP];
-   unsigned heard[MAXP], arrived, lastRun, requestId;
-   Requests requests[MAXP];  // Slot zero is the guest's outgoing queue.
+   uint64_t seq, lastFrame, sceneSince;
+   unsigned arrived, requestId;
+   Requests outgoing;
    ScenePage pages[SCENE_PAGES];
    int blend, propBlend, lootBlend[LOOT_PAGES], lastRole, lastAvatar;
    fw_net_path_t path[MAXP];
@@ -434,6 +440,17 @@ typedef struct
    double ackMs;
    float maxCorrection;
 } Multiplayer;
+
+// Restorable logical peers and unapplied requests. Transport, presentation
+// and the guest prediction buffer stay with the session.
+typedef struct
+{
+   fw_peer_t peers[MAXP];
+   uint64_t input[MAXP];
+   Cmd continuous[MAXP];
+   unsigned heard[MAXP], lastRun;
+   Requests requests[MAXP];
+} Authority;
 
 // Local rendering preferences. Never part of the replicated Match.
 enum
@@ -548,6 +565,7 @@ _Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
 // The complete local timeline lives in the level. Only its native pointers need relocation.
 typedef struct
 {
+   Authority host;
    PowerGrid grid;
    uint64_t effectTick;
    Gait gait[MAXP + ENEMIES];
@@ -593,6 +611,16 @@ typedef struct
 
 typedef struct
 {
+   Cmd local;
+   int menu, back, tab, debugCmd;
+   float sens;
+   bool toggle, leave;
+} MenuInput;
+
+MenuInput menu_state(const Simulation *s);
+
+typedef struct
+{
    fw_game_t *game;
    Simulation *sim;
    bool watching, menuInput, liveToggle;
@@ -621,8 +649,13 @@ typedef struct
    fw_audio_playback_t motor[MOTOR_LAYERS], flames[FIELDS];
    bool headphones;
    fw_net_t *net;
-   fw_peer_t peers[MAXP];
    bool guest, connected;
+   bool replayMenu, savingClip, hasReport, notified, matchesEnabled, library, confirmDelete;
+   unsigned reportIndex;
+   int replayAction;
+   MenuInput pendingMenu;
+   uint64_t mapRevision;
+   struct Review *review;
    Multiplayer mp;
    float sfx, uiVol, nameSize;
    char prefs[1024];
@@ -636,7 +669,22 @@ typedef struct
    unsigned readyRun;
    unsigned testStart;
 } App;
-enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME };
+enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME, OPEN_LIBRARY, OPEN_MATCH };
+enum { REC_AUTO = 1, REC_MANUAL, REC_CLIP, REC_ALL, REC_PLAY, REC_PLAY_CLIP, REC_CRASH, REC_DELETE, REC_MATCHES };
+bool gameplay_message(const fw_net_message_t *event);
+bool gameplay_input(const fw_game_t *game, const fw_game_event_t *event);
+bool recording_config(Launch *o, fw_game_config_t *config);
+void gren_recording_close(Launch *o);
+bool recording_begin(App *g);
+void recording_tick(App *g);
+void recording_controls(App *g);
+void stage_menu(App *g, MenuInput before);
+void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out);
+void match_transition(App *g, int previous);
+bool review_init(App *g);
+void review_close(App *g);
+void review_update(App *g);
+fw_match_viewer_t *review_viewer(const App *g);
 App *test_app(void);
 bool replay_init(App *g);
 void replay_restored(fw_game_t *game, void *root);
