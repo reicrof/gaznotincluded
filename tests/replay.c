@@ -205,6 +205,14 @@ static const App *review_scene(const App *g)
    return vwr.frame && vwr.quality == FW_MATCH_EXACT_FRAME ? g->matchScene : NULL;
 }
 
+// Both one- and two-player layouts place the replay button here at 1280 x 720.
+static void open_results_replay(App *g)
+{
+   fw_match_view_t view = fw_game_match_view(g->game);
+   REQUIRE(g->sim->menu == RESULTS && !view.active && !view.frame && view.can_open);
+   REQUIRE(fw_game_click(g->game, 435, 445));
+}
+
 static void guest_review(fw_game_t *game, fw_frame_info_t info)
 {
    App *g = game->state;
@@ -221,9 +229,20 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(fw_game_tap(game, FIRE_GUN));
       stage++;
    }
+   if (stage == 2 && !g->checks && g->sim->menu == RESULTS)
+   {
+      REQUIRE(self(g)->shots == 1 && !fw_game_match_view(game).active);
+      if (fw_game_match_view(game).can_open)
+      {
+         open_results_replay(g);
+         g->checks++;
+      }
+      return;
+   }
    if (stage == 7 && !fw_game_match_view(g->game).active)
    {
       REQUIRE(g->sim->menu == RESULTS && g->connected && fw_net_replay_review_active(g->net));
+      REQUIRE(fw_game_match_view(game).can_open && self(g)->shots == 1);
       FILE *done = fopen(getenv("GREN_REVIEW_DONE"), "w");
       REQUIRE(done && !fclose(done));
       stage++;
@@ -330,8 +349,19 @@ static void match_results(App *g)
       return;
    REQUIRE(m->phase == (m->run == 1 ? ENDED : m->run == 2 ? LOSS : WIN));
    REQUIRE(g->sim->menu == RESULTS);
+   fw_match_view_t view = fw_game_match_view(game);
+   if (!g->checks)
+   {
+      REQUIRE(!view.active);
+      if (view.can_open)
+      {
+         open_results_replay(g);
+         g->checks = -1;
+      }
+      return;
+   }
    const App *scene = review_scene(g);
-   if (g->checks == 0 && scene)
+   if (g->checks == -1 && scene)
    {
       fw_match_view_t vwr = fw_game_match_view(g->game);
       const fw_match_info_t *match = vwr.info;
@@ -341,13 +371,10 @@ static void match_results(App *g)
       REQUIRE(match->id != previous);
       previous = match->id;
       REQUIRE(fw_game_match_add_favorite(game, match->first));
-      unsigned count;
-      const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
-      REQUIRE(count == 1 && stars[0].mine && stars[0].color == 0xffb254ff);
       if (m->run == 3)
          key(game, FW_KEY_TAB, true);
       REQUIRE(fw_game_match_seek(g->game, match->last));
-      g->checks++;
+      g->checks = 1;
    }
    else if (g->checks == 1 && scene && scene->sim->m.phase == m->phase)
    {
@@ -378,13 +405,32 @@ static void match_results(App *g)
       REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       g->checks++;
    }
-   else if (g->checks >= 2 && !fw_game_match_view(g->game).active)
+   else if (g->checks == 5)
    {
-      REQUIRE(!fw_game_match_view(g->game).info && (solo || !fw_net_replay_review_active(g->net)));
+      if (!scene)
+         return;
+      REQUIRE(view.paused && view.info->id == previous);
+      unsigned count;
+      const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
+      REQUIRE(count == 1 && stars[0].mine && stars[0].color == 0xffb254ff);
+      if (m->run != 3)
+         REQUIRE(view.frame->tick == view.info->last);
+      REQUIRE(fw_game_click(game, 125, 40));  // Fieldwork's Back button
+      g->checks++;
+   }
+   else if (g->checks >= 2 && !view.active)
+   {
+      REQUIRE(view.can_open && !view.info && (solo || fw_net_replay_review_active(g->net)));
+      if (g->checks < 5)
+      {
+         open_results_replay(g);
+         g->checks = 5;
+         return;
+      }
       if (m->run == (solo ? 3 : 2))
       {
          puts(solo ? "Verified solo end, defeat, victory and first-person target switching" :
-                     "Verified manual end, return to lobby and automatic defeat review");
+                     "Verified manual end, return to lobby and defeat review from results");
          fw_game_exit(g->game, 0);
       }
       else
@@ -550,7 +596,18 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
    {
       REQUIRE(!st.export_failed && st.saved_ticks && !st.match_id);
       REQUIRE(fw_game_match_view(g->game).available && !fw_game_rewind_info(game).capacity);
-      if (!g->checks && review_scene(g))
+      if (!g->checks)
+      {
+         REQUIRE(g->sim->menu == RESULTS && !fw_game_match_view(game).active);
+         REQUIRE(m->player[1].joined && m->player[1].shots == 1);
+         if (fw_game_match_view(game).can_open)
+         {
+            open_results_replay(g);
+            g->checks = -1;
+         }
+         return;
+      }
+      if (g->checks == -1 && review_scene(g))
       {
          fw_match_view_t vwr = fw_game_match_view(g->game);
          REQUIRE(review_scene(g)->sim->m.phase == PREP && g->sim->m.phase == WIN);
@@ -570,13 +627,18 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(count == 2 && !stars[1].mine && stars[1].color == 0x67d9f7ff);
          }
          REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
-         g->checks++;
+         g->checks = 1;
       }
-      if (!g->checks || fw_game_match_view(g->game).active)
+      if (g->checks < 1 || fw_game_match_view(g->game).active)
          return;
-      REQUIRE(!fw_net_replay_review_active(g->net) && g->sim->menu == RESULTS);
       if (!g->testStart)
+      {
+         REQUIRE(fw_game_match_view(game).can_open && fw_net_replay_review_active(g->net));
+         fw_game_match_end_review(game);
          g->testStart = frame;
+      }
+      REQUIRE(!fw_net_replay_review_active(g->net) && g->sim->menu == RESULTS);
+      REQUIRE(m->player[1].joined && m->player[1].shots == 1);
       if (frame - g->testStart > 45)
       {
          REQUIRE(fw_game_replay_stop(game));

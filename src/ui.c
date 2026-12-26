@@ -944,42 +944,51 @@ static void escape_menu(App *g)
 static void results(App *g)
 {
    Match *m = &g->sim->m;
-   float x = g->ui.width * .5 - 286, y = g->ui.height * .5 - 285;
-   backdrop(g, 632, 570, m->phase == WIN ? "Victory" : m->phase == LOSS ? "Defeat" : "Run ended");
-   endtext(g, x + 568, y + 30, 20, accent(g), "Wave %d / %d", m->wave, m->waves);
-   label(g, x, y + 93, MUTE, "SURVIVOR");
-   label(g, x + 230, y + 93, MUTE, "SHOTS");
-   label(g, x + 322, y + 93, MUTE, "ACCURACY");
-   label(g, x + 490, y + 93, MUTE, "KILLS");
-   int row = 0;
+   int rows = 0;
+   for (int i = 0; i < MAXP; i++)
+      rows += m->player[i].joined;
+   float h = 224 + rows * 38, x = g->ui.width * .5f - 306, y = (g->ui.height - h) * .5f;
+   backdrop(g, 672, h, m->phase == WIN ? "Victory" : m->phase == LOSS ? "Defeat" : "Run ended");
+   endtext(g, x + 612, y + 30, 20, accent(g), "Wave %d / %d", m->wave, m->waves);
+
+   // Keep each column's heading and values on the same right edge.
+   const float kills = x + 320, hits = x + 464, accuracy = x + 600;
+   label(g, x + 12, y + 93, MUTE, "SURVIVOR");
+   type(g, kills, y + 93, 12, MUTE, FW_UI_MONO, 1.45f, 1, "KILLS");
+   type(g, hits, y + 93, 12, MUTE, FW_UI_MONO, 1.45f, 1, "HITS / SHOTS");
+   type(g, accuracy, y + 93, 12, MUTE, FW_UI_MONO, 1.45f, 1, "ACCURACY");
+   float py = y + 118;
    for (int i = 0; i < MAXP; i++)
    {
-      Player *p = m->player + i;
+      const Player *p = m->player + i;
       if (!p->joined)
          continue;
-      float py = y + 125 + row++ * 34;
-      title(
-          g,
-          x,
-          py,
-          17,
-          i == g->sim->me ? accent(g) : PAPER,
-          "%02d   %s%s",
-          i + 1,
-          faces[p->avatar],
-          p->bot  ? " (AI)"
-          : p->in ? ""
-                  : " (left)");
-      title(g, x + 230, py, 17, PAPER, "%d", p->shots);
-      title(g, x + 322, py, 17, PAPER, "%.1f%%", p->shots ? 100.f * p->hits / p->shots : 0);
-      title(g, x + 490, py, 17, SEA, "%d", p->kills);
+      bool mine = i == g->sim->me;
+      rect(g, x, py, 612, 36, 3, mine ? TILE : 0xffffff08);
+      title(g, x + 12, py + 7, 17, mine ? accent(g) : PAPER, "%02d   %s%s", i + 1, faces[p->avatar],
+            p->bot ? " (AI)" : p->in ? "" : " (left)");
+      endtext(g, kills, py + 7, 17, SEA, "%d", p->kills);
+      endtext(g, hits, py + 7, 17, PAPER, "%d / %d", p->hits, p->shots);
+      if (p->shots)
+         endtext(g, accuracy, py + 7, 17, PAPER, "%.1f%%", 100.f * p->hits / p->shots);
+      else
+         endtext(g, accuracy, py + 7, 17, MUTE, "-");
+      py += 38;
    }
-   if (!g->guest && button(g, x, y + 491, 351, 48, "Return to lobby", true))
-      g->sim->local.actions |= STOP;
-   if (button(g, x + 365, y + 491, 202, 48, "Leave", false))
+   fw_match_view_t replay = fw_game_match_view(g->game);
+   float w = g->guest ? 466 : 202, bottom = y + h - 78;
+   if (replay.can_open)
    {
-      g->sim->leave = true;
+      if (button(g, x, bottom, w, 48, "View replay", true))
+         fw_game_match_show(g->game);
    }
+   else
+      center(g, x + w / 2, bottom + 13, 16, MUTE,
+             replay.available && !replay.failed_id ? "Preparing replay..." : "Replay unavailable");
+   if (!g->guest && button(g, x + 214, bottom, 252, 48, "Return to lobby", false))
+      g->sim->local.actions |= STOP;
+   if (button(g, x + 478, bottom, 134, 48, "Leave", false))
+      g->sim->leave = true;
 }
 void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)
 {

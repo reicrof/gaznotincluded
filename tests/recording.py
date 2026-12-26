@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     pair(driver + serve + ["--record"], shared, driver + join, True)
     assert len(list(folder.glob("host-v1-*.fwm"))) == 2
     assert "Offline host verified" in run(driver + ["--host-replay", recording], offline)
-    print("PASS automatic shared review, independent cameras, seek, results and private verification")
+    print("PASS shared review from results, independent cameras, seek and private verification")
     results = dict(host, GREN_REPLAY_TEST="host-results")
     for extra in ([], ["--no-history"]):
         assert "Verified manual end" in run(driver + serve + extra, results)

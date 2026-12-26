@@ -47,7 +47,7 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    c->matches = (fw_game_matches_t){
        .mode = o->review ? FW_MATCH_READ_ONLY : local || o->host || joining ? FW_MATCH_AUTO_REVIEW : FW_MATCH_UNMANAGED,
        .prefix = o->history, .disk_bytes = UINT64_C(512) << 20,
-       .start_camera = FW_MATCH_EYES, .start_paused = true,
+       .start_camera = FW_MATCH_EYES, .start_paused = true, .results_first = true,
        .exit_after_ticks = o->review && o->frames > 0 ? (unsigned)o->frames : 0, .return_code = OPEN_HOME};
    if (!o->managed && !o->host && (!o->review || strcmp(o->review, "latest")))
       return true;

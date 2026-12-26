@@ -866,7 +866,9 @@ static void drop_peer(App *g, int i, bool left)
    {
       detach_attacks(g, i);
       retire_player(g, i);
-      *p = (Player){.generation = p->generation};
+      // Results keep the final roster even if a guest leaves before the host.
+      if (g->sim->m.phase < WIN)
+         *p = (Player){.generation = p->generation};
       update_lock(g);
    }
 }
@@ -1097,7 +1099,7 @@ static bool check_wire(App *g)
           .hp = 6,
           .stamina = 1,
           .pos = {i * 3.f, .91f, 2},
-          .shots = 17};
+          .kills = i, .hits = i + 1, .shots = 17};
       for (int k = 0; k < 5; k++)
          p->gear[k] = equip(k + 1);
    }
@@ -1200,6 +1202,11 @@ static bool check_wire(App *g)
    client_tick(g, step);
    VERIFY(self(g)->pos.z < prev.z && self(g)->kick > 0 && g->mp.prediction.feedbackCount == 1);
    VERIFY(held(self(g))->ammo == 7 && self(g)->shots == 17 && g->mp.target.player[1].pos.z == prev.z);
+   for (int i = 0; i < MAXP; i++)
+   {
+      const Player *p = g->sim->m.player + i;
+      VERIFY(p->kills == i && p->hits == i + 1 && p->shots == 17);
+   }
    m.player[1].pos = self(g)->pos;
    m.player[1].shots++;
    held(&m.player[1])->ammo--;
@@ -1310,11 +1317,12 @@ static bool check_wire(App *g)
    m.run++;
    m.power = POWER_MAINS;
    m.powerTick = 0;
-   m.player[1].shots = 0;
+   m.player[1].kills = m.player[1].hits = m.player[1].shots = 0;
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    snapshot(g, &msg);
    VERIFY(g->sim->grid.powered && !g->sim->m.powerTick);
+   VERIFY(!self(g)->kills && !self(g)->hits && !self(g)->shots);
    VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->sim->m.loot[1].gear.type);
    VERIFY(!fw_entity_lookup(g->reg, stable).object && !fw_entity_lookup(g->reg, bike).object);
    VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS);

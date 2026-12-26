@@ -683,7 +683,10 @@ void simulate(App *g)
       }
    }
    else if (h->actions & STOP)
+   {
+      fw_game_match_end_review(g->game);
       lobby(g);
+   }
    if (m->phase >= WIN && g->sim->oldphase < WIN)
    {
       update_lock(g);
