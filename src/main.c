@@ -89,7 +89,8 @@ static bool init(fw_game_t *game)
    if ((g->opts.host && g->opts.managed) || fw_game_rewind_info(game).capacity)
    {
       build_lodge(g, MAXP);
-      reset_world(g);
+      if (!reset_world(g))
+         return false;
       lobby(g);
    }
    if (g->opts.host || g->opts.code || g->opts.connect)

@@ -147,7 +147,7 @@ bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
           .armed = armed,
           .owner = owner < 0 ? 255 : owner,
           .thrown = owner >= 0});
-      return true;
+      return g->sim->m.loot[pick].serial != 0;
    }
    return false;
 }

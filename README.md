@@ -251,6 +251,7 @@ The macOS package is a command-line game folder, for example `dist/Grenville-mac
 Grenville’s scripted players use Fieldwork action IDs. A press, release or tap reaches the next fixed update. Tests wait for the host’s interaction prompt when a button has multiple uses. The editor, binding and viewer tests use Fieldwork’s window input helpers to exercise physical controls. Scripted scenarios still own setup, aiming and unbound lobby or purchase commands.
 
 - In Grenville, `zig build fieldwork` checks for the prebuilt SDK. `zig build assets` stages the shaders and runtime assets.
+- `zig build -j4 analyze` runs Fieldwork’s Clang static analyzer on the game and test drivers. Rebuild the SDK to install `tools/analyze.py` and `fieldwork/nullability.h`. Set `CLANG` to select a Clang executable.
 - `zig build playtest` runs a complete five-wave solo game headlessly.
 - `zig build test-network` runs a host and one guest. Use `zig build test-network -- 2 --continuity --threaded` to exercise reconnects. The co-op and editor scripts use Python 3. The networking tests use OpenSSL to create temporary loopback certificates.
 - `zig build reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
