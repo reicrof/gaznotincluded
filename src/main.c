@@ -136,8 +136,8 @@ static void automatic(App *g)
       if (playing(g))
       {
          if (!self(g)->shots && m->ticks < 20)
-            g->sim->local.actions |= DOWN;
-         g->sim->buttons[MOVE_AHEAD] = m->ticks < 40;
+            fw_game_tap(g->game, FIRE_GUN);
+         fw_game_set_button(g->game, MOVE_AHEAD, m->ticks < 40);
       }
       if (m->phase == WIN)
       {
@@ -281,15 +281,15 @@ static void update(fw_game_t *game, bool paused)
    {
       self(g)->gear[0] = equip(M4);
       self(g)->gear[0].ammo = 5;
-      g->sim->local.actions |= RELOAD;
+      fw_game_tap(game, RELOAD_GUN);
    }
    if (g->opts.style == 24 && g->sim->now > 5)
-      g->sim->buttons[AIM_GUN] = g->sim->aiming = true;
+      fw_game_press(game, AIM_GUN);
    if (g->opts.style == 25 && g->sim->now >= 5)
    {
       if (g->sim->now == 5)
          self(g)->gear[0] = equip(M4);
-      g->sim->buttons[FIRE_GUN] = true;
+      fw_game_press(game, FIRE_GUN);
    }
    if (g->opts.style == 9 && g->sim->now >= 5 && g->reg)
    {

@@ -1,7 +1,6 @@
 // Exercise the actual console parser, worker physics, world restoration and
 // fatal signal handler in a disposable offscreen process.
 #include "grenville.h"
-#include <SDL3/SDL.h>
 #include <signal.h>
 
 #define REQUIRE(c)                                                   \
@@ -81,34 +80,18 @@ static void verify_furniture(App *g)
    REQUIRE(count == PROPS);
 }
 
-static void key(SDL_Scancode code, bool down)
+// Physical controls exercise the actual UI, shortcut and rebinding paths.
+// Gameplay uses action IDs even when the user has changed the keys.
+static void key(fw_game_t *game, fw_game_key_t code, bool down)
 {
-   SDL_Event e = {.key = {.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP, .scancode = code, .down = down}};
-   REQUIRE(SDL_PushEvent(&e));
+   REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = down ? FW_INPUT_DOWN : FW_INPUT_UP, .key = code}));
 }
 
-static void tap(SDL_Scancode code)
+static void command(fw_game_t *game, const char *line)
 {
-   key(code, true);
-   key(code, false);
-}
-
-static void command(const char *line)
-{
-   tap(SDL_SCANCODE_GRAVE);
-   SDL_Event text = {.text = {.type = SDL_EVENT_TEXT_INPUT, .text = line}};
-   REQUIRE(SDL_PushEvent(&text));
-   tap(SDL_SCANCODE_RETURN);
-}
-
-static void click_at(float x, float y)
-{
-   SDL_Event e = {
-       .button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT, .down = true, .x = x, .y = y}};
-   REQUIRE(SDL_PushEvent(&e));
-   e.type = SDL_EVENT_MOUSE_BUTTON_UP;
-   e.button.down = false;
-   REQUIRE(SDL_PushEvent(&e));
+   REQUIRE(fw_game_tap_key(game, FW_KEY_GRAVE));
+   REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = line}));
+   REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
 }
 
 // F12 suspends the presented callback. Drive the real timeline from the
@@ -119,40 +102,44 @@ static void timeline_scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene
    const App *g = ctx->state;
    if (!g->lighting.open)
       return;
+   fw_game_t *game = g->game;
    static unsigned step, tick;
    unsigned now = g->sim->now;
    switch (++step)
    {
-      case 1: tick = now; key(SDL_SCANCODE_Z, false); tap(SDL_SCANCODE_TAB); break;
-      case 2: REQUIRE(now == tick); tap(SDL_SCANCODE_LEFT); break;
-      case 3: REQUIRE(now == tick - 1); tap(SDL_SCANCODE_RIGHT); break;
-      case 4: REQUIRE(now == tick); tap(SDL_SCANCODE_RIGHT); break;
-      case 5: REQUIRE(now == tick + 1); tap(SDL_SCANCODE_LEFT); break;
+      case 1:
+         REQUIRE(!fw_game_tap(game, FIRE_GUN));
+         tick = now;
+         key(game, FW_KEY_Z, false);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_TAB));
+         break;
+      case 2: REQUIRE(now == tick); REQUIRE(fw_game_tap_key(game, FW_KEY_LEFT)); break;
+      case 3: REQUIRE(now == tick - 1); REQUIRE(fw_game_tap_key(game, FW_KEY_RIGHT)); break;
+      case 4: REQUIRE(now == tick); REQUIRE(fw_game_tap_key(game, FW_KEY_RIGHT)); break;
+      case 5: REQUIRE(now == tick + 1); REQUIRE(fw_game_tap_key(game, FW_KEY_LEFT)); break;
       case 6:
       {
          REQUIRE(now == tick);
-         SDL_Event down = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT,
-                                      .down = true, .x = 640, .y = 626}};
-         REQUIRE(SDL_PushEvent(&down));
+         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){
+             .kind = FW_INPUT_DOWN, .key = FW_MOUSE_LEFT, .x = 640, .y = 626}));
          break;
       }
       case 7:
       {
          REQUIRE(now < tick - 5 && now > 10);
-         SDL_Event move = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = 1256, .y = 626}};
-         REQUIRE(SDL_PushEvent(&move));
+         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){
+             .kind = FW_INPUT_MOVE, .x = 1256, .y = 626}));
          break;
       }
       case 8:
       {
          REQUIRE(now == tick + 1);
-         SDL_Event up = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_UP, .button = SDL_BUTTON_LEFT,
-                                    .x = 1256, .y = 626}};
-         REQUIRE(SDL_PushEvent(&up));
-         tap(SDL_SCANCODE_LEFT);
+         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){
+             .kind = FW_INPUT_UP, .key = FW_MOUSE_LEFT, .x = 1256, .y = 626}));
+         REQUIRE(fw_game_tap_key(game, FW_KEY_LEFT));
          break;
       }
-      case 9: REQUIRE(now == tick); tap(SDL_SCANCODE_F12); break;
+      case 9: REQUIRE(now == tick); REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
       default: REQUIRE(false);
    }
 }
@@ -226,12 +213,12 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    static int stage;
    if (stage == 0 && g->connected && g->sim->me && g->sim->menu == ROOM)
    {
-      tap(SDL_SCANCODE_RETURN);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       stage++;
    }
    if (stage == 1 && g->sim->menu == GAME)
    {
-      click_at(640, 345);
+      REQUIRE(fw_game_tap(game, FIRE_GUN));
       stage++;
    }
    if (stage == 7 && !fw_game_match_view(g->game).active)
@@ -251,6 +238,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    const App *scene = review_scene(g);
    if (!scene)
       return;
+   REQUIRE(!fw_game_press(game, MOVE_AHEAD));
    REQUIRE(stage >= 2 && g->sim->m.phase == WIN && g->sim->menu == RESULTS);
    REQUIRE(scene->reg != g->reg && scene->sim != g->sim && !scene->sim->world && info.draws);
    fw_match_view_t viewer = fw_game_match_view(g->game);
@@ -260,7 +248,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    {
       REQUIRE(viewer.paused && viewer.frame->tick == match->first && scene->sim->m.phase == PREP);
       REQUIRE(viewer.mode == FW_MATCH_EYES && viewer.target == 1);
-      tap(SDL_SCANCODE_TAB);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_TAB));
       stage++;
    }
    else if (stage == 3)
@@ -270,16 +258,16 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(len(sub(viewer.camera.eye, eye(p))) < .001f);
       REQUIRE(viewer.camera.yaw == p->yaw && viewer.camera.pitch == p->pitch);
       initial = viewer.camera.eye;
-      tap(SDL_SCANCODE_C);
-      key(SDL_SCANCODE_W, true);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_C));
+      key(game, FW_KEY_W, true);
       stage++;
    }
    else if (stage == 4)
    {
       REQUIRE(viewer.mode == FW_MATCH_FREE && viewer.paused && len(sub(viewer.camera.eye, initial)) > .1f);
       REQUIRE(viewer.frame->tick == match->first && !g->sim->buttons[MOVE_AHEAD]);
-      key(SDL_SCANCODE_W, false);
-      tap(SDL_SCANCODE_C);
+      key(game, FW_KEY_W, false);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_C));
       stage++;
    }
    else if (stage == 5)
@@ -291,7 +279,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    else if (stage == 6 && scene->sim->m.phase == WIN)
    {
       REQUIRE(viewer.frame->tick == match->last);
-      tap(SDL_SCANCODE_ESCAPE);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       stage++;
    }
 }
@@ -299,6 +287,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
 // Play consecutive rounds on the same display, with and without a listener.
 static void match_results(App *g)
 {
+   fw_game_t *game = g->game;
    Match *m = &g->sim->m;
    static uint64_t previous;
    static V initial;
@@ -309,13 +298,13 @@ static void match_results(App *g)
       if (m->run == 2 && !m->bots)
          REQUIRE(fw_game_external_event(g->game, 104, NULL, 0));
       else if (!g->startWhenReady)
-         tap(SDL_SCANCODE_RETURN);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
    }
    if (m->phase == PREP && m->ticks == 3)
    {
       REQUIRE(fw_game_record_status(g->game).match_id);
       if (m->run == 1)
-         tap(SDL_SCANCODE_ESCAPE);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       else if (m->run == 2)
          REQUIRE(fw_game_external_event(g->game, 103, NULL, 0));
       else
@@ -324,7 +313,7 @@ static void match_results(App *g)
    if (m->phase == WAVE && m->run == 3)
       REQUIRE(fw_game_external_event(g->game, 101, NULL, 0));
    if (g->sim->menu == PAUSE && m->ticks == 4)
-      click_at(640, 472);  // End run
+      REQUIRE(fw_game_click(game, 640, 472));  // End run
    if (m->phase < WIN)
       return;
    REQUIRE(m->phase == (m->run == 1 ? ENDED : m->run == 2 ? LOSS : WIN));
@@ -340,7 +329,7 @@ static void match_results(App *g)
       REQUIRE(match->id != previous);
       previous = match->id;
       if (m->run == 3)
-         key(SDL_SCANCODE_TAB, true);
+         key(game, FW_KEY_TAB, true);
       REQUIRE(fw_game_match_seek(g->game, match->last));
       g->checks++;
    }
@@ -349,28 +338,28 @@ static void match_results(App *g)
       REQUIRE(scene->sim->m.ticks == m->ticks);
       if (m->run == 3)
       {
-         key(SDL_SCANCODE_TAB, false);
+         key(game, FW_KEY_TAB, false);
          REQUIRE(fw_game_match_view(g->game).target == 2 && scene->sim->me == 1);
          initial = fw_game_match_view(g->game).camera.eye;
-         tap(SDL_SCANCODE_C);
-         key(SDL_SCANCODE_W, true);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_C));
+         key(game, FW_KEY_W, true);
       }
       else
-         tap(SDL_SCANCODE_ESCAPE);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       g->checks++;
    }
    else if (g->checks == 2 && scene)
    {
       REQUIRE(fw_game_match_view(g->game).mode == FW_MATCH_FREE && fw_game_match_view(g->game).paused);
       REQUIRE(len(sub(fw_game_match_view(g->game).camera.eye, initial)) > .1f && !g->sim->buttons[MOVE_AHEAD]);
-      key(SDL_SCANCODE_W, false);
-      tap(SDL_SCANCODE_SPACE);
+      key(game, FW_KEY_W, false);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_SPACE));
       g->checks++;
    }
    else if (g->checks == 3 && scene)
    {
       REQUIRE(!fw_game_match_view(g->game).paused && scene->sim->m.phase == PREP && m->phase == WIN);
-      tap(SDL_SCANCODE_ESCAPE);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       g->checks++;
    }
    else if (g->checks >= 2 && !fw_game_match_view(g->game).active)
@@ -384,7 +373,7 @@ static void match_results(App *g)
       }
       else
       {
-         tap(SDL_SCANCODE_RETURN);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
          g->checks = 0;
       }
    }
@@ -392,11 +381,12 @@ static void match_results(App *g)
 
 static void interrupted_room(App *g)
 {
+   fw_game_t *game = g->game;
    static uint64_t id;
    if (g->net)
    {
       if (g->sim->menu == ROOM && fw_net_telemetry(g->net, 0).state == FW_NET_ONLINE)
-         tap(SDL_SCANCODE_RETURN);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       if (playing(g) && g->sim->m.ticks == 10)
       {
          id = fw_game_record_status(g->game).match_id;
@@ -422,7 +412,7 @@ static void interrupted_room(App *g)
    {
       REQUIRE(g->matchScene->sim->m.ticks == 10 && g->matchScene->sim->m.phase == PREP);
       puts("Verified offline review of the interrupted run");
-      tap(SDL_SCANCODE_ESCAPE);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       failRoom = false;
    }
 }
@@ -472,12 +462,12 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          while (i < n && markers[i].kind != MARK_SHOT)
             i++;
          REQUIRE(i < n && markers[i].actor == 2 && fw_game_match_seek(g->game, markers[i].tick));
-         tap(SDL_SCANCODE_TAB);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_TAB));
       }
       if (frame == 4)
       {
          REQUIRE(vwr.target == 2 && scene->sim->me == 1 && self(scene)->kick > .14f);
-         tap(SDL_SCANCODE_SPACE);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_SPACE));
       }
       if (frame == 5)
       {
@@ -521,7 +511,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       printf("Host frame %d level=%zu used=%zu peak=%zu retained=%llu\n", frame, fw_alloc_pos(game->level),
              st.used, st.peak, (unsigned long long)(st.end-st.first));
    if (m->phase == LOBBY && m->player[1].ready)
-      tap(SDL_SCANCODE_RETURN);
+      REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
    if (m->phase == PREP && m->ticks == 2)
    {
       REQUIRE(st.match_id && m->count == 2);
@@ -556,7 +546,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
             return;
          if (done)
             fclose(done);
-         tap(SDL_SCANCODE_ESCAPE);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
          g->checks++;
       }
       if (!g->checks || fw_game_match_view(g->game).active)
@@ -615,17 +605,17 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    {
       switch (frame)
       {
-         case 1: click_at(170, 501); break;
-         case 2: REQUIRE(s->menu == OPTIONS); click_at(610, 575); break;
-         case 3: REQUIRE(g->editing); click_at(630, 151); break;
-         case 4: REQUIRE(fw_bindings_listening(game->input)); tap(SDL_SCANCODE_D); break;
+         case 1: REQUIRE(fw_game_click(game, 170, 501)); break;
+         case 2: REQUIRE(s->menu == OPTIONS); REQUIRE(fw_game_click(game, 610, 575)); break;
+         case 3: REQUIRE(g->editing); REQUIRE(fw_game_click(game, 630, 151)); break;
+         case 4: REQUIRE(fw_bindings_listening(game->input)); REQUIRE(fw_game_tap_key(game, FW_KEY_D)); break;
          case 5:
             REQUIRE(fw_bindings_listening(game->input) && *fw_bindings_message(game->input));
-            tap(SDL_SCANCODE_Z);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_Z));
             break;
-         case 6: click_at(820, 151); break;
-         case 7: tap(SDL_SCANCODE_X); break;
-         case 8: click_at(815, 645); break;
+         case 6: REQUIRE(fw_game_click(game, 820, 151)); break;
+         case 7: REQUIRE(fw_game_tap_key(game, FW_KEY_X)); break;
+         case 8: REQUIRE(fw_game_click(game, 815, 645)); break;
          case 9:
             REQUIRE(!g->editing && fw_bindings_get(game->input, MOVE_AHEAD, false)->key == FW_KEY_Z);
             fw_game_exit(game, 0);
@@ -672,34 +662,47 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
                    fw_alloc_pos(game->level), h.image_bytes, h.worker_bytes, r.image_bytes, st.used);
             REQUIRE(st.automatic && fw_game_replay_record(game, NULL));
             REQUIRE(fw_bindings_get(game->input, MOVE_AHEAD, false)->alternate == FW_KEY_X);
-            key(SDL_SCANCODE_W, true);
+            key(game, FW_KEY_W, true);
             break;
-         case 3: REQUIRE(!s->buttons[MOVE_AHEAD]); key(SDL_SCANCODE_W, false); key(SDL_SCANCODE_Z, true); break;
-         case 4: REQUIRE(s->buttons[MOVE_AHEAD]); key(SDL_SCANCODE_X, true); key(SDL_SCANCODE_Z, false); break;
-         case 5: REQUIRE(s->buttons[MOVE_AHEAD]); key(SDL_SCANCODE_X, false); break;
-         case 6: REQUIRE(!s->buttons[MOVE_AHEAD]); break;
-         case 15: click_at(640, 345); break;
-         case 18: tap(SDL_SCANCODE_R); break;
+         case 3: REQUIRE(!s->buttons[MOVE_AHEAD]); key(game, FW_KEY_W, false); key(game, FW_KEY_Z, true); break;
+         case 4: REQUIRE(s->buttons[MOVE_AHEAD]); key(game, FW_KEY_X, true); key(game, FW_KEY_Z, false); break;
+         case 5: REQUIRE(s->buttons[MOVE_AHEAD]); key(game, FW_KEY_X, false); break;
+         case 6:
+            REQUIRE(!s->buttons[MOVE_AHEAD]);
+            REQUIRE(fw_game_press(game, MOVE_AHEAD));
+            break;
+         case 7:
+            REQUIRE(s->buttons[MOVE_AHEAD] && fw_game_action_down(game, MOVE_AHEAD));
+            key(game, FW_KEY_X, true);
+            REQUIRE(fw_game_release(game, MOVE_AHEAD));
+            break;
+         case 8:
+            REQUIRE(s->buttons[MOVE_AHEAD] && fw_game_action_down(game, MOVE_AHEAD));
+            key(game, FW_KEY_X, false);
+            break;
+         case 9: REQUIRE(!s->buttons[MOVE_AHEAD] && !fw_game_action_down(game, MOVE_AHEAD)); break;
+         case 15: REQUIRE(fw_game_tap(game, FIRE_GUN)); break;
+         case 18: REQUIRE(fw_game_tap(game, RELOAD_GUN)); break;
          case 20:
             printf("Rewind image=%zu worker=%zu ticks=%u history=%zu\n", h.image_bytes, h.worker_bytes, h.ticks, h.history_bytes);
             REQUIRE(self(g)->shots == 1 && self(g)->load > 0 && h.ticks >= 10);
             tick = s->now;
-            key(SDL_SCANCODE_BACKSPACE, true);
+            key(game, FW_KEY_BACKSPACE, true);
             break;
          case 26:
             REQUIRE(h.active && s->now == tick - 6 && self(g)->shots == 0);
             verify_furniture(g);
-            key(SDL_SCANCODE_TAB, true);
+            key(game, FW_KEY_TAB, true);
             break;
          case 29:
             REQUIRE(h.active && s->now == tick - 3 && self(g)->shots == 1 && !self(g)->load);
-            key(SDL_SCANCODE_TAB, false);
-            key(SDL_SCANCODE_BACKSPACE, false);
+            key(game, FW_KEY_TAB, false);
+            key(game, FW_KEY_BACKSPACE, false);
             break;
          case 30: REQUIRE(!h.active && s->now == tick - 2 && self(g)->shots == 1); break;
          case 41: REQUIRE(!st.manual && st.automatic && st.end > st.first); break;
-         case 42: key(SDL_SCANCODE_Z, true); break;
-         case 45: REQUIRE(s->buttons[MOVE_AHEAD]); tick = s->now; tap(SDL_SCANCODE_F12); break;
+         case 42: key(game, FW_KEY_Z, true); break;
+         case 45: REQUIRE(s->buttons[MOVE_AHEAD]); tick = s->now; REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
          case 46: REQUIRE(!g->lighting.open && !s->buttons[MOVE_AHEAD] && s->now >= tick && s->now <= tick + 1); break;
          case 55: REQUIRE(!g->lighting.open && s->now > tick && st.automatic); break;
          case 265:
@@ -723,13 +726,13 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       if (frame == 1)
       {
          REQUIRE(status.automatic == enabled);
-         key(SDL_SCANCODE_Z, true);  // Excluded key must not enter a checkpoint.
-         click_at(110, 32);
+         key(game, FW_KEY_Z, true);  // Excluded key must not enter a checkpoint.
+         REQUIRE(fw_game_click(game, 110, 32));
       }
       if (frame == 2)
       {
          REQUIRE(s->menu == HOME && !memcmp(s->buttons, (bool[GAME_BUTTONS]){0}, GAME_BUTTONS));
-         key(SDL_SCANCODE_Z, false);
+         key(game, FW_KEY_Z, false);
          REQUIRE(fw_game_record_automatic(game, !enabled));
       }
       if (frame == 3)
@@ -764,48 +767,48 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          if (transitions == 1)
          {
             REQUIRE(g->opts.offline && s->menu == HOME);
-            tap(SDL_SCANCODE_DOWN);
-            tap(SDL_SCANCODE_DOWN);
-            tap(SDL_SCANCODE_RETURN);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_DOWN));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_DOWN));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
          }
          else if (transitions == 2)
          {
             REQUIRE(!g->opts.offline && g->opts.joinMenu && s->menu == JOIN);
             REQUIRE(!fw_game_record_status(game).permitted && !fw_game_record_status(game).used);
-            tap(SDL_SCANCODE_ESCAPE);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
          }
          else
          {
             REQUIRE(transitions == 3 && g->opts.offline && s->menu == HOME);
-            tap(SDL_SCANCODE_RETURN);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
          }
       }
       if (frame == 5)
       {
          REQUIRE(s->menu == ROOM);
-         tap(SDL_SCANCODE_RETURN);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       }
       if (frame == 6)
       {
          REQUIRE(g->startWhenReady && !playing(g));
-         tap(SDL_SCANCODE_ESCAPE);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       }
       if (frame == 7)
       {
          REQUIRE(s->menu == HOME && !g->startWhenReady);
-         tap(SDL_SCANCODE_RETURN);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       }
       if (frame == 8)
-         click_at(900, 300);
+         REQUIRE(fw_game_click(game, 900, 300));
       if (frame == 10)
       {
          REQUIRE(s->menu == WARDROBE && g->charactersReady < CHARACTER_COUNT);
-         tap(SDL_SCANCODE_ESCAPE);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       }
       if (frame == 11)
       {
          REQUIRE(s->menu == ROOM);
-         tap(SDL_SCANCODE_RETURN);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       }
       if (playing(g))
       {
@@ -818,11 +821,11 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    {
       REQUIRE(r.state == FW_REPLAY_RECORDING && r.memory_limit);
       if (frame == 2 || frame == 5)
-         tap(SDL_SCANCODE_RETURN);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       if (playing(g) && s->m.ticks == 3)
       {
          REQUIRE(s->menu == GAME && g->charactersReady == CHARACTER_COUNT);
-         click_at(640, 345);
+         REQUIRE(fw_game_tap(game, FIRE_GUN));
       }
       return;
    }
@@ -885,10 +888,10 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          grid_set_stage(g, POWER_MAINS);
          verify_grid(g, true);
          begin_wave(g);
-         command("replay record");
+         command(game, "replay record");
       }
       else
-         command(!strcmp(mode, "recover") ? "replay crash" : "replay play");
+         command(game, !strcmp(mode, "recover") ? "replay crash" : "replay play");
       return;
    }
    if (frame < 8)
@@ -905,25 +908,25 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       if (frame < 46)
          REQUIRE(r.state == FW_REPLAY_RECORDING);
       if (frame == 10)
-         key(SDL_SCANCODE_W, true);
+         REQUIRE(fw_game_press(game, MOVE_AHEAD));
       if (frame == 12)
-         click_at(640, 345);
+         REQUIRE(fw_game_tap(game, FIRE_GUN));
       if (frame == 16)
-         key(SDL_SCANCODE_W, false);
+         REQUIRE(fw_game_release(game, MOVE_AHEAD));
       if (frame == 18)
-         tap(SDL_SCANCODE_ESCAPE);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       if (frame == 21)
       {
          REQUIRE(s->menu == PAUSE);
-         click_at(640, 345);
+         REQUIRE(fw_game_click(game, 640, 345));
       }
       if (frame == 24)
       {
          REQUIRE(s->menu == GAME);
-         tap(SDL_SCANCODE_R);
+         REQUIRE(fw_game_tap(game, RELOAD_GUN));
       }
       if (frame == 45)
-         command("replay stop");
+         command(game, "replay stop");
       if (frame == 47)
       {
          REQUIRE(r.state == FW_REPLAY_IDLE && r.ticks > 25 && self(g)->shots == 1);

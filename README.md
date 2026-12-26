@@ -205,7 +205,7 @@ Co-op still sends each guest a tailored snapshot every three ticks. All peers ne
 
 ## Source checkout
 
-Use **Zig 0.16.0** and a matching Fieldwork ABI 59 checkout. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
+Use **Zig 0.16.0** and a Fieldwork ABI 59 checkout with `FW_GAME_INPUT_INJECTION`. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
 
 On macOS, install the Xcode Command Line Tools. The build uses Fieldwork’s host shader compiler to convert Grenville’s ground mist to Metal Shading Language with the same resource bindings as the engine. On Linux, install `glslc` on PATH or provide Fieldwork’s `.sdk/bin/glslc`.
 
@@ -245,6 +245,8 @@ zig build -j4 -Doptimize=ReleaseFast -Dfieldwork-sdk=../fieldwork/zig-out/releas
 ```
 
 The macOS package is a command-line game folder, for example `dist/Grenville-macos-arm64.tar.gz` on Apple silicon. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
+
+Grenville’s scripted players use Fieldwork action IDs. A press, release or tap reaches the next fixed update. Tests wait for the host’s interaction prompt when a button has multiple uses. The editor, binding and viewer tests use Fieldwork’s window input helpers to exercise physical controls. Scripted scenarios still own setup, aiming and unbound lobby or purchase commands.
 
 - In Grenville, `zig build fieldwork` checks for the prebuilt SDK. `zig build assets` stages the shaders and runtime assets.
 - `zig build playtest` runs a complete five-wave solo game headlessly.

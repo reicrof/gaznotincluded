@@ -3,8 +3,8 @@
 #include <fieldwork/game.h>
 #include <fieldwork/network.h>
 
-#if !FW_GAME_MANAGED_MATCHES || !FW_HAS_NETWORK || !FW_HAS_MATCHES
-#error "Grenville requires Fieldwork with managed match recording and networking"
+#if !FW_GAME_INPUT_INJECTION || !FW_GAME_MANAGED_MATCHES || !FW_HAS_NETWORK || !FW_HAS_MATCHES
+#error "Grenville requires Fieldwork with input injection, managed match recording and networking"
 #endif
 
 int main(void)
@@ -12,7 +12,9 @@ int main(void)
    fw_game_t *volatile game = NULL;
    fw_match_version_t version = {1, 1, 1, 1};
    if (game)
-      return fw_net_bind_game(game, NULL, version, NULL) && fw_game_match_begin(game, version) &&
+      return fw_game_press(game, 0) && fw_game_release(game, 0) && fw_game_tap(game, 0) &&
+             fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_G}) &&
+             fw_net_bind_game(game, NULL, version, NULL) && fw_game_match_begin(game, version) &&
              fw_game_match_mark(game, (fw_match_event_t){.kind = 1}) && fw_game_match_finish(game);
    return 0;
 }

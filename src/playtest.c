@@ -11,11 +11,12 @@ static void look_at(App *g, V destination)
 static bool walk_to(App *g, V destination)
 {
    V d = flat(sub(destination, self(g)->pos));
-   if (len(d) < .12f)
+   bool moving = len(d) >= .12f;
+   fw_game_set_button(g->game, MOVE_AHEAD, moving);
+   if (!moving)
       return true;
    g->sim->yaw = atan2f(d.x, -d.z);
    g->sim->pitch = 0;
-   g->sim->buttons[MOVE_AHEAD] = true;
    return false;
 }
 
@@ -41,7 +42,7 @@ static void restore(App *g)
       {
          look_at(g, g->map->controls[i == 2 ? CONTROL_BREAKER : CONTROL_GENERATOR]);
          if (g->sim->m.power == level)
-            g->sim->local.actions |= USE;
+            fw_game_tap(g->game, INTERACT);
          return;
       }
    }
@@ -77,8 +78,9 @@ static void resupply(App *g)
             walk_to(g, pick->pos);
          else
          {
+            fw_game_release(g->game, MOVE_AHEAD);
             look_at(g, pick->pos);
-            g->sim->local.actions |= USE;
+            fw_game_tap(g->game, INTERACT);
          }
          return;
       }
@@ -93,14 +95,12 @@ static void resupply(App *g)
       look_at(g, g->map->controls[CONTROL_STORE]);
       if (held(p)->type == CORE && elapsed < 1600)
       {
-         if (p->throwTime < .4f)
-            g->sim->buttons[TOSS] = true;
-         else
-            g->sim->local.actions |= DROP;
+         fw_game_set_button(g->game, TOSS, p->throwTime < .4f);
          return;
       }
+      fw_game_release(g->game, TOSS);
       if (p->sel)
-         g->sim->local.slot = 1;
+         fw_game_tap(g->game, SLOT_ONE);
       if (p->action != ACT_SHOP && elapsed < 1800)
          return;
       if (m->balance >= item[AMMO].price && reserve(p, &p->gear[0]) <= 14 && p->action == ACT_SHOP)
@@ -111,7 +111,7 @@ static void resupply(App *g)
    if (g->trial.step == 4 && walk_to(g, v(-1.8, 0, 2)))
       g->trial.step++;
    if (g->trial.step >= 5 && !p->load && reload_pocket(p, held(p)) >= 0)
-      g->sim->local.actions |= RELOAD;
+      fw_game_tap(g->game, RELOAD_GUN);
 }
 
 static void defend(App *g)
@@ -119,12 +119,12 @@ static void defend(App *g)
    Player *p = self(g);
    if (p->sel)
    {
-      g->sim->local.slot = 1;
+      fw_game_tap(g->game, SLOT_ONE);
       return;
    }
    if (!held(p)->ammo && !p->load && reserve(p, held(p)))
    {
-      g->sim->local.actions |= RELOAD;
+      fw_game_tap(g->game, RELOAD_GUN);
       return;
    }
    if (p->load || p->cool > 0)
@@ -143,14 +143,14 @@ static void defend(App *g)
       best = distance;
       target = head;
    }
+   fw_game_set_button(g->game, AIM_GUN, best < 26);
    if (best < 26)
    {
       look_at(g, target);
-      g->sim->buttons[AIM_GUN] = true;
       if (held(p)->ammo && g->sim->now % 6 == 0)
-         g->sim->local.actions |= DOWN;
+         fw_game_tap(g->game, FIRE_GUN);
       else if (!held(p)->ammo && best < 1.55f)
-         g->sim->local.actions |= BASH;
+         fw_game_tap(g->game, STRIKE);
    }
 }
 
@@ -191,9 +191,11 @@ void playtest(App *g)
       }
       return;
    }
-   g->sim->buttons[MOVE_AHEAD] = g->sim->buttons[TOSS] = g->sim->buttons[AIM_GUN] = false;
    if (g->trial.phase != m->phase)
    {
+      fw_game_release(g->game, MOVE_AHEAD);
+      fw_game_release(g->game, AIM_GUN);
+      fw_game_release(g->game, TOSS);
       unsigned duration = m->ticks - g->trial.since;
       if (!g->guest)
       {
@@ -258,5 +260,5 @@ void playtest(App *g)
    else if (!g->guest)
       resupply(g);
    else if (!p->load && reload_pocket(p, held(p)) >= 0)
-      g->sim->local.actions |= RELOAD;
+      fw_game_tap(g->game, RELOAD_GUN);
 }

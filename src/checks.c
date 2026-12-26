@@ -1159,7 +1159,7 @@ void test_tick(App *g)
          break;
       case 20:
          CHECK(p->pos.y > .84 && p->pos.y < 1);
-         g->sim->local.actions = JUMP;
+         CHECK(fw_game_tap(g->game, LEAP));
          break;
       case 40:
          printf("Jump y %.3f\n", p->pos.y);
@@ -1167,13 +1167,13 @@ void test_tick(App *g)
          break;
       case 64:
          fw_entity_teleport(g->reg, g->sim->pawn[0], v(2.05, .92, 18.6), &ZERO);
-         g->sim->buttons[MOVE_AHEAD] = true;
+         CHECK(fw_game_press(g->game, MOVE_AHEAD));
          break;
       case 90:
          printf("Porch collision z %.3f\n", p->pos.z);
          CHECK(p->pos.z > 17.09 && p->pos.z < 17.45);
          CHECK(g->sim->gait[0].stride > 0);
-         g->sim->buttons[MOVE_AHEAD] = false;
+         CHECK(fw_game_release(g->game, MOVE_AHEAD));
          fw_entity_teleport(g->reg, g->sim->pawn[0], v(-1.8, .92, 2), &ZERO);
          break;
       case 100:
@@ -1183,12 +1183,12 @@ void test_tick(App *g)
          m->enemy[0].pos = add(p->pos, v(0, 0, -4));
          Hit h = cast(g, eye(p), look(p), 12, BOT, -1);
          CHECK(h.what == BOT && h.part);
-         g->sim->local.actions = DOWN;
+         CHECK(fw_game_tap(g->game, FIRE_GUN));
          break;
       }
       case 104:
          CHECK(p->shots == 1 && p->hits == 1 && p->kills == 1);
-         g->sim->local.actions = RELOAD;
+         CHECK(fw_game_tap(g->game, RELOAD_GUN));
          break;
       case 205:
          CHECK(held(p)->ammo == 7 && reserve(p, held(p)) == 27);
@@ -1300,7 +1300,7 @@ void defense_check(App *g)
    }
    if (!held(p)->ammo)
    {
-      g->sim->local.actions = RELOAD;
+      CHECK(fw_game_tap(g->game, RELOAD_GUN));
       return;
    }
    V o = eye(p);
@@ -1319,7 +1319,7 @@ void defense_check(App *g)
       g->sim->pitch = asinf(dir.y / dist);
    }
    if (best < 28)
-      g->sim->local.actions = DOWN;
+      CHECK(fw_game_tap(g->game, FIRE_GUN));
 }
 
 // Two real networked runs. The fixture positions the party, shortens breaks
@@ -1351,10 +1351,7 @@ void continuity_check(App *g)
       {
          unsigned t = g->sim->now - g->testStart;
          if (g->sim->me == 2 && t == 35)
-         {
-            g->sim->buttons[TOSS] = false;
-            g->sim->local.actions = DROP;
-         }
+            CHECK(fw_game_release(g->game, TOSS));
          if (t > 70)
          {
             CHECK(held(self(g))->type == (g->sim->me == 1 ? EMPTY : PISTOL) && m->bike.pos.x > 2.f);
@@ -1371,7 +1368,7 @@ void continuity_check(App *g)
       CHECK(m->powerTick == (m->ticks < 300 ? 0u : 300u));
       if (g->sim->me == 1 && m->phase == WAVE && p->hp && !g->coopSteps)
       {
-         g->sim->local.actions |= DOWN;
+         CHECK(fw_game_tap(g->game, FIRE_GUN));
          g->coopSteps = 1;
       }
       if (m->phase == BREAK && fresh->in && p->in && p->hp == 6 && fresh->hp == 6)
@@ -1385,14 +1382,16 @@ void continuity_check(App *g)
          if (g->sim->me == 1)
          {
             face(g, m->player[0].pos);
-            event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_DOWN, .key = FW_KEY_G, .action = DISCARD});
-            event(g->game, &(fw_game_event_t){.type = FW_GAME_KEY_UP, .key = FW_KEY_G, .action = DISCARD});
+            CHECK(fw_game_tap(g->game, DISCARD));
          }
          else
          {
+            // On a late join the first snapshot resets the camera. Wait
+            // for the host to confirm the ATV is under the crosshair.
             face(g, m->bike.pos);
-            g->sim->local.actions = PUSH;
-            g->sim->buttons[TOSS] = true;
+            if (local->action != ACT_RIDE)
+               return;
+            CHECK(fw_game_press(g->game, TOSS));
          }
          printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
          g->testStart = g->sim->now;
@@ -1411,6 +1410,10 @@ void continuity_check(App *g)
       printf("Waiting for late player\n");
       return;
    }
+   // The interact edge arrives before this update. Check the revive or
+   // pickup after the host has actually simulated the command.
+   if (g->sim->local.actions & USE)
+      return;
    // Check the inventory through the shove while this player owns the
    // seat. A final departure must destroy it, unlike a reservation.
    if (g->coopSteps >= 8 && fresh->in)
@@ -1422,7 +1425,7 @@ void continuity_check(App *g)
             break;
          CHECK(!p->hp && !p->kills && m->count == 1 && left(g) == 2);
          face(g, add(p->pos, up(-.49f)));
-         g->sim->local.actions = USE;
+         CHECK(fw_game_tap(g->game, INTERACT));
          g->coopSteps++;
          break;
       case 1:
@@ -1448,7 +1451,7 @@ void continuity_check(App *g)
             break;
          CHECK(!p->hp && p->kills == 1 && p->shots == 1 && held(p)->ammo == 6 && p->gear[2].type == APPLE);
          face(g, add(p->pos, up(-.49f)));
-         g->sim->local.actions = USE;
+         CHECK(fw_game_tap(g->game, INTERACT));
          g->coopSteps++;
          break;
       case 4:
@@ -1486,7 +1489,7 @@ void continuity_check(App *g)
             {
                CHECK(!held(p)->type && m->loot[i].gear.ammo == 6);
                face(g, m->loot[i].pos);
-               g->sim->local.actions = USE;
+               CHECK(fw_game_tap(g->game, INTERACT));
                g->coopSteps++;
                break;
             }
@@ -1611,7 +1614,7 @@ void coop_check(App *g)
    {
       CHECK(!p->shots && !m->balance);
       if (g->guest)
-         g->sim->buttons[MOVE_AHEAD] = t >= 10 && t < 32;
+         CHECK(fw_game_set_button(g->game, MOVE_AHEAD, t >= 10 && t < 32));
       if (!g->guest && t == 80)
       {
          CHECK(m->player[1].pos.z < 1.5f);
@@ -1669,14 +1672,17 @@ void coop_check(App *g)
          if (t >= 80 && t < 130 && !(g->coopSteps & 2))
          {
             face(g, add(m->player[0].pos, up(-.49)));
-            g->sim->local.actions |= USE;
+            // The same button still opens the shop until the new prompt arrives.
+            if (p->action != ACT_REVIVE)
+               return;
+            CHECK(fw_game_tap(g->game, INTERACT));
             g->coopSteps |= 2;
          }
          if (t >= 165 && !(g->coopSteps & 4))
          {
             CHECK(m->balance == 2 && m->player[0].hp == 3 && m->prop[1].pos.x > 3);
             face(g, add(m->prop[1].pos, up(-.04)));
-            g->sim->local.actions |= DOWN;
+            CHECK(fw_game_tap(g->game, FIRE_GUN));
             g->coopSteps |= 4;
          }
       }
@@ -1699,7 +1705,7 @@ void coop_check(App *g)
    if (!held(p)->ammo)
    {
       if (!p->load && g->sim->now % 12 == 0)
-         g->sim->local.actions |= RELOAD;
+         CHECK(fw_game_tap(g->game, RELOAD_GUN));
       return;
    }
    // Use the playtest sight line on headless guests too. Shooting through
@@ -1722,9 +1728,9 @@ void coop_check(App *g)
    }
    // Aim down sights so the test shoots along the chosen sight line.
    // Let the host use the regular weapon cooldown as in defense_check.
-   g->sim->buttons[AIM_GUN] = pick >= 0;
+   CHECK(fw_game_set_button(g->game, AIM_GUN, pick >= 0));
    if (pick >= 0 && (!g->guest || g->sim->now % 16 == 0))
-      g->sim->local.actions |= DOWN;
+      CHECK(fw_game_tap(g->game, FIRE_GUN));
 }
 
 // Validate the staged libraries without opening a window or touching installed assets.
