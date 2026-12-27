@@ -96,8 +96,6 @@ void go(App *g, int menu)
    }
    g->startWhenReady = false;
    clear_controls(g, menu != GAME);
-   if (g->audio && g->sounds[7])
-      fw_audio_play(g->audio, 1, g->sounds[7], .23, false);
    if (g->game->window && !g->opts.style && !g->watching)
       fw_window_capture(g->game->window, menu == GAME);
 }
@@ -138,6 +136,8 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          fw_game_exit(game, 0);
       return;
    }
+   if (e->type == FW_GAME_POINTER_MOVE && g->sim->menu != GAME)
+      g->pointerMoved = true;
    if (g->editing && e->type != FW_GAME_FOCUS_LOST)
    {
       if (down && k == FW_KEY_ESCAPE)
@@ -169,6 +169,7 @@ void event(fw_game_t *game, const fw_game_event_t *e)
    }
    if (down && k == FW_KEY_ESCAPE)
    {
+      ui_sound(g, S_BACK);
       switch (g->sim->menu)
       {
          case GAME:
@@ -199,11 +200,15 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       if (e->type == FW_GAME_POINTER_DOWN && e->button == 1)
          g->sim->click = true;
       if (down && k == FW_KEY_RETURN)
+      {
+         ui_sound(g, S_OK);
          g->sim->enter = true;
+      }
       if (down && g->sim->menu == HOME && (k == FW_KEY_UP || k == FW_KEY_DOWN))
       {
          g->sim->focus = (g->sim->focus + (k == FW_KEY_UP ? 4 : 1)) % 5;
          g->sim->hover = g->sim->focus;
+         ui_sound(g, S_TICK);
       }
       if (e->type == FW_GAME_POINTER_MOVE)
          g->sim->hover = -1;

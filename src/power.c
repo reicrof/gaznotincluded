@@ -97,6 +97,12 @@ void grid_sync(App *g)
       abort();
    }
    grid->powered = on;
+   if (!on && playing(g) && g->game && g->game->state == g)
+   {
+      record_sound(g, S_OUTAGE, ZERO);
+      if (!g->reviewAudio.active)
+         local_sound(g, S_OUTAGE);
+   }
 }
 
 void grid_set_stage(App *g, int stage)

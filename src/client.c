@@ -139,7 +139,8 @@ void local_flash(App *g, Player *p)
    if (gun < PISTOL || gun > FIELD)
       return;
    V muzzle = add(eye(p), mul(look(p), .42f));
-   effect(g, (Effect){muzzle, muzzle, 5, gun <= SNUB ? 0 : gun >= BENELLI ? 2 : 1, 0});
+   int count = g->mp.prediction.shownShots + 1;
+   effect(g, (Effect){muzzle, muzzle, 5, shot_sound(gun, p->shots > count ? p->shots : count), 0});
    g->mp.prediction.kick = .15f;
    g->mp.prediction.feedbackCount++;
 }

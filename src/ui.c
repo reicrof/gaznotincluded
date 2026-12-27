@@ -48,15 +48,28 @@ static bool over(App *g, float x, float y, float w, float h)
    float px = g->sim->x / g->ui.scale, py = g->sim->y / g->ui.scale;
    return px >= x && px < x + w && py >= y && py < y + h;
 }
+// The interactive items are drawn in the same order on each menu frame.
+// Keep decorative hit tests and the default keyboard selection silent.
+static bool highlight(App *g, bool hot)
+{
+   ++g->uiItem;
+   if (hot)
+      g->hotItem = g->uiItem;
+   return hot;
+}
+
 static bool button(App *g, float x, float y, float w, float h, const char *msg, bool primary)
 {
-   bool hover = over(g, x, y, w, h);
+   bool hover = highlight(g, over(g, x, y, w, h));
    Color bg = primary ? (hover ? PAPER : accent(g)) : (hover ? 0x36505aff : TILE);
    rect(g, x, y, w, h, 3, bg);
    if (!primary)
       rect(g, x + 1, y, w - 2, 1, 0, 0xffffff1e);
    center(g, x + w * .5, y + h * .5 - 12, 18, primary ? INK : PAPER, "%s", msg);
-   return hover && g->sim->click;
+   if (!hover || !g->sim->click)
+      return false;
+   ui_sound(g, primary ? S_OK : S_CLICK);
+   return true;
 }
 static void pine(App *g, float x, float y, float s, Color c)
 {
@@ -167,7 +180,7 @@ static void glyph(App *g, int id, float x, float y, float w, float h, Color c)
 static void menu_button(App *g, int i, const char *msg, int target)
 {
    float y = 320 + i * 54;
-   bool h = g->sim->hover >= 0 ? g->sim->hover == i : over(g, 77, y, 313, 49);
+   bool h = highlight(g, g->sim->hover >= 0 ? g->sim->hover == i : over(g, 77, y, 313, 49));
    bool selected = h || (i == g->sim->focus && g->sim->hover < 0 && !over(g, 77, 320, 313, 265));
    Color c = selected ? INK : PAPER;
    if (selected)
@@ -182,6 +195,8 @@ static void menu_button(App *g, int i, const char *msg, int target)
    title(g, 134, y + 10, 20, c, "%s", msg);
    if ((h && g->sim->click) || (i == g->sim->focus && g->sim->enter))
    {
+      if (!g->sim->enter)
+         ui_sound(g, S_OK);
       if (g->opts.offline && (i == 1 || target == JOIN))
       {
          fw_game_exit(g->game, target == JOIN ? OPEN_JOIN : OPEN_HOST);
@@ -399,7 +414,8 @@ static void wardrobe(App *g)
    for (int i = 0; i < 10; i++)
    {
       float x = w * .5 + (i % 5 - 2) * dx, y = h * .5 + (i < 5 ? -.23 : 2.07) * dy;
-      bool selected = i == g->sim->local.avatar, hover = over(g, x - dx * .45, y - 1.69 * dy, dx * .9, 1.98 * dy);
+      bool selected = i == g->sim->local.avatar;
+      bool hover = highlight(g, over(g, x - dx * .45, y - 1.69 * dy, dx * .9, 1.98 * dy));
       if (i >= g->charactersReady)
          center(g, x, y - dy, 15, MUTE, "Loading...");
       if (i % 5 != 4)
@@ -419,6 +435,7 @@ static void wardrobe(App *g)
       center(g, x, y + 8, 17, selected ? INK : PAPER, "%s", faces[i]);
       if (hover && g->sim->click)
       {
+         ui_sound(g, S_OK);
          g->sim->local.avatar = i;
          go(g, ROOM);
       }
@@ -434,7 +451,7 @@ static void roles(App *g)
    {
       float top = y + 89 + 106 * i;
       bool selected = i == g->sim->local.role;
-      bool hover = over(g, x, top, 566, 96);
+      bool hover = highlight(g, over(g, x, top, 566, 96));
       rect(g, x, top, 566, 96, 4, hover ? 0x304955ff : TILE);
       if (selected)
          rect(g, x, top + 1, 3, 94, 1, accent(g));
@@ -463,6 +480,7 @@ static void roles(App *g)
               "Carry a flashlight and light up nearby teammates."})[i]);
       if (hover && g->sim->click)
       {
+         ui_sound(g, S_OK);
          g->sim->local.role = i;
          go(g, ROOM);
       }
@@ -536,13 +554,16 @@ static void settings(App *g)
       rect(g, px, y + 122, 98, 35, 6, colors[i]);
       if (g->palette == i)
          center(g, px + 49, y + 126, 17, INK, "ON");
-      if (g->sim->click && over(g, px, y + 122, 98, 35))
+      if (highlight(g, over(g, px, y + 122, 98, 35)) && g->sim->click)
+      {
+         ui_sound(g, S_CLICK);
          set_palette(g, i);
+      }
    }
-   for (int i = 0; i < 5; i++)
+   for (int i = 0; i < 6; i++)
    {
-      float py = y + 179 + i * 46;
-      float *val = ((float *[]){&g->sim->sens, &g->vol, &g->sfx, &g->uiVol, &g->nameSize})[i];
+      float py = y + 164 + i * 41;
+      float *val = ((float *[]){&g->sim->sens, &g->vol, &g->sfx, &g->ambience, &g->uiVol, &g->nameSize})[i];
       float unit = i ? .1f : .0003f;
       title(
           g,
@@ -551,11 +572,11 @@ static void settings(App *g)
           18,
           PAPER,
           "%s",
-          ((const char *[]){"Look sensitivity", "Master volume", "Effects", "Interface", "Teammate labels"})[i]);
-      if (button(g, x + 260, py, 50, 42, "-", false))
-         *val = clamp(*val - unit, i == 4 ? .5 : i ? 0 : unit, unit * (i && i != 4 ? 10 : 20));
-      if (button(g, x + 470, py, 50, 42, "+", false))
-         *val = fminf(*val + unit, unit * (i && i != 4 ? 10 : 20));
+          ((const char *[]){"Look sensitivity", "Master volume", "Effects", "Ambience", "Interface", "Teammate labels"})[i]);
+      if (button(g, x + 260, py, 50, 37, "-", false))
+         *val = clamp(*val - unit, i == 5 ? .5 : i ? 0 : unit, unit * (i && i != 5 ? 10 : 20));
+      if (button(g, x + 470, py, 50, 37, "+", false))
+         *val = fminf(*val + unit, unit * (i && i != 5 ? 10 : 20));
       center(g, x + 390, py + 6, 20, accent(g), "%d", (int)roundf(*val / unit) * (i ? 10 : 1));
    }
    title(g, x, y + 424, 18, PAPER, "Aim down sights");
@@ -595,7 +616,7 @@ static void market(App *g)
       float px = x + 290 * (i % 2), py = y + 149 + 56 * (i / 2);
       int cost = m->debug ? 0 : item[t].price;
       bool owned = t >= GAS && (m->upgrades & (1 << (t - GAS))), can = !offer_error(m, self(g), t);
-      bool hover = over(g, px, py, 279, 49);
+      bool hover = highlight(g, over(g, px, py, 279, 49));
       rect(g, px, py, 279, 49, 5, hover ? 0x38545dff : TILE);
       if (t <= AMMO)
          glyph(g, t, px + 9, py + 11, 54, 27, can ? PAPER : MUTE);
@@ -608,8 +629,12 @@ static void market(App *g)
          endtext(g, px + 264, py + 12, 18, can ? accent(g) : MUTE, "%d", cost);
       if (hover && !can)
          reason = offer_error(m, self(g), t);
-      if (hover && g->sim->click && can)
-         g->sim->local.buy = t;
+      if (hover && g->sim->click)
+      {
+         ui_sound(g, can ? S_CLICK : S_DENIED);
+         if (can)
+            g->sim->local.buy = t;
+      }
    }
    if (g->sim->tab == 2)
    {
@@ -1005,7 +1030,11 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
    (void)scene;
    App *g = game->state;
    fw_game_ui_begin(game, &g->ui);
+   // The larger quad buffer resets the canvas clock. Preserve the session
+   // timestamp so the highlight cooldown can expire in every menu.
+   double time = g->ui.time_ms;
    fw_ui_begin_workspace(&g->ui, game->frame);
+   g->ui.time_ms = time;
    g->ui.artwork_width = 1024;
    g->ui.artwork_height = 896;
    out->ui = &g->ui;
@@ -1029,6 +1058,8 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
       g->sim->click = g->sim->enter = false;
    else if (g->opts.managed && (g->sim->click || g->sim->enter))
       g->menuInput = true;
+   unsigned previous = g->hotItem;
+   g->uiItem = g->hotItem = 0;
    MenuInput before = menu_state(g->sim);
    if (g->editing)
       bindings_panel(g);
@@ -1065,6 +1096,10 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
          results(g);
          break;
    }
+   if (g->pointerMoved && g->hotItem && g->hotItem != previous && !g->watching &&
+       !g->sim->click && !g->sim->enter && before.menu == g->sim->menu)
+      ui_sound(g, S_TICK);
+   g->pointerMoved = false;
    if (g->menuInput)
       stage_menu(g, before);
    if (g->guest && !g->connected && g->sim->me > 0)

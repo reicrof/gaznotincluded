@@ -170,6 +170,8 @@ Every solo and co-op run records automatically from preparation through victory,
 | Drag the timeline | Seek to another moment |
 | Results or Esc | Pause and return to your results. View replay resumes at that point. |
 
+During playback, sounds follow the replay camera. Shots, reloads, footsteps and impacts follow the recorded action. The ATV, power and fires follow the recorded scene. Pausing or scrubbing silences the scene. Older recordings can only reproduce the actions identifiable from markers and poses.
+
 Each player can switch between results and replay independently. When the host returns to the lobby the review ends for everyone. A guest leaving during play does not end the run. A headless host serves the same review without a local viewer. If the room fails during play, the graphical host tries to open that run offline. Closing the game normally finalizes the captured portion for later playback. A crash, forced shutdown or storage failure can leave no playable file.
 
 The viewer shows recorded positions, aim and weapon actions. It cannot reproduce a guest’s local prediction or every cosmetic effect. Solo and hosted recordings each have a 512 MiB disk budget. Quickloading starts a new solo recording from the restored game. Rewinding keeps the original action and continues from the new position. Fieldwork can shorten long matches under storage pressure. Private history, crash reports, player inputs and inventory stay local.
@@ -273,7 +275,7 @@ Grenville’s scripted players use Fieldwork action IDs. A press, release or tap
 - `python3 -B tests/coop.py 9 --relay` launches the existing Rust binary on loopback with a temporary certificate and configuration. It checks the actual relay path at both ends. The default binary is `../RoomDirectory/target/release/room-directory`. Set `ROOM_DIRECTORY` to override the path. This test requires OpenSSL and does not contact the public service.
 - `zig build test-network -- 1 --interactions --threaded` delays real loopback traffic by 200 ms round trip. It checks a quick turn from the shop to a revive, opening the shop, a rejected ATV shove and a subsequent deliberate throw.
 - `zig build test-network -- 2 --continuity --threaded` admits a guest during combat, interrupts the connection twice and admits a second guest during intermission. It checks revives, retained stats and ammunition, a fresh loadout, a guest dropping a partially loaded pistol for the host and a remote ATV shove.
-- `SDL_AUDIODRIVER=dummy zig build run -- --test --threaded` also loads the 35 clips, tests the stereo and headphone modes, runs the ATV mix and binds a guest acoustic world.
+- `SDL_AUDIODRIVER=dummy zig build run -- --test --threaded` also loads the sound bank, checks weapon and bite timing, tests stereo and headphone modes, runs the ATV mix and binds a guest acoustic world.
 - `zig build package` prepares `dist/Grenville` and its compressed archive. Use `zig build package -Doptimize=ReleaseFast` for an optimized game.
 - `zig build run -- --preview 1` opens a brief hands-off preview of the snowy lodge. Modes 2–8 show the ready room, first person, survivor selection, combat, store, settings and class selection.
 - `zig build run -- --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire. Preview 26 stages the four special attacks with player damage disabled.
@@ -288,6 +290,8 @@ Tune per-weapon inertia in `src/gear.c`. In `src/motion.c`, a fixed-step spring 
 
 The two porches use the same layout for the visible timbers, stone bases and physical obstacles. The checks cover both entrances, the shooting surfaces on all twenty posts and bases, and a player walking into a post. The fine decorative hardware has no separate colliders.
 
+Each gun alternates between two recorded shots. Empty magazine reloads add a slide or bolt pull and return. Listen for individual shell insertions, the final hinge closing on the over/under, and different warning sounds for each robot attack. Footsteps and jump landings change from wood to snow outside the lodge. **Effects** controls these cues and the ATV. **Ambience** separately controls indoor air, outdoor wind, fires and the generator. Its default is 40%. **Interface** controls menu presses and the softer highlight sound when you move between controls with the pointer or navigate the home menu with the arrow keys.
+
 Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaural audio. Speakers use stereo panning. Listen for metallic footsteps outside a door, the heavier tread of a brute, and a louder wind bed when stepping outside. The lodge walls muffle spatial sounds. The ATV blends its engine loops with speed and throttle. The motor rises from 0.85× at idle to 1.30× at speed. Tire noise stays at its recorded pitch and follows grounded lateral slip.
 
 Near the generator, listen for the motor to drop an octave as it fades out during a power cut. It spins back up after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
@@ -296,7 +300,7 @@ Two powered spotlights sweep the north and south approaches. During a blackout t
 
 ## Playtest scope
 
-This is a new game implementation built from the design documents. The GLB libraries combine offline conversions of the project's art with new gloves, sleeves and moving parts. The WAV effects are offline conversions of the project's recordings. No Unity runtime, project metadata, source scenes or music are included. Keep these project assets internal.
+This is a new game implementation built from the design documents. The GLB libraries combine offline conversions of the project's art with new gloves, sleeves and moving parts. Sound effects combine original project recordings with edited CC0 material. See the [recording and mix credits](assets/fx/SOURCES.md). No Unity runtime, project metadata, source scenes or music are included. Keep these project assets internal.
 
 The converted characters use skeletal animation. Extreme weapon angles can still cause clipping. Feet follow the baked stride without terrain-specific planting on steps or slopes. The cloud layer and distance fog are shader effects. Local mist, fire smoke, grenade plumes, generator steam and shafts of moonlight use the Fieldwork volume shaders. Preview 27 shows the porch and preview 28 shows the blackout. See [engine follow-up](ENGINE_NOTES.md).
 

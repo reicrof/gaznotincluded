@@ -50,7 +50,7 @@ void damage_player(App *g, int i, int dmg, V from)
       p->seat = 0;
       fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48 + i, -5, 0), &ZERO);
    }
-   cue(g, p->pos, p->pos, 3, 6);
+   cue(g, p->pos, p->pos, 3, p->hp ? S_HURT : S_DOWN);
 }
 void damage_bot(App *g, int i, int dmg, int owner)
 {
@@ -65,7 +65,7 @@ void damage_bot(App *g, int i, int dmg, int owner)
       if (owner >= 0)
          g->sim->m.player[owner].kills++;
       drop_item(g, equip(CORE), r->pos, up(2.7), -1, false);
-      cue(g, r->pos, r->pos, 4, r->kind == BOMB && owner < 0 ? 4 : 5);
+      cue(g, r->pos, r->pos, 4, r->kind == BOMB && owner < 0 ? S_FRAG : S_BREAK);
    }
 }
 Hit sample(App *g, V o, V d, float range, float width, int target, int ignore)
@@ -101,7 +101,20 @@ V aimed_shot(V d, int gun, int pellet, unsigned seed)
    return unit(add(d, mul(add(mul(x, cosf(angle)), mul(y, sinf(angle))), radius)));
 }
 
-static bool impact(App *g, Hit h, int owner, int gun, int melee)
+static int surface_sound(App *g, Hit h)
+{
+   if (h.what == PROP)
+   {
+      int kind = g->sim->furn[h.index].kind;
+      return kind == BARREL ? S_METAL_HIT : kind == COUCH ? S_SOFT_HIT : S_WOOD_HIT;
+   }
+   if (h.index > 0 && h.index <= CONTROL_COUNT)
+      return S_METAL_HIT;
+   bool outside = fabsf(h.point.x) > 18 || fabsf(h.point.z) > 15;
+   return outside && h.point.y < .2f ? S_SOFT_HIT : S_WOOD_HIT;
+}
+
+static bool impact(App *g, Hit h, int owner, int gun, int melee, bool audible)
 {
    if (!h.what)
       return false;
@@ -118,12 +131,18 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee)
    if (h.what == BOT)
    {
       damage_bot(g, h.index, melee ? melee : h.part ? item[gun].head : item[gun].body, owner);
-      cue(g, h.point, h.point, 2, g->sim->m.enemy[h.index].hp ? 17 : -1);
+      int id = melee ? S_CLASH : h.part ? S_CRITICAL : S_SPARKS;
+      cue(g, h.point, h.point, 2, audible && g->sim->m.enemy[h.index].hp ? id : -1);
    }
    else if (h.what == MAP && !melee)
-      cue(g, h.point, h.normal, FX_BULLET, -1);
+      cue(g, h.point, h.normal, FX_BULLET, audible ? surface_sound(g, h) : -1);
    else
-      cue(g, h.point, h.point, 2, -1);
+   {
+      int id = surface_sound(g, h);
+      if (melee)
+         id = id == S_METAL_HIT ? S_CLASH : S_SMASH;
+      cue(g, h.point, h.point, 2, audible ? id : -1);
+   }
    return h.what == BOT;
 }
 bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed)
@@ -191,7 +210,7 @@ static void blast(App *g, Drop *d, const Hit *contact)
    // A bottle can break on a wall. Timed charges leave soot only when
    // close to a floor, with intervening furniture blocking the projection.
    Hit surface = contact ? *contact : cast(g, c, up(-1), t == SMOKE ? .55f : 1.45f, 0, -1);
-   int sound = t == SMOKE ? 7 : 4;
+   int sound = t == SMOKE ? S_SMOKE : t == FIRE ? S_MOLOTOV : S_FRAG;
    if (surface.what == MAP)
       cue(g, surface.point, surface.normal, t == FIRE ? FX_MOLOTOV : t == FRAG ? FX_FRAG : FX_SMOKE, sound);
    else
@@ -213,7 +232,7 @@ static bool deposit(App *g, Drop *d, V from, V to)
    set_drop(g, d - g->sim->m.loot, (Drop){0});
    g->sim->m.balance++;
    g->sim->m.deposits++;
-   cue(g, point, intake, 7, 11);
+   cue(g, point, intake, 7, S_DEPOSIT);
    return true;
 }
 static void score_hit(App *g, int i)
@@ -235,7 +254,7 @@ void projectiles(App *g)
          if (hit.what)
          {
             int owner = attack_owner(g, g->sim->pool.shots[i], ENTITY_SHOT);
-            if (owner >= 0 && impact(g, hit, owner, r->gun, 0))
+            if (owner >= 0 && impact(g, hit, owner, r->gun, 0, true))
                score_hit(g, owner);
          }
          if (hit.what || r->left <= ds)
@@ -266,6 +285,9 @@ void projectiles(App *g)
             blast(g, d, &h);
             continue;
          }
+         // Ignore resting contacts and the small final rebounds.
+         if (ds > 2.2f * DT && (d->armed || d->thrown || (d->born && d->gear.type <= AXE)))
+            cue(g, c, c, 0, d->gear.type <= AXE ? S_DROP : S_BOUNCE);
          if (fabsf(d->vel.y) > 1.5)
             d->vel.y *= -.32f;
          else
@@ -319,29 +341,13 @@ void weapons(App *g, int i)
       p->aim = p->load = p->charge = 0;
       return;
    }
-   // Play the mechanical cues on the same timeline as the hand and bolt.
-   // A tube load restarts this clock for each shell and can be interrupted.
-   if (p->load > 0 && gun >= PISTOL && gun <= FIELD)
+   if (p->load > 0)
    {
-      bool hinge = gun == DOUBLE || gun == SNUB;
-      int rifle = gun >= UZI;
-      int sounds[] = {
-          hinge            ? 26
-          : gun >= BENELLI ? 29
-                           : 20 + rifle,
-          hinge            ? 27
-          : gun >= BENELLI ? 30
-                           : 22 + rifle,
-          hinge            ? 28
-          : gun >= BENELLI ? -1
-                           : 24 + rifle};
-      const float phases[] = {.20f, .59f, .80f};
-      for (int j = 0; j < 3; j++)
-      {
-         float at = (1 - phases[j]) * s->reload;
-         if (sounds[j] >= 0 && p->load > at && p->load - DT <= at)
-            cue(g, o, o, 0, sounds[j]);
-      }
+      int id = load_sound(w, p->load);
+      bool interrupt = !p->hold && !p->cool && ((c->actions & BASH) ||
+                       (gun >= BENELLI && gun <= FIELD && w->ammo && !p->blocked && (c->actions & DOWN)));
+      if (id >= 0 && !interrupt)
+         cue(g, o, o, 0, id);
    }
    if (p->load > 0 && (p->load -= DT) <= 0)
    {
@@ -357,8 +363,8 @@ void weapons(App *g, int i)
    if (!p->load && (c->actions & RELOAD) && reload_pocket(p, w) >= 0)
    {
       p->load = s->reload;
-      if (gun <= NINE)
-         cue(g, o, o, 0, 3);
+      if (gun == DOUBLE)
+         cue(g, o, o, 0, S_HINGE_OPEN);
    }
    p->aim = c->ads && gun > 0 && gun < AXE && !p->load;
    if (p->hold || p->cool > 0)
@@ -369,7 +375,11 @@ void weapons(App *g, int i)
    if (gun == AXE && !bash)
    {
       if (c->fire || down)
+      {
+         if (p->charge < .12f && p->charge + DT >= .12f)
+            cue(g, o, o, 0, S_RAISE);
          p->charge += DT;
+      }
       if (!(c->actions & UP) || !p->charge)
          return;
    }
@@ -390,8 +400,8 @@ void weapons(App *g, int i)
             if (h.what && (!best.what || h.dist < best.dist))
                best = h;
          }
-      impact(g, best, i, gun, axe ? heavy ? 3 : 2 : 1);
-      cue(g, o, o, 0, 6);
+      cue(g, o, o, 0, axe ? (heavy ? S_CHOP : S_AXE) : gun ? S_BASH : S_PUNCH);
+      impact(g, best, i, gun, axe ? heavy ? 3 : 2 : 1, true);
       return;
    }
    if (gun == APPLE)
@@ -407,10 +417,13 @@ void weapons(App *g, int i)
       {
          if (!--w->n)
             *w = (Gear){0};
+         cue(g, o, o, 0, gun == FIRE ? S_TOSS : S_PIN);
          p->cool = .7;
       }
       return;
    }
+   if (down && gun <= FIELD && !w->ammo && !p->load)
+      cue(g, o, o, 0, S_DRY);
    if (gun > FIELD || !w->ammo || (p->load > 0 && gun < BENELLI))
       return;
    p->load = 0;
@@ -427,12 +440,12 @@ void weapons(App *g, int i)
       muzzle = add(muzzle, add(mul(right(p->yaw), .105f), up(-.1f)));
    V reach = sub(muzzle, o);
    Hit close = p->aim ? cast(g, o, d, .42f, BOT, -1) : sample(g, o, unit(reach), len(reach), .025f, BOT, -1);
-   Effect flash = {muzzle, muzzle, 5, gun <= SNUB ? 0 : gun >= BENELLI ? 2 : 1, 0};
+   Effect flash = {muzzle, muzzle, 5, shot_sound(gun, p->shots), 0};
    effect(g, flash);
    emit(g, flash, i);  // The firing guest plays this locally and reconciles the shot count.
    if (close.what)
    {
-      if (impact(g, close, i, gun, 0))
+      if (impact(g, close, i, gun, 0, true))
          score_hit(g, i);
       return;
    }
@@ -455,8 +468,17 @@ void weapons(App *g, int i)
       }
    }
    if (!s->speed)
+   {
+      // Preserve every pellet's damage and decal, but mix at most one
+      // environment hit and one armour hit for this shell.
+      bool surface = false;
       for (int j = 0; j < s->pellets; j++)
-         scored |= impact(g, hits[j], i, gun, 0);
+      {
+         bool bot = hits[j].what == BOT;
+         scored |= impact(g, hits[j], i, gun, 0, bot ? !scored : !surface);
+         surface |= hits[j].what && !bot;
+      }
+   }
    if (scored)
       score_hit(g, i);
 }

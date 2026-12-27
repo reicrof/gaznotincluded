@@ -134,7 +134,8 @@ void burst_fx(App *g, Effect e)
                  .flags = FW_PARTICLE_ALPHA});
       }
    }
-   else if (e.sound == 11)
+   else if (e.kind == 7 || e.sound == S_PICKUP || e.sound == S_BUY || e.sound == S_HEAL ||
+            e.sound == S_BREAKER || e.sound == S_GENERATOR || e.sound == S_RIDE || e.sound == S_SWITCH)
    {
       emit_at(
           g,
@@ -278,6 +279,7 @@ void visuals_tick(App *g)
    }
    if (same && p->refused != g->sim->seenRefused)
    {
+      ui_sound(g, S_DENIED);
       snprintf(g->sim->receipt, sizeof g->sim->receipt, "Order declined. Check stock and balance.");
       g->sim->receiptTime = 2.2f;
    }

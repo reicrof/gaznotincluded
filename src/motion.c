@@ -76,7 +76,7 @@ typedef struct
 } Reload;
 
 // Keep the weapon, fingers and detachable parts on the same action clock.
-// Release, seating and bolt motion coincide with the three existing cues.
+// load_sound follows release, seating and the empty-magazine rack.
 static Reload reload_pose(const Gear *gear, float t, bool feeding, bool more)
 {
    int id = gear->type;

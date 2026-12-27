@@ -77,10 +77,102 @@ static void aim(Player *p, V target)
    p->yaw = atan2f(d.x, -d.z);
    p->pitch = asinf(d.y);
 }
+// Walk the gameplay clock, including the non-integral 60 Hz durations.
+// A partial magazine skips the rack. A second shell keeps the hinge open.
+static void sound_checks(App *g)
+{
+   // Check the host's recorded contacts without requiring an audio device.
+   App *host = test_app();
+   CHECK(host);
+   Gait *stride = host->sim->gait;
+   self(host)->in = self(host)->hp = 1;
+   static const int land[] = {S_LAND_WOOD, S_LAND_WOOD_B, S_LAND_SNOW, S_LAND_SNOW_B};
+   for (int i = 0; i < COUNT(land); i++)
+   {
+      self(host)->pos = v(0, 1, i < 2 ? 0 : 26);
+      *stride = (Gait){.landing = .24f, .weight = 1, .stride = PI};
+      movement_sound(host, host);
+      CHECK(host->nextSound == (unsigned)i + 1 && host->audioHistory[i].id == land[i]);
+      stride->stride = 0;
+      stride->landing -= DT;
+      movement_sound(host, host);
+      CHECK(host->nextSound == (unsigned)i + 1);
+   }
+   free(host);
+   bool used[SOUNDS] = {0};
+   for (int gun = PISTOL; gun <= FIELD; ++gun)
+   {
+      for (int shot = 1; shot <= 2; ++shot)
+      {
+         int id = shot_sound(gun, shot);
+         CHECK((unsigned)id < SOUNDS && !used[id] && id == shot_sound(gun, shot + 2));
+         used[id] = true;
+      }
+      for (int ammo = 0; ammo <= 1; ++ammo)
+      {
+         Gear w = equip(gun);
+         w.ammo = ammo;
+         int ids[4] = {-1, -1, -1, -1}, count = 0;
+         float duration = item[gun].reload;
+         for (float remaining = duration; remaining > 0; remaining -= DT)
+         {
+            int id = load_sound(&w, remaining);
+            if (id < 0)
+               continue;
+            CHECK(count < COUNT(ids) && id < SOUNDS);
+            ids[count++] = id;
+            if (count == 2)
+               CHECK(fabsf(remaining / duration - (gun == DOUBLE ? .50f : .42f)) < DT / duration + .0001f);
+         }
+         if (gun == SNUB)
+            CHECK(count == 3 && ids[0] == S_CYLINDER_OPEN && ids[1] == S_SPEEDLOADER && ids[2] == S_CYLINDER_CLOSE);
+         else if (gun >= BENELLI)
+         {
+            bool close = gun == DOUBLE && ammo == 1;
+            CHECK(count == 2 + close && ids[0] == S_SHELL_FETCH && ids[1] == (gun == DOUBLE ? S_BREECH : S_SHELL));
+            CHECK(!close || ids[2] == S_HINGE_CLOSE);
+         }
+         else
+         {
+            bool rifle = gun >= UZI;
+            CHECK(count == (ammo ? 2 : 4) && ids[0] == (rifle ? S_RIFLE_OUT : S_PISTOL_OUT));
+            CHECK(ids[1] == (rifle ? S_RIFLE_IN : S_PISTOL_IN));
+            CHECK(ammo || (ids[2] == (rifle ? S_RIFLE_BOLT : S_PISTOL_SLIDE) &&
+                           ids[3] == (rifle ? S_RIFLE_BOLT_RETURN : S_PISTOL_SLIDE_RETURN)));
+         }
+      }
+   }
+   Gear apple = equip(APPLE);
+   int bites = 0;
+   for (float t = 2; t > 0; t -= DT)
+   {
+      int id = load_sound(&apple, t);
+      if (id >= 0)
+      {
+         CHECK(id == (bites ? S_BITE_B : S_BITE));
+         ++bites;
+      }
+   }
+   CHECK(bites == 2 && shot_sound(AXE, 1) == -1);
+   CHECK(load_sound(&(Gear){.type = DOUBLE, .shells = 1}, .12f) == S_HINGE_CLOSE);
+}
+
 static void audio_checks(App *g)
 {
    CHECK(open_audio(g));
    CHECK(spatial_mode(g, true));
+   ui_sound(g, S_TICK);
+   fw_audio_playback_t first = g->highlight;
+   CHECK(first);
+   ui_sound(g, S_TICK);
+   CHECK(g->highlight == first);
+   g->ui.time_ms += 90;
+   ui_sound(g, S_TICK);
+   CHECK(g->highlight && g->highlight != first);
+   ui_sound(g, S_CLICK);
+   CHECK(!g->highlight);
+   ui_sound(g, S_TICK);
+   CHECK(!g->highlight);
    guest_acoustics(g, true);
    CHECK(g->acousticWorld);
    g->sim->m.bike = (Quad){.pos = {0, .5, 21}, .speed = 9, .grounded = true, .seats = {1, 0}, .powering = true, .slip = .7f};
@@ -1141,6 +1233,7 @@ void test_tick(App *g)
          grid_checks(g);
          CHECK(network_checks(g));
          CHECK(weapon_motion_checks());
+         sound_checks(g);
          CHECK(check_sights());
          for (int library = 0; library < 2; library++)
          {

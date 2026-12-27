@@ -34,6 +34,7 @@ void replay_restored(fw_game_t *game, void *root)
    cancel_edit(g);
    g->scrubbing = fw_game_rewind_info(game).active;
    g->sim = root;
+   g->nextSound = 0;
    g->reg = game->entities;
    g->mp = (Multiplayer){0};
    g->ttl = 0;
@@ -53,7 +54,11 @@ void replay_restored(fw_game_t *game, void *root)
       g->sim->toggle = g->liveToggle;
    }
    if (g->audio)
+   {
+      stop_scene_sound(g);
+      g->aimingSound = self(g)->aim;
       fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
+   }
    if (game->window && !g->lighting.open && !g->scrubbing)
       fw_window_capture(game->window, !g->watching && g->sim->menu == GAME);
 }
