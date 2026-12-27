@@ -3,6 +3,7 @@
 void release_world(App *g)
 {
    clear_falls(g);
+   fw_audio_reset_reverb(g->audio);
    if (g->sim)
       memset(g->sim->falls, 0, sizeof g->sim->falls);
    if (!g->sim || (!g->sim->group.value && !g->matchScope.alloc))

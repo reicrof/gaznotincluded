@@ -33,6 +33,7 @@ void replay_restored(fw_game_t *game, void *root)
    // Even the old root's address can be unmapped by this point.
    cancel_edit(g);
    g->scrubbing = fw_game_rewind_info(game).active;
+   fw_audio_reset_reverb(g->audio);
    clear_falls(g);
    g->sim = root;
    g->reg = game->entities;

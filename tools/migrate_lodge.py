@@ -28,6 +28,16 @@ def interaction(role):
 TILES = ("concrete", "panel", "hazard", "signal")
 KINDS = ("chair", "table", "barrel", "crate", "shelf", "couch", "canoe", "woodpile", "log")
 
+# The first tag is the hierarchy badge. Keep the original namespaced tags for
+# game queries, and share broader categories across related kinds of object.
+TAGS = {
+    "group": ["Group"], "surface": ["Geometry"], "collider": ["Collider"],
+    "scenery": ["Scenery", "Prop"], "furniture": ["Furniture", "Prop"],
+    "control": ["Control", "Interaction"], "spawn": ["Spawn"],
+    "lamp": ["Light", "Lighting"], "sky": ["Environment", "Lighting"],
+    "moon": ["Environment", "Lighting"], "fog": ["Environment"],
+}
+
 
 def uid(name):
     # Bootstrap once. The game reads the stored ID after any subsequent rename.
@@ -42,7 +52,7 @@ def entity(node, role, data, native=None):
     components = dict(native or {})
     components[key] = data
     extra["fieldwork"] = {
-        "version": 1, "id": uid(node["name"]), "tags": [key],
+        "version": 1, "id": uid(node["name"]), "tags": [*TAGS[role], key],
         "components": {k: dict(version=1, **v) for k, v in components.items()},
     }
 

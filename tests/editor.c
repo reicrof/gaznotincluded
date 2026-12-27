@@ -216,6 +216,29 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       preview_editor(g->game, ctx->view);
    ambient = scene->environment->ambient.x;
    density = scene->environment->fog_strength;
+   bool tags = mode && !strcmp(mode, "tags");
+   const char *capture = getenv(tags ? "GREN_TAG_CAPTURE" : "GREN_SOUND_CAPTURE");
+   if (capture && mode && (tags || !strcmp(mode, "sound")) && panel.open)
+   {
+      if (step == 5 && editorFrames % 2 == 1)
+      {
+         // Keep drawing after mouse-up so both peaks have reached the UI.
+         static uint64_t captureAt;
+         if (!captureAt)
+            captureAt = SDL_GetTicks() + 180;
+         if (SDL_GetTicks() < captureAt)
+            return;
+         fw_renderer_capture_next(g->game->renderer, true);
+      }
+      if (step == 6 && editorFrames % 2 == 0)
+      {
+         int w = (int)ctx->view->viewport.width, h = (int)ctx->view->viewport.height;
+         SDL_Surface *image = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+         REQUIRE(image && fw_renderer_read_capture(g->game->renderer, w, h, image->pixels, w*h*4));
+         REQUIRE(SDL_SavePNG(image, capture));
+         SDL_DestroySurface(image);
+      }
+   }
    if (g->opts.offline && panel.open && panel.scale > 0 && ++editorFrames % 2 == 0)
       presented(g->game, (fw_frame_info_t){0});
 }
@@ -900,6 +923,173 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    char expected[4096];
    snprintf(expected, sizeof expected, "%s/build/map-source/grenville.glb", getenv("GREN_EDITOR_ROOT"));
    REQUIRE(!strcmp(expected, l->source));
+   if (!strcmp(mode, "tags"))
+   {
+      float left = 288 - panel.width;
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, left + 100, 17); break; // Edit GLB
+         case 2: click(game, left + 72, 103); break; // Markers only, exclude live furniture.
+         case 3:
+            click(game, left + 80, 76);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "tag=Furniture"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 4: click(game, left + 82, 148); break; // Props, then first piece.
+         case 5:
+            REQUIRE(l->inspector && panel.selected && !panel.dirty);
+            break;
+         case 6:
+            puts("F12 filtered authored furniture by tag and selected it without changing the map");
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
+   if (!strcmp(mode, "sound") || !strcmp(mode, "sound-reload"))
+   {
+      const fw_acoustics_t *rooms = fw_audio_acoustics(g->audio);
+      REQUIRE(rooms);
+      if (!strcmp(mode, "sound-reload"))
+      {
+         REQUIRE(rooms->count == 6 && !strcmp(rooms->volumes[5].name, "Test booth"));
+         REQUIRE(rooms->volumes[5].size.x == 9 && rooms->volumes[5].reverb.decay == 1.55f);
+         puts("F12 acoustic volumes survived a Grenville restart");
+         fw_game_exit(game, 0);
+         return;
+      }
+      float left = 288 - panel.width;
+      if (step > 0 && step < 36)
+         REQUIRE(panel.open && g->sim->now == tick);
+      switch (step++)
+      {
+         case 0:
+            REQUIRE(rooms->count == 5 && fw_acoustics_at(rooms, v(0, 1, 0)) == 0);
+            REQUIRE(fw_acoustics_at(rooms, v(0, 1, 19)) == -1 && fw_acoustics_at(rooms, v(-10, 1, -8)) == 1);
+            tick = g->sim->now;
+            REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
+            break;
+         case 1: click(game, left + 142, 49); break; // Hierarchy > Tags
+         case 2: click(game, left + 65, 102); break; // Sound
+         case 3: click(game, left + 90, 128); break; // Main hall
+         case 4:
+            REQUIRE(l->inspector && panel.selected && !panel.dirty);
+            click(game, 204, 401); // Pistol
+            break;
+         case 5: click(game, left + 90, 75); break; // Filter within Sound
+         case 6:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "west"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 7: click(game, left + 85, 148); break; // Southwest
+         case 8:
+            REQUIRE(fw_audio_listener_room(g->audio) == 2); // Preview follows selection.
+            click(game, 50, 374); // Camera is in the hall.
+            break;
+         case 9:
+            REQUIRE(fw_audio_listener_room(g->audio) == 0);
+            click(game, 144, 374); // Audition selected
+            click(game, left + 807, 17); // Add menu
+            break;
+         case 10: click(game, left + 821, 84); break; // Acoustic volume
+         case 11:
+            REQUIRE(rooms->count == 6 && panel.dirty);
+            click(game, 100, 102);
+            break;
+         case 12:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Test booth"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 13:
+            REQUIRE(!strcmp(rooms->volumes[5].name, "Test booth"));
+            click(game, 96, 182); // Standard X size
+            break;
+         case 14:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "9"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 15:
+            REQUIRE(rooms->volumes[5].size.x == 9);
+            click(game, 110, 266); // Hall
+            break;
+         case 16:
+            REQUIRE(rooms->volumes[5].reverb.decay == 1.55f && fw_audio_listener_room(g->audio) == 5);
+            click(game, 136, 293); // Amount
+            break;
+         case 17:
+         {
+            fw_reverb_t p = rooms->volumes[5].reverb;
+            REQUIRE(p.tail > 0 && p.tail < .61f && fabsf(p.reflections * .61f - p.tail * .41f) < .00001f);
+            REQUIRE(p.decay == 1.55f && p.damping == .29f);
+            click(game, left + 369, 17); // One undo restores both levels.
+            break;
+         }
+         case 18:
+            REQUIRE(rooms->volumes[5].reverb.reflections == .41f && rooms->volumes[5].reverb.tail == .61f);
+            click(game, 75, 482); // Advanced
+            break;
+         case 19: click(game, 175, 563); break; // Reflections alone
+         case 20:
+            REQUIRE(rooms->volumes[5].reverb.reflections != .41f && rooms->volumes[5].reverb.tail == .61f);
+            click(game, left + 369, 17);
+            break;
+         case 21: click(game, 75, 482); break; // Close Advanced
+         case 22:
+            REQUIRE(rooms->volumes[5].reverb.reflections == .41f);
+            click(game, 152, 293); // Amount still works
+            break;
+         case 23:
+            REQUIRE(rooms->volumes[5].reverb.reflections != .41f);
+            click(game, left + 369, 17); // Shared undo
+            break;
+         case 24:
+            REQUIRE(rooms->volumes[5].reverb.reflections == .41f);
+            click(game, 72, 401); // Footstep
+            break;
+         case 25: click(game, 230, 374); break; // Dry
+         case 26:
+            REQUIRE(fw_audio_listener_room(g->audio) == -1);
+            click(game, 231, panel.height - 43); // Remove
+            break;
+         case 27:
+            REQUIRE(rooms->count == 5);
+            click(game, left + 369, 17);
+            break;
+         case 28:
+            REQUIRE(rooms->count == 6);
+            click(game, left + 397, 17); // Redo
+            break;
+         case 29:
+            REQUIRE(rooms->count == 5);
+            click(game, left + 369, 17);
+            break;
+         case 30:
+            REQUIRE(rooms->count == 6);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+            break;
+         case 31:
+            REQUIRE(!panel.dirty);
+            click(game, left + 92, 74);
+            break;
+         case 32:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Test booth"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 33: click(game, left + 92, 128); break;
+         case 34: click(game, 146, 374); break;
+         case 35:
+            REQUIRE(fw_audio_listener_room(g->audio) == 5);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
+            break;
+         case 36:
+            REQUIRE(!panel.open && !l->open);
+            puts("F12 tags, filtered acoustic entities, inspector, preview, shared history and save passed");
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
    if (!strcmp(mode, "interaction-edit"))
    {
       switch (step++)

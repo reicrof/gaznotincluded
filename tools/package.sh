@@ -17,7 +17,7 @@ stage=$(mktemp -d "$PWD/dist/.package.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 game="$stage/Grenville"
 mkdir -p "$game"/{maps,licenses/SDL3}
-install -m644 maps/grenville.glb "$game/maps/"
+install -m644 maps/grenville.glb maps/grenville.rooms "$game/maps/"
 "$bin/grenville" --check-lighting "$game/maps/grenville.glb"
 cp "$bin/grenville" README.md ENGINE_NOTES.md ASSET_IMPORT.md "$game/"
 cp -R assets "$game/"

@@ -108,6 +108,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     (root / "maps").mkdir()
     (checkout / "map-source").symlink_to("../maps", target_is_directory=True)
     source = root / "maps/grenville.glb"
+    rooms = source.with_suffix(".rooms")
     home = root / "profile"
     path = preferences(home) / "lighting.txt"
 
@@ -159,6 +160,19 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     validate(source)
     source.write_bytes(original)
     panel = root / "panel"
+    # The editor operates on a private document, including its save path.
+    rooms.write_text("""Fieldwork acoustics 1
+0 3 0 14.8 7 30 10 0.3 1 1.55 0.29 0.41 0.61 |Main hall
+-12.7 2 -7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Northwest room
+-12.7 2 7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Southwest room
+12.7 2 -7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Northeast room
+12.7 2 7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Southeast room
+""")
+    run("tags", profile=panel)
+    run("sound", profile=panel)
+    assert "Test booth" in rooms.read_text() and source.read_bytes() == original
+    run("sound-reload", profile=panel)
+    shutil.copy2("maps/grenville.rooms", rooms)
     run("panel", profile=panel)
     assert (preferences(panel) / "lighting.txt").is_file() and list(panel.rglob("*.markers"))
     assert source.read_bytes() == original
@@ -283,6 +297,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     (package / "maps").mkdir()
     shipped = package / "maps/grenville.glb"
     shutil.copy2(source, shipped)
+    shutil.copy2("maps/grenville.rooms", shipped.with_suffix(".rooms"))
     run("fresh", package, root / "new-player")
     path.write_text(saved)
     run("upgrade", package)

@@ -26,7 +26,7 @@ Open **Settings → Controls and key bindings** to change keyboard and mouse con
 | WASD and Space on ATV | Drive, steer and brake |
 | Escape | Local menu. The simulation keeps running. |
 | F5, F6 | Save or load the solo game |
-| F12 | Open the lighting editor or return to play |
+| F12 | Open the editor for lighting, sound and map tools, or return to play |
 
 ## Solo rewind and timeline
 
@@ -63,6 +63,8 @@ Run `zig build solo` from a source checkout. Open **F12**, choose **Local layer 
 Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. The four lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies requires a host-confirmed Use and cannot run on hit, contact, proximity or a timer. The game attaches pickup, revive and the two ATV seats at runtime.
 
 ### Map contents
+
+In **F12 → Tags**, **Character** groups players and robots. **Vehicle** finds the ATV. **Prop** includes live furniture. To see the full lodge in a source checkout, click **Local layer / Edit GLB**. Choose **Markers** to focus on editable objects or **Meshes** for fixed surfaces. Try **Prop** for furniture and scenery, **Lighting** for lamps, sky and moonlight, or **Collider** for the physics boxes. Tags combine with text search. For example, choose **Furniture** and type `chair`.
 
 The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenville catalog](src/lodge.c). Each group has an identity transform and a `grenville.group` role. The role determines how the game reads its children. Display names can change. Preserve the authored UUID when moving or renaming an object and give each duplicate a new UUID. Coordinates use metres with Y up.
 
@@ -326,6 +328,16 @@ Fieldwork solves the 50-joint full-body rigs and a separate 62-joint first-perso
 Tune per-weapon inertia in `src/gear.c`. In `src/motion.c`, a fixed-step spring responds to turns, changes in travel, landings and shots. The renderer interpolates the motion and keeps the sights on the aim axis during ADS. The magazine, chamber, wrist targets and finger poses share one reload clock. `src/characters.c` poses the finger joints before Fieldwork solves the wrists. The host resolves shots in `src/combat.c` independently of cosmetic hand poses.
 
 The two porches use the same layout for the visible timbers, stone bases and physical obstacles. The checks cover both entrances, the shooting surfaces on all twenty posts and bases, and a player walking into a post. The fine decorative hardware has no separate colliders.
+
+### Sound and acoustic volumes
+
+In solo play, press **F12** and choose **Tags → Sound** in the hierarchy, or search for a room by name. Select **Main hall** and play **Footstep** or **Pistol**. **This room** previews your selection from anywhere. Compare with a side room and **No reverb**. Switch to **Camera** and fly through a doorway to test transitions. The main hall has a 1.55-second decay and the four side rooms start at 0.46 seconds. Outside is dry. Footsteps, gunfire and impacts send 50% to the room processor. UI and continuous ambience stay dry.
+
+Choose a preset, then use **Amount** to raise or lower both the early reflections and the tail. **Decay** adjusts their duration. Open **Advanced** to tune space size, damping, reflections, tail, fade and priority. Higher priority wins overlaps.
+
+**Add → Acoustic volume** places a new room at the camera. Press **F** to frame it. Drag **Move** or **Resize** handles, or type the exact center and full size. **Go inside** moves the camera to the center of the room. Press F12 to resume with the edits active.
+
+The normal toolbar handles undo, redo and saving. **Save** (Cmd+S on macOS, Ctrl+S elsewhere) writes acoustic changes to [maps/grenville.rooms](maps/grenville.rooms) in a checkout. Packaged games keep changes in the player's Grenville preferences under `grenville.rooms`. Editing only rooms leaves the GLB and local marker files untouched.
 
 Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaural audio. Speakers use stereo panning. Listen for metallic footsteps outside a door, the heavier tread of a brute, and a louder wind bed when stepping outside. The lodge walls muffle spatial sounds. The ATV blends its engine loops with speed and throttle. The motor rises from 0.85× at idle to 1.30× at speed. Tire noise stays at its recorded pitch and follows grounded lateral slip.
 

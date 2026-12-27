@@ -40,6 +40,25 @@ bool media(App *g)
       fprintf(stderr, "Audio unavailable or incomplete: %s\n", fw_audio_error());
    return true;
 }
+// The source checkout edits the lodge sidecar. Installed games leave their
+// shipped map intact and keep a local override beside lighting preferences.
+static bool lodge_acoustics(App *g)
+{
+   fw_acoustics_t rooms;
+   char path[4096], local[4096] = {0};
+   bool author = g->lighting.source[0] != 0;
+   if (!fw_game_asset_path(author ? "map-source/grenville.rooms" : "maps/grenville.rooms", path, sizeof path))
+      return false;
+   if (!author && !g->opts.headless)
+      fw_game_preferences_path("Grenville", "GazNotIncluded", "grenville.rooms", local, sizeof local);
+   if ((!local[0] || !fw_acoustics_load(local, &rooms)) && !fw_acoustics_load(path, &rooms))
+      return false;
+   return fw_audio_configure_acoustics(g->audio, &rooms, author ? path : local) &&
+          fw_audio_bus_reverb(g->audio, 0, .50f) &&
+          fw_audio_preview_clip(g->audio, 0, "Footstep", g->sounds[18], 0) &&
+          fw_audio_preview_clip(g->audio, 1, "Pistol", g->sounds[0], 0);
+}
+
 bool open_audio(App *g)
 {
    // Reserve the wind, ambient bed, hearth, generator and every active
@@ -61,6 +80,11 @@ bool open_audio(App *g)
          fprintf(stderr, "Could not load %s\n", path);
          complete = false;
       }
+   }
+   if (!g->opts.characters && !lodge_acoustics(g))
+   {
+      fprintf(stderr, "Cannot load lodge acoustics. Continuing dry. %s\n", fw_audio_error());
+      complete = false;
    }
    if (g->sounds[13])
       g->wind = fw_audio_play(g->audio, AMBIENCE_BUS, g->sounds[13], 0, true);

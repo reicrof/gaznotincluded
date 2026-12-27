@@ -80,6 +80,14 @@ static void aim(Player *p, V target)
 static void audio_checks(App *g)
 {
    CHECK(open_audio(g));
+   const fw_acoustics_t *rooms = fw_audio_acoustics(g->audio);
+   CHECK(rooms);
+   for (unsigned i = 0; i < rooms->count; ++i)
+   {
+      V pos = rooms->volumes[i].center;
+      CHECK(fw_audio_listener(g->audio, pos, v(0,0,-1), v(0,1,0)));
+      CHECK(fw_audio_listener_room(g->audio) == fw_acoustics_at(rooms, pos));
+   }
    CHECK(spatial_mode(g, true));
    guest_acoustics(g, true);
    CHECK(g->acousticWorld);
