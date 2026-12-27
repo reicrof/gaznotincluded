@@ -113,7 +113,7 @@ static int surface_sound(App *g, Hit h)
 {
    if (h.what == PROP)
    {
-      int kind = g->sim->furn[h.index].kind;
+      int kind = g->level->furn[h.index].kind;
       return kind == BARREL ? S_METAL_HIT : kind == COUCH ? S_SOFT_HIT : S_WOOD_HIT;
    }
    if (h.index > 0 && h.index <= CONTROL_COUNT)
@@ -133,7 +133,7 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee, bool audible)
           .damage = melee ? melee : item[gun].body});
    if (h.what == PROP)
    {
-      fw_body_t *b = body(g, g->sim->furn[h.index].id);
+      fw_body_t *b = body(g, g->level->furn[h.index].id);
       fw_body_push(b, mul(look(&g->sim->m.player[owner]), fw_body_mass(b) * (melee ? 1.65f : .58f)), h.point);
    }
    if (h.what == BOT)
@@ -205,7 +205,7 @@ static void blast(App *g, Drop *d, const Hit *contact)
       {
          V delta = sub(g->sim->m.prop[i].pos, c);
          if (len(delta) < 4 && cast(g, c, unit(delta), len(delta), 0, -1).what != MAP)
-            fw_body_push(body(g, g->sim->furn[i].id), mul(unit(delta), 9), g->sim->m.prop[i].pos);
+            fw_body_push(body(g, g->level->furn[i].id), mul(unit(delta), 9), g->sim->m.prop[i].pos);
       }
    }
    else
@@ -323,7 +323,7 @@ void projectiles(App *g)
       if ((f->time -= DT) <= 0)
       {
          // The last smoke and embers outlive their gameplay field.
-         g->tails[i] = (FieldTail){f->pos, f->type, g->sim->m.ticks};
+         g->sim->tails[i] = (FieldTail){f->pos, f->type, g->sim->m.ticks};
          set_area(g, i, (Field){0});
          continue;
       }

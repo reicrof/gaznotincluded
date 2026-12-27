@@ -417,7 +417,7 @@ void ambient_tick(App *g, unsigned age)
    for (int i = 0; i < FIELDS; i++)
    {
       const Field *f = m->area + i;
-      const FieldTail *tail = g->tails + i;
+      const FieldTail *tail = g->sim->tails + i;
       V at = f->pos;
       int type = f->type;
       if (age && tail->type && age > m->ticks - tail->ended)

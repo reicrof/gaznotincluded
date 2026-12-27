@@ -174,13 +174,15 @@ Every solo and co-op run records automatically from preparation through victory,
 
 New matches record silent tracers, laser beams, impact sparks, bullet holes, explosion light and smoke, scorch marks, core deposits and interaction sparks. Robot charge, hit and recovery animations follow the recorded attack timers. Snow, fires, embers, chimney smoke and drifting particles follow the scene clock. In first person you also see weapon motion, hit and kill markers, incoming damage and attack warnings. Pause freezes the effects. Scrubbing rebuilds them at the selected tick.
 
-Older files still open. The viewer uses available shot markers, kill events and positional sounds to recover effects. A marker without a muzzle position uses the shooter's pose. Old files lack exact beam endpoints, surface normals and some animation timings. Under heavy fire a full frame prioritizes actors and recent effects, so a seek can drop older wall marks.
+Older files still open. The viewer uses available shot markers, kill events and positional sounds to recover effects. A marker without a muzzle position uses the shooter's pose. Old files lack exact beam endpoints, surface normals and some animation timings. In older files a full frame prioritizes actors and recent effects. Release 8 keeps the latest 1,024 cues independently of actor count. Under heavy fire a seek can still lose a wall mark if its cue has left that history.
 
 During playback, sounds follow the replay camera. Shots, reloads, footsteps and impacts follow the recorded action. The ATV, power and fires follow the recorded scene. Pausing or scrubbing silences the scene. Older recordings can only reproduce the actions identifiable from markers and poses.
 
 Each player can switch between results and replay independently. When the host returns to the lobby the review ends for everyone. A guest leaving during play does not end the run. A headless host serves the same review without a local viewer. If the room fails during play, the graphical host tries to open that run offline. Closing the game normally finalizes the captured portion for later playback. A crash, forced shutdown or storage failure can leave no playable file.
 
-The viewer uses the host’s recorded poses. A guest’s local prediction, private menus and inventory stay outside the recording. Solo and hosted recordings each have a 512 MiB disk budget. Quickloading starts a new solo recording from the restored game. Rewinding keeps the original action and continues from the new position. Fieldwork can shorten long matches under storage pressure. Private history, crash reports, player inputs and inventory stay local.
+**Who can see what** — In release 8, participants reviewing a completed match can inspect the entire recorded simulation, including **everyone’s inventory, enemy targets and actions outside the original camera**. During play the host still sends each guest only their permitted updates. Raw input, peer routes, device settings, menus, crash reports and private input recordings stay local. Finishing a round does not publish the file.
+
+Solo and hosted recordings each have a 512 MiB disk budget. The writer stores a full generated record once per second and compresses the changes between ticks with LZFSE. A committed rewind cuts the discarded future from the retained match. Quickloading seals the old segment and resumes from the restored world. If space runs out Fieldwork can retain a shorter continuous interval. Check the first available tick before assuming a recording starts at the beginning.
 
 ### Private history
 
@@ -190,14 +192,14 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v9.bin` | F5 and F6 solo save slot |
-| `solo-v9.replay`, `host-v6.replay` | Last completed manual recordings |
+| `quicksave-v10.bin` | F5 and F6 solo save slot |
+| `solo-v10.replay`, `host-v7.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v9-*.fwm`, `host-v6-*.fwm` | Match poses and events, including the final result for a completed match |
+| `solo-v10-*.fwm`, `host-v7-*.fwm` | Generated world records, camera index and event markers |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
-Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
+Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and generated schema. The legacy reader handles match releases 1–7.
 
 ### Command line
 
@@ -207,10 +209,10 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v6.replay
+./grenville --headless --host-replay /path/to/host-v7.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v9-000.fwm
-./grenville --review /path/to/host-v6-000.fwm
+./grenville --review /path/to/solo-v10-000.fwm
+./grenville --review /path/to/host-v7-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
@@ -221,7 +223,7 @@ Co-op still sends each guest a tailored snapshot every three ticks. All peers ne
 
 ## Source checkout
 
-Use **Zig 0.16.0** and a Fieldwork ABI 62 checkout with `fieldwork/players.h` and `FW_GAME_INPUT_INJECTION`. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
+Use **Zig 0.16.0** and a Fieldwork ABI 64 checkout with `fieldwork/players.h` and `FW_GAME_INPUT_INJECTION`. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
 
 On macOS, install the Xcode Command Line Tools. The build uses Fieldwork’s host shader compiler to convert Grenville’s ground mist to Metal Shading Language with the same resource bindings as the engine. On Linux, install `glslc` on PATH or provide Fieldwork’s `.sdk/bin/glslc`.
 
@@ -270,7 +272,10 @@ Grenville’s scripted players use Fieldwork action IDs. A press, release or tap
 - `zig build test-network` runs a host and one guest. Use `zig build test-network -- 2 --continuity --threaded` to exercise reconnects. The co-op and editor scripts use Python 3. The networking tests use OpenSSL to create temporary loopback certificates.
 - `zig build reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
 - `zig build test` validates every rig, checks headless recording of every effect kind, runs deterministic game checks with both physics modes and completes the five-wave defense.
-- When adding effects, use `cue` or `effect` for one-shot events, including silent ones. Use `ambient_tick` for continuous emitters. Record any new emitter state or animation clocks in `gren_match_sample` and restore them in `display_frame`. Keep the history windows long enough for the longest particle or decal. Add a case to `compare_effects` in `tests/replay.c`. Run `zig build test-replay` and `zig build test-recording` to compare live and replay output, including paused seeks and camera changes.
+- Run `zig build test-replay-contract` for the ownership audit, relocation, damage checks, private continuation, solo and hosted review and offscreen image tests. Inspect `zig-out/replay-contract.json`. Run `zig build world-schema` to save the generated field list and pass `-Dworld-baseline=/path/to/previous.schema` to the contract target to compare revisions.
+- Keep gameplay decisions and lasting visual state in `Simulation`. A shield timer such as `Player.shield` already reaches the viewer from the ordinary C field. Draw its glow from the recorded clock and test before and after expiry. Use `cue` or `effect` for one-shot events, including silent ones. Use `ambient_tick` for continuous emitters. Extend `compare_effects` in `tests/replay.c` for new behavior. The fixture compares live and cold submissions and checks another player's inventory. No entity marker, editor catalog change or separate replay writer is required.
+- The shot test seeks back to a paused first-person view, compares scene submissions and reads the offscreen image before UI. Less than 1% of pixels may change by more than 12 summed RGB levels. Disabling just the muzzle point light must darken at least 32 pixels by more than 12 summed levels. The contract saves the reference, actual and difference images next to the JSON report on pixel failure. Headless and offscreen tests check distinct paths.
+- Run `FW_CONTRACT_TICKS=18000 zig build test-world` for five minutes of synthetic movement with one and ten players. The report includes capture time, writer CPU, reserved memory, queue high-water mark, file size, open time and random-seek latency. The driver waits when the queue exceeds 48 ticks so it can test the full duration without pacing the run in real time. Combat, debris and fresh effects increase the amount of changed data.
 - `SDL_AUDIODRIVER=dummy zig-out/bin/grenville --test --threaded` includes the full-pool stress check. It reports median and p95 component read times and the cost of creating and retiring 408 transient entities. Run in ReleaseFast for timings.
 - `zig build test-recording` runs direct loopback recording, offline host verification, guest exclusion, checkpoint rotation with a pending purchase, backward seeking, safe crash recovery and visual match review. Offscreen players switch cameras, fly while paused and seek independently. The test checks results and replay navigation after a win, defeat and manual end, a rematch on the same listener and offline playback after a simulated room failure. It uses OpenSSL 3 for disposable localhost certificates. Set `OPENSSL` to select the executable.
 - `zig build test-replay` runs the console and worker physics offscreen. It checks solo results and reopening the same replay after a manual end, defeat and victory, switching to a teammate, rematches and private playback across results. It exercises remapping, backwards and forwards solo rewind, F12 ruler dragging, stepping and clip playback after resuming. It restores live match records, owner IDs and transient slots across quickload and world relocation. It uses a temporary profile and map, checks playback in a fresh process, rejects damaged or incompatible recordings and recovers an interrupted update after a deliberate abort in a child process.
@@ -324,11 +329,11 @@ The inspector uses each character’s soft stops and drives. Robot previews and 
 
 Each foot has a flat collider from heel to toe and a hinge that lets the ankle flex forward and back. Click a foot in **Select limb** mode to adjust its ankle. The inspector, fallen robots and downed survivors share the same thirteen bodies, six ball joints and six hinges.
 
-[falls.c](src/falls.c) manages up to 128 simultaneous falls for 3.5 seconds each, independent of the 40 live enemy slots. It gives expired slots priority, then reuses the oldest sleeping body. When all slots are busy, the kill still grants its score and core. A corpse has no gameplay ID and cannot affect navigation, shots or the player's collision body. Drones keep their flight behavior.
+[falls.c](src/falls.c) manages up to 128 simultaneous falls for 3.5 seconds each, independent of the 40 live enemy slots. It reuses expired slots in order so a host with no renderer makes the same decisions as a graphical host. When all slots are busy, the kill still grants its score and core. A corpse has no gameplay ID and cannot affect navigation, shots or the player's collision body. Drones keep their flight behavior.
 
-Guests receive redundant, versioned release events. Match release 6 stores two exact rows per fall and uses separate IDs for positional sounds. When a frame fills up, it keeps all actors, items and falls, then the most recent sounds that fit. Match review still reads releases 1–5. On seek Grenville reconstructs the fall from the release pose and impact. Collisions between limbs can differ from live play. A private replay additionally verifies the authoritative survivor bodies.
+Guests receive redundant, versioned release events. Match release 8 records the full fall table and effect history in the generated world. On seek, an isolated solver reconstructs the active robot falls from their release poses and impacts. Contacts with earlier, expired bodies may differ. The legacy reader still understands releases 1–7, including the two layouts of releases 3 and 4.
 
-Downed survivors use the host's physics world, even on a headless host. All avatars use the skeleton in `assets/actor00.glb` for authoritative motion. Keep all ten survivor GLBs with the server. Each avatar uses the physical settings in its own file. Limbs share a collision layer with each other and the lodge. They cannot push upright players or furniture and cannot receive additional hits. The projected pelvis sets the downed camera and revive location. Guests and match review use this position with the downed animation. A successful revive requires standing room, restores the upright controller once and blends the physical pose into animation over 24 ticks.
+Downed survivors use the host's physics world, even on a headless host. All avatars use the skeleton in `assets/actor00.glb` for authoritative motion. Keep all ten survivor GLBs with the server. Each avatar uses the physical settings in its own file. Limbs share a collision layer with each other and the lodge. They cannot push upright players or furniture and cannot receive additional hits. The projected pelvis sets the downed camera and revive location. Live guests use this position with the downed animation. Match review restores all 13 solved limb transforms and the rig pose from each published tick, including the recovery blend. Private replay also verifies the authoritative physics bodies. A successful revive requires standing room, restores the upright controller once and blends the physical pose into animation over 24 ticks.
 
 Fieldwork solves the 50-joint full-body rigs and a separate 62-joint first-person arm rig. Grenville blends motion by movement direction and speed, then layers upper-body actions and finger grips. Robot gear follows the solved skeleton. The first-person rig also handles the axe, punches, frag and smoke grenades, Molotovs, apples and cores.
 

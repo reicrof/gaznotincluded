@@ -1,4 +1,5 @@
 #include "grenville.h"
+#include "fieldwork_world.h"
 #define CHECK(x)                                                                          \
    do                                                                                     \
    {                                                                                      \
@@ -11,19 +12,20 @@
       g->checks++;                                                                        \
    } while (0)
 // Standalone math and wire checks have no game runtime to supply a level.
-App *test_app(void)
+App *test_app(fw_alloc_t *frame)
 {
-   typedef struct { App host; Simulation sim; } Fixture;
-   Fixture *f = calloc(1, sizeof *f);
+   typedef struct { App host; Level level; } Fixture;
+   Fixture *f = fw_alloc_push_struct(frame, Fixture);
    if (!f)
       return NULL;
-   f->host.sim = &f->sim;
+   f->host.level = &f->level;
+   f->host.sim = &f->level.sim;
    return &f->host;
 }
 
-static bool weapon_motion_checks(void)
+static bool weapon_motion_checks(fw_alloc_t *frame)
 {
-   App *app = test_app();
+   App *app = test_app(frame);
    if (!app)
       return false;
    Player *p = self(app);
@@ -66,7 +68,6 @@ static bool weapon_motion_checks(void)
    p->gear[0] = equip(AXE);
    hands_tick(app, true);
    ok &= len(s->offset) == 0 && len(s->velocity) == 0;
-   free(app);
    return ok;
 }
 
@@ -79,9 +80,9 @@ static void aim(Player *p, V target)
 }
 // The normal headless test must catch a missing capture even on machines
 // without a GPU, mixer or multiplayer test setup.
-static bool effect_checks(void)
+static bool effect_checks(fw_alloc_t *frame)
 {
-   App *host = test_app();
+   App *host = test_app(frame);
    if (!host)
       return false;
    host->opts.headless = true;
@@ -91,16 +92,17 @@ static bool effect_checks(void)
       effect(host, (Effect){at, up(1), kind, kind ? -1 : S_PICKUP, 0});
    fw_match_sample_t sample = {0};
    gren_match_sample(&game, &sample);
+   Simulation recorded;
    unsigned found = 0;
-   for (unsigned i = 0; i < sample.count && found < FX_COUNT; ++i)
-   {
-      const fw_match_pose_t *p = sample.poses + i;
-      if (match_effect_pose(p, found) && p->position.x == at.x && p->pitch == 1)
-         ++found;
-   }
+   if (fw_shared_decode(&recorded, sample.world, sample.world_bytes))
+      for (unsigned i = 0; i < recorded.nextCue; ++i)
+      {
+         const Effect *e = &recorded.cues[i].effect;
+         if ((unsigned)e->kind == found && e->a.x == at.x && e->b.y == 1)
+            ++found;
+      }
    reset_cues(host);
-   bool ok = found == FX_COUNT && !host->nextCue;
-   free(host);
+   bool ok = found == FX_COUNT && !host->sim->nextCue;
    return ok;
 }
 
@@ -108,8 +110,9 @@ static bool effect_checks(void)
 // A partial magazine skips the rack. A second shell keeps the hinge open.
 static void sound_checks(App *g)
 {
+   fw_alloc_t *frame = g->game->frame;
    // Check the host's recorded contacts without requiring an audio device.
-   App *host = test_app();
+   App *host = test_app(frame);
    CHECK(host);
    Gait *stride = host->sim->gait;
    self(host)->in = self(host)->hp = 1;
@@ -119,14 +122,14 @@ static void sound_checks(App *g)
       self(host)->pos = v(0, 1, i < 2 ? 0 : 26);
       *stride = (Gait){.landing = .24f, .weight = 1, .stride = PI};
       movement_sound(host, host);
-      CHECK(host->nextCue == (unsigned)i + 1 && host->cues[i].effect.sound == land[i]);
+      CHECK(host->sim->nextCue == (unsigned)i + 1 && host->sim->cues[i].effect.sound == land[i]);
       stride->stride = 0;
       stride->landing -= DT;
       movement_sound(host, host);
-      CHECK(host->nextCue == (unsigned)i + 1);
+      CHECK(host->sim->nextCue == (unsigned)i + 1);
    }
    // Fill every actor, item and fall slot, then wrap the sound ring.
-   // The frame must keep both rows of every fall and the newest cues.
+   // All active falls and the newest cues must reach the decoded record.
    Match *m = &host->sim->m;
    for (int i = 0; i < MAXP; ++i)
       m->player[i].in = 1;
@@ -135,28 +138,18 @@ static void sound_checks(App *g)
    for (int i = 0; i < DROPS; ++i)
       m->loot[i].gear.type = PISTOL;
    for (int i = 0; i < FIELDS; ++i)
-   {
-      m->area[i].type = FIRE;
-      host->tails[i] = (FieldTail){v(i, 0, 0), SMOKE, m->ticks};
-   }
+      m->area[i].type = 1;
    for (int i = 0; i < FALLS; ++i)
       host->sim->falls[i] = (RobotFall){.serial = i + 2, .slot = ENEMIES - 1, .kind = DRONE - 1};
    for (int i = 0; i < CUE_HISTORY; ++i)
       record_sound(host, S_M1911, v(i, 0, 0));
    fw_match_sample_t sample = {0};
    gren_match_sample(&(fw_game_t){.state = host}, &sample);
-   CHECK(sample.count == FW_MATCH_POSES && sample.poses[sample.count - 1].position.x == CUE_HISTORY - 1);
-   bool unique = true;
-   unsigned rows = 0, cues = 0;
-   for (unsigned i = 0; i < sample.count; ++i)
-   {
-      rows += sample.poses[i].generation >= 2;
-      cues += match_effect_pose(sample.poses + i, FX_NONE);
-      for (unsigned j = 0; j < i; ++j)
-         unique &= sample.poses[j].id != sample.poses[i].id;
-   }
-   CHECK(unique && rows == 2 * FALLS && cues >= 64);
-   free(host);
+   Simulation *decoded = fw_alloc_push_struct(g->game->frame, Simulation);
+   CHECK(fw_shared_decode(decoded, sample.world, sample.world_bytes) && sample.count == MAXP);
+   CHECK(decoded->cues[(decoded->nextCue - 1) % CUE_HISTORY].effect.a.x == CUE_HISTORY - 1);
+   for (int i = 0; i < FALLS; ++i)
+      CHECK(decoded->falls[i].serial == (unsigned)i + 2);
    bool used[SOUNDS] = {0};
    for (int gun = PISTOL; gun <= FIELD; ++gun)
    {
@@ -285,7 +278,7 @@ static void audio_checks(App *g)
    guest_acoustics(g, false);
    g->sim->m.bike = (Quad){.pos = {0, .56f, 21}};
    sound(g);
-   fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
+   fw_audio_configure_occlusion(g->audio, g->level->world, NULL);
    printf("All %d audio assets, HRTF, ambience layers and guest occlusion passed\n", SOUNDS);
 }
 
@@ -316,7 +309,7 @@ static bool grid_matches(App *g, bool on)
           len(sub(sources[i].position, p->position)) > .00001f)
          return false;
    }
-   const Lodge *l = &g->sim->lodge;
+   const Lodge *l = &g->level->lodge;
    for (int j = 0; j < l->nl; ++j)
    {
       int i = l->lights[j].source;
@@ -391,7 +384,7 @@ static bool match_records(const App *g)
    {
       Id id = fw_entity_find_authored(g->reg, (fw_placement_id_t){1}, g->map->propIds[i]);
       fw_entity_ref_t ref = fw_entity_lookup(g->reg, id);
-      if (id.value != s->furn[i].id.value || ref.object != &s->furn[i] || !!ref.body == g->guest)
+      if (id.value != g->level->furn[i].id.value || ref.object != &g->level->furn[i] || !!ref.body == g->guest)
          return false;
    }
    return true;
@@ -453,7 +446,7 @@ static void pool_checks(App *g)
          for (unsigned i = 0; i < n; ++i)
          {
             spare[i] = i < LIMB_CAPACITY ?
-                fw_entity_register_in(g->reg, s->group, s->downed[i / LIMBS].bodies + i % LIMBS, ENTITY_LIMB) :
+                fw_entity_register_in(g->reg, s->group, g->level->downed[i / LIMBS].bodies + i % LIMBS, ENTITY_LIMB) :
                 fw_entity_register_in(g->reg, s->group, s->m.player + (i - LIMB_CAPACITY) + 1, ENTITY_PLAYER);
             CHECK(spare[i].value);
          }
@@ -518,8 +511,8 @@ static void furniture_checks(App *g)
    p->role = ASSAULT;
    p->pos = v(0, .9, 2);
    // Switching between two nearby targets must restart the grab timer.
-   fw_entity_teleport(g->reg, g->sim->furn[1].id, v(-.5, .54, .66), &ZERO);
-   fw_entity_teleport(g->reg, g->sim->furn[2].id, v(.5, .54, .66), &ZERO);
+   fw_entity_teleport(g->reg, g->level->furn[1].id, v(-.5, .54, .66), &ZERO);
+   fw_entity_teleport(g->reg, g->level->furn[2].id, v(.5, .54, .66), &ZERO);
    sync_props(g);
    p->pos = v(0, .9, 2);
    g->sim->cmd[0] = g->sim->cmd[1] = (Cmd){.use = 1};
@@ -535,7 +528,7 @@ static void furniture_checks(App *g)
    CHECK(p->hold == 3);
    sync_actors(g);
    const PlayerLinks *links = player_links(g, 0);
-   CHECK(links && links->carried.value == g->sim->furn[2].id.value);
+   CHECK(links && links->carried.value == g->level->furn[2].id.value);
    mate->pos = p->pos;
    mate->yaw = p->yaw;
    mate->pitch = p->pitch;
@@ -543,7 +536,7 @@ static void furniture_checks(App *g)
       interact(g, 1);
    CHECK(!mate->hold);
    // Publish the grab impulse before calculating the throw, as in a live tick.
-   fw_physics_step(g->sim->world);
+   fw_physics_step(g->level->world);
    sync_props(g);
    p->pos = v(0, .9, 2);
    p->throwTime = .45f;
@@ -551,8 +544,8 @@ static void furniture_checks(App *g)
    g->sim->cmd[0].actions = DROP;
    interact(g, 0);
    CHECK(!p->hold && held(p)->type == PISTOL);
-   fw_physics_step(g->sim->world);
-   V velocity = fw_entity_velocity(g->reg, g->sim->furn[2].id);
+   fw_physics_step(g->level->world);
+   V velocity = fw_entity_velocity(g->reg, g->level->furn[2].id);
    printf("Chair speed %.3f\n", len(velocity));
    CHECK(len(velocity) > 2 && len(velocity) <= 8.001f);
    *m = original;
@@ -637,12 +630,12 @@ static void vehicle_checks(App *g)
    mate->pos = add(p->pos, v(0, 0, 1.25));
    aim(mate, add(p->pos, up(-.49)));
    g->sim->cmd[1].actions = USE;
-   fw_entity_teleport(g->reg, g->sim->furn[35].id, add(p->pos, v(.44, .5, 0)), &ZERO);
+   fw_entity_teleport(g->reg, g->level->furn[35].id, add(p->pos, v(.44, .5, 0)), &ZERO);
    sync_props(g);
    mate->pos = add(p->pos, v(0, 0, 1.25));
    interact(g, 1);
-   CHECK(!p->hp && !g->sim->recovery[0] && g->sim->downed[0].count == LIMBS);
-   fw_entity_teleport(g->reg, g->sim->furn[35].id, g->sim->furn[35].pos, &ZERO);
+   CHECK(!p->hp && !g->sim->recovery[0] && g->level->downed[0].count == LIMBS);
+   fw_entity_teleport(g->reg, g->level->furn[35].id, g->level->furn[35].pos, &ZERO);
    sync_props(g);
    mate->pos = add(p->pos, v(0, 0, 1.25));
    interact(g, 1);
@@ -658,7 +651,7 @@ static void vehicle_checks(App *g)
    q->seats[0] = 1;
    p->pos = seat_pos(q, 0);
    damage_player(g, 0, 10, q->pos);
-   CHECK(g->sim->downed[0].count == LIMBS);
+   CHECK(g->level->downed[0].count == LIMBS);
    CHECK(!p->hp && p->pos.y < 1 && p->pos.z < 10 && standing_space(g, &p->pos, 0));
    g->sim->cmd[1] = (Cmd){0};
    *m = original;
@@ -782,11 +775,11 @@ static void inventory_checks(App *g)
    c->actions = USE;
    interact(g, 0);
    CHECK(mate->hp == 3 && mate->shield == 2);
-   CHECK(g->sim->recovery[1] == RECOVERY_TICKS && g->sim->downed[1].count == LIMBS);
+   CHECK(g->sim->recovery[1] == RECOVERY_TICKS && g->level->downed[1].count == LIMBS);
    for (int t = 0; t < RECOVERY_TICKS; t++)
       sync_survivors(g);
    drain_removals(g);
-   CHECK(!g->sim->recovery[1] && !g->sim->downed[1].count);
+   CHECK(!g->sim->recovery[1] && !g->level->downed[1].count);
    damage_player(g, 1, 5, p->pos);
    CHECK(mate->hp == 3);
    V pos = v(-.5, .27, 1.38);
@@ -848,7 +841,7 @@ static void inventory_checks(App *g)
    hands_tick(g, true);
    CHECK(p->hp == 4.5 && !p->gear[0].type && !g->sim->view.hands.release);
    V location = m->prop[1].pos;
-   fw_body_t *b = body(g, g->sim->furn[1].id);
+   fw_body_t *b = body(g, g->level->furn[1].id);
    CHECK(fw_body_mass(b) > 0 && fw_body_push(b, v(.18, .12, .3), add(location, up(.22))));
    CHECK(!fw_body_push(b, v(NAN, 0, 0), location));
    for (int gun = PISTOL; gun <= FIELD; gun++)
@@ -1101,7 +1094,7 @@ static void enemy_checks(App *g)
 
    // Let an actual table settle across the south opening. A walker
    // must make it around the lodge to the remaining north entrance.
-   fw_entity_teleport(g->reg, g->sim->furn[0].id, v(0, .42, 15), &ZERO);
+   fw_entity_teleport(g->reg, g->level->furn[0].id, v(0, .42, 15), &ZERO);
    sync_props(g);
    for (int i = 0; i < 45; i++)
       paths(g);
@@ -1125,7 +1118,7 @@ static void enemy_checks(App *g)
    CHECK(north && len(sub(r->pos, goal)) <= 1);
    // Barricade the other door too. An approach from off-axis has to
    // reach a real opening and apply force to the furniture.
-   fw_entity_teleport(g->reg, g->sim->furn[5].id, v(0, .42, -15), &ZERO);
+   fw_entity_teleport(g->reg, g->level->furn[5].id, v(0, .42, -15), &ZERO);
    sync_props(g);
    for (int i = 0; i < 45; i++)
       paths(g);
@@ -1138,8 +1131,8 @@ static void enemy_checks(App *g)
       pursue(g, r, goal, 1);
    }
    CHECK(g->sim->nextFx > contact && r->pos.z > 15.5f && fabsf(r->pos.x) < 1.2f);
-   fw_entity_teleport(g->reg, g->sim->furn[5].id, g->sim->furn[5].pos, &ZERO);
-   fw_entity_teleport(g->reg, g->sim->furn[0].id, g->sim->furn[0].pos, &ZERO);
+   fw_entity_teleport(g->reg, g->level->furn[5].id, g->level->furn[5].pos, &ZERO);
+   fw_entity_teleport(g->reg, g->level->furn[0].id, g->level->furn[0].pos, &ZERO);
    sync_props(g);
    *r = (Robot){.kind = HEAVY, .hp = 12, .pos = {0, 1.35, 19}};
    for (int i = 0; i < 360; i++)
@@ -1274,8 +1267,8 @@ void test_tick(App *g)
       {
          case 1:
             m->player[1] = (Player){.in = 1, .joined = 1, .ready = 1};
-            g->sim->local.role = SUPPORT;
-            g->sim->local.actions = GO;
+            g->input.local.role = SUPPORT;
+            g->input.local.actions = GO;
             break;
          case 3:
             furniture_checks(g);
@@ -1285,29 +1278,29 @@ void test_tick(App *g)
             inventory_checks(g);
             break;
          case 4:
-            CHECK(len(fw_body_velocity_at(body(g, g->sim->furn[1].id), m->prop[1].pos)) > .01f);
+            CHECK(len(fw_body_velocity_at(body(g, g->level->furn[1].id), m->prop[1].pos)) > .01f);
             m->phase = LOSS;
-            g->sim->local.actions = STOP;
+            g->input.local.actions = STOP;
             break;
          case 5:
-            CHECK(m->phase == LOBBY && !g->sim->world && !g->sim->group.value);
+            CHECK(m->phase == LOBBY && !g->level->world && !g->sim->group.value);
             CHECK(fw_entity_registry_available(g->reg) == ENTITY_CAPACITY - LAMP_COUNT - 1);
             m->player[1] = (Player){0};
-            g->sim->local.actions = FREE | TOOL;
+            g->input.local.actions = FREE | TOOL;
             break;
          case 6:
             CHECK(m->debug && m->bots == 1);
             m->bots = 9;
-            g->sim->local.actions = GO;
+            g->input.local.actions = GO;
             break;
          case 7:
-            CHECK(m->count == 10 && m->bots == 9 && g->sim->lodge.doors == 4 && g->sim->lodge.windows == 6);
-            g->sim->debugCmd = 1;
+            CHECK(m->count == 10 && m->bots == 9 && g->level->lodge.doors == 4 && g->level->lodge.windows == 6);
+            g->input.debugCmd = 1;
             break;
          case 8:
             damage_player(g, 0, 99, ZERO);
             CHECK(p->hp == 6);
-            g->sim->debugCmd = 3;
+            g->input.debugCmd = 3;
             break;
          case 9:
             CHECK(m->phase == WAVE && left(g) == 20);
@@ -1332,10 +1325,10 @@ void test_tick(App *g)
       {
          grid_checks(g);
          CHECK(network_checks(g));
-         CHECK(weapon_motion_checks());
-         CHECK(effect_checks());
+         CHECK(weapon_motion_checks(g->game->frame));
+         CHECK(effect_checks(g->game->frame));
          sound_checks(g);
-         CHECK(check_sights());
+         CHECK(check_sights(g->game->frame));
          for (int library = 0; library < 2; library++)
          {
             size_t n;
@@ -1352,7 +1345,7 @@ void test_tick(App *g)
          for (int i = 1; i <= 10; i++)
          {
             build_lodge(g, i);
-            CHECK(g->sim->lodge.doors == (i <= 3 ? 2 : i <= 6 ? 3 : 4));
+            CHECK(g->level->lodge.doors == (i <= 3 ? 2 : i <= 6 ? 3 : 4));
          }
          for (int i = 1; i <= FIELD; i++)
          {
@@ -1362,17 +1355,17 @@ void test_tick(App *g)
             reload_done(p, &w);
             CHECK(w.ammo == item[i].cap);
          }
-         g->sim->local.actions = GO;
-         g->sim->local.waves = 2;
+         g->input.local.actions = GO;
+         g->input.local.waves = 2;
          break;
       }
       case 2:
-         CHECK(g->sim->world && m->phase == PREP && p->hp == 6 && held(p)->type == PISTOL);
+         CHECK(g->level->world && m->phase == PREP && p->hp == 6 && held(p)->type == PISTOL);
          pool_checks(g);
          const char *driver = getenv("SDL_AUDIODRIVER");
          if (driver && !strcmp(driver, "dummy"))
             audio_checks(g);
-         printf("Lodge %d walls, %d boxes, %d meshes\n", g->sim->lodge.ns, g->sim->lodge.n, g->sim->lodge.nm);
+         printf("Lodge %d walls, %d boxes, %d meshes\n", g->level->lodge.ns, g->level->lodge.n, g->level->lodge.nm);
          for (int sign = -1; sign <= 1; sign += 2)
          {
             CHECK(clear(g, v(0, 1.43, sign * 18.2), v(0, 1.43, sign * 14.2)));
@@ -1447,12 +1440,12 @@ void test_tick(App *g)
          break;
       case 311:
          CHECK(m->phase == WIN);
-         g->sim->local.actions = STOP;
+         g->input.local.actions = STOP;
          break;
       case 312:
-         CHECK(!g->sim->world && m->phase == LOBBY);
-         g->sim->local.role = ENGINEER;
-         g->sim->local.actions = GO;
+         CHECK(!g->level->world && m->phase == LOBBY);
+         g->input.local.role = ENGINEER;
+         g->input.local.actions = GO;
          break;
       case 315:
          CHECK(held(p)->type == FIELD && m->run == 2);
@@ -1460,10 +1453,10 @@ void test_tick(App *g)
          break;
       case 316:
          CHECK(m->phase == LOSS);
-         g->sim->local.actions = STOP;
+         g->input.local.actions = STOP;
          break;
       case 317:
-         g->sim->local.actions = GO;
+         g->input.local.actions = GO;
          break;
       case 318:
          begin_wave(g);
@@ -1473,7 +1466,7 @@ void test_tick(App *g)
          {
             printf("Contact robots reached the spawn and knocked out the player in %.1fs\n", m->ticks * DT);
             CHECK(m->ticks > 420);
-            g->sim->local.actions = STOP;
+            g->input.local.actions = STOP;
             g->testStart = g->sim->now;
          }
          else if (g->sim->now > 318 && !(g->sim->now % 600))
@@ -1500,7 +1493,7 @@ void defense_check(App *g)
    Player *p = &m->player[0];
    if (m->phase == LOBBY)
    {
-      g->sim->local.actions = GO;
+      g->input.local.actions = GO;
       return;
    }
    if (m->phase == WIN)
@@ -1580,7 +1573,7 @@ void continuity_check(App *g)
    CHECK(g->sim->now < 3600);
    if (m->phase && p->joined)
    {
-      const fw_player_t *first = fw_player_at(&g->sim->players.roster, 1);
+      const fw_player_t *first = fw_player_at(&g->input.players.roster, 1);
       CHECK(first);
       if (!g->testPlayer)
          g->testPlayer = first->id;
@@ -1594,23 +1587,23 @@ void continuity_check(App *g)
       if (g->testStart)
       {
          unsigned t = g->sim->now - g->testStart;
-         if (g->sim->me == 2 && t == 35)
+         if (g->input.me == 2 && t == 35)
             CHECK(fw_game_release(g->game, TOSS));
          if (t > 70)
          {
-            CHECK(held(self(g))->type == (g->sim->me == 1 ? EMPTY : PISTOL) && m->bike.pos.x > 2.f);
+            CHECK(held(self(g))->type == (g->input.me == 1 ? EMPTY : PISTOL) && m->bike.pos.x > 2.f);
             fw_game_exit(g->game, 0);
          }
          return;
       }
       if (!g->connected)
          return;
-      CHECK(m->count == 1 && g->sim->lodge.doors == 2);
+      CHECK(m->count == 1 && g->level->lodge.doors == 2);
       // Neither guest repairs the grid. A late join or resume must apply
       // the original outage, even if the guest missed the transition.
       CHECK(g->sim->grid.powered == (m->ticks < 300));
       CHECK(m->powerTick == (m->ticks < 300 ? 0u : 300u));
-      if (g->sim->me == 1 && m->phase == WAVE && p->hp && !g->coopSteps)
+      if (g->input.me == 1 && m->phase == WAVE && p->hp && !g->coopSteps)
       {
          CHECK(fw_game_tap(g->game, FIRE_GUN));
          g->coopSteps = 1;
@@ -1620,10 +1613,10 @@ void continuity_check(App *g)
          CHECK(match_records(g));
          Player *local = self(g);
          CHECK(local->role == SUPPORT && held(local)->type == PISTOL);
-         CHECK(local->shots == (g->sim->me == 1) && local->kills == (g->sim->me == 1));
-         CHECK(held(local)->ammo == (g->sim->me == 1 ? 6 : 7));
-         CHECK((local->gear[2].type == APPLE) == (g->sim->me == 1));
-         if (g->sim->me == 1)
+         CHECK(local->shots == (g->input.me == 1) && local->kills == (g->input.me == 1));
+         CHECK(held(local)->ammo == (g->input.me == 1 ? 6 : 7));
+         CHECK((local->gear[2].type == APPLE) == (g->input.me == 1));
+         if (g->input.me == 1)
          {
             face(g, m->player[0].pos);
             CHECK(fw_game_tap(g->game, DISCARD));
@@ -1644,7 +1637,7 @@ void continuity_check(App *g)
    }
    if (m->phase == LOBBY)
    {
-      g->sim->local.actions = GO;
+      g->input.local.actions = GO;
       return;
    }
    if (m->phase == PREP)
@@ -1656,7 +1649,7 @@ void continuity_check(App *g)
    }
    // The interact edge arrives before this update. Check the revive or
    // pickup after the host has actually simulated the command.
-   if (g->sim->local.actions & USE)
+   if (g->input.local.actions & USE)
       return;
    // Check the inventory through the shove while this player owns the
    // seat. A final departure must destroy it, unlike a reservation.
@@ -1685,7 +1678,7 @@ void continuity_check(App *g)
       case 5:
          if (!p->in)
          {
-            const fw_player_t *reserved = fw_player_at(&g->sim->players.roster, 1);
+            const fw_player_t *reserved = fw_player_at(&g->input.players.roster, 1);
             CHECK(!p->seat && !p->hold && reserved && (reserved->flags & FW_PLAYER_RESERVED));
             printf("Reservation %d active\n", g->coopSteps == 2 ? 1 : 2);
             g->coopSteps++;
@@ -1723,8 +1716,8 @@ void continuity_check(App *g)
          // Make room for the returning guest's partially spent pistol.
          m->player[0].gear[0] = equip(AXE);
          CHECK(match_records(g));
-         const fw_player_t *late = fw_player_at(&g->sim->players.roster, 2);
-         CHECK(late && late->id != g->testPlayer && late->id != g->sim->players.local);
+         const fw_player_t *late = fw_player_at(&g->input.players.roster, 2);
+         CHECK(late && late->id != g->testPlayer && late->id != g->input.players.local);
          CHECK(fresh->hp == 6 && held(fresh)->ammo == 7 && !fresh->kills && !fresh->gear[2].type);
          printf("Result continuity wave=1 players=3 resumed=1 fresh=1\n");
          g->testStart = g->sim->now;
@@ -1776,7 +1769,7 @@ static void interaction_check(App *g)
       }
       if (t == 140)
       {
-         CHECK(m->player[0].hp == 3 && g->sim->menu == GAME);
+         CHECK(m->player[0].hp == 3 && g->input.menu == GAME);
          fw_entity_teleport(g->reg, g->sim->pawn[1], v(1.3, .92, 21), &ZERO);
       }
       // Publish a ride prompt, then move the ATV before the guest's press can arrive.
@@ -1818,7 +1811,7 @@ static void interaction_check(App *g)
             CHECK(fw_game_tap(g->game, INTERACT));
             break;
          case 1:
-            CHECK(g->sim->menu == GAME);
+            CHECK(g->input.menu == GAME);
             if (m->player[0].hp != 3)
                return;
             face(g, g->map->controls[CONTROL_STORE]);
@@ -1828,7 +1821,7 @@ static void interaction_check(App *g)
             g->testStart = g->sim->now;
             break;
          case 2:
-            if (g->sim->menu != SHOP)
+            if (g->input.menu != SHOP)
                return;
             CHECK(g->sim->now - g->testStart > 1); // Waited for host confirmation.
             go(g, GAME);
@@ -1902,7 +1895,7 @@ void coop_check(App *g)
       {
          if (!p->ready && g->readyRun != m->run + 1)
          {
-            g->sim->local.actions |= READY;
+            g->input.local.actions |= READY;
             g->readyRun = m->run + 1;
          }
       }
@@ -1918,7 +1911,7 @@ void coop_check(App *g)
          for (int i = 1; i < MAXP; i++)
             n += m->player[i].in && m->player[i].ready;
          if (n == g->opts.clients)
-            g->sim->local.actions |= GO;
+            g->input.local.actions |= GO;
       }
       return;
    }
@@ -1933,7 +1926,7 @@ void coop_check(App *g)
       CHECK(m->run == 1 ? m->phase == WIN && m->wave == 5 : m->phase == LOSS);
       // The guest exits on the second result. Its live ID can disappear
       // before or after the host observes the first results tick.
-      if (!g->guest && m->run == 2 && !fw_player_at(&g->sim->players.roster, 1))
+      if (!g->guest && m->run == 2 && !fw_player_at(&g->input.players.roster, 1))
       {
          CHECK(!m->player[1].in && m->player[1].joined);
          CHECK(match_records(g));
@@ -1972,7 +1965,7 @@ void coop_check(App *g)
       if (!g->guest && g->sim->now - g->testStart > 75)
       {
          if (m->run == 1)
-            g->sim->local.actions |= STOP;
+            g->input.local.actions |= STOP;
          else
             fw_game_exit(g->game, 0);
          g->testStart = 0;
@@ -2013,7 +2006,7 @@ void coop_check(App *g)
          if (t == 130)
          {
             CHECK(p->hp == 3);
-            fw_entity_teleport(g->reg, g->sim->furn[1].id, v(3.45, .51, -2.34), &ZERO);
+            fw_entity_teleport(g->reg, g->level->furn[1].id, v(3.45, .51, -2.34), &ZERO);
          }
          // Observe the actual impact, independent of friction or the chair settling.
          if (t > 140 && m->player[1].shots)
@@ -2024,19 +2017,19 @@ void coop_check(App *g)
          {
             CHECK(m->player[1].shots == 1);
             CHECK(g->coopSteps & 8);
-            fw_entity_teleport(g->reg, g->sim->furn[1].id, g->sim->furn[1].pos, &ZERO);
+            fw_entity_teleport(g->reg, g->level->furn[1].id, g->level->furn[1].pos, &ZERO);
             fw_entity_teleport(g->reg, g->sim->pawn[0], v(-1.8, .91, 2), &ZERO);
             fw_entity_teleport(g->reg, g->sim->pawn[1], v(-.87, .91, 2), &ZERO);
             printf("Guest purchase, revive and chair shot passed\n");
             m->clock = 1;
          }
       }
-      else if (g->sim->me == 1)
+      else if (g->input.me == 1)
       {
          if (t >= 20 && t < 65 && !(g->coopSteps & 1))
          {
             face(g, g->map->controls[CONTROL_STORE]);
-            g->sim->local.buy = FRAG;
+            g->input.local.buy = FRAG;
             g->coopSteps |= 1;
          }
          if (t >= 80 && t < 130 && !(g->coopSteps & 2))

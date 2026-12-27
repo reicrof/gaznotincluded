@@ -4,7 +4,7 @@ static void name_player(App *g, int i)
 {
    char name[FW_PLAYER_NAME];
    snprintf(name, sizeof name, "%02d %s", i + 1, faces[g->sim->m.player[i].avatar]);
-   fw_player_set_name(&g->sim->players, i, name);
+   fw_player_set_name(&g->input.players, i, name);
 }
 
 void lobby(App *g)
@@ -13,21 +13,21 @@ void lobby(App *g)
    memset(g->sim->round, 0, sizeof g->sim->round);
    g->sim->lastSpawn = 0;
    fw_decals_clear(g->game->level);
-   fw_players_clear_bots(&g->sim->players);
+   fw_players_clear_bots(&g->input.players);
    Player old[MAXP];
    Match *m = &g->sim->m;
    memcpy(old, m->player, sizeof old);
    unsigned id = m->run;
-   *m = (Match){.waves = g->sim->local.waves, .run = id, .debug = m->debug};
+   *m = (Match){.waves = g->input.local.waves, .run = id, .debug = m->debug};
    for (int i = 0; i < MAXP; i++)
    {
-      const fw_player_t *player = fw_player_at(&g->sim->players.roster, i);
+      const fw_player_t *player = fw_player_at(&g->input.players.roster, i);
       if (!player || (player->flags & FW_PLAYER_RESERVED))
          continue;
-      bool local = player->id == g->sim->players.local;
+      bool local = player->id == g->input.players.local;
       m->player[i] = (Player){.in = 1, .joined = 1,
-          .role = local ? g->sim->local.role : old[i].role,
-          .avatar = local ? g->sim->local.avatar : old[i].avatar};
+          .role = local ? g->input.local.role : old[i].role,
+          .avatar = local ? g->input.local.avatar : old[i].avatar};
       name_player(g, i);
    }
    update_lock(g);
@@ -91,7 +91,7 @@ bool arrive(App *g, int i, bool returning)
          *p = previous;
          return false;
       }
-      g->teleports |= 1u << i;
+      g->sim->teleports |= 1u << i;
       gren_mark(g, MARK_SPAWN, CREW + i, p->generation, p->pos);
       memset(g->mp.pages, 0, sizeof g->mp.pages);
    }
@@ -108,7 +108,7 @@ void start(App *g)
    int remaining = m->debug ? m->bots : 0;
    while (remaining-- > 0)
    {
-      const fw_player_t *bot = fw_players_add_bot(&g->sim->players, NULL);
+      const fw_player_t *bot = fw_players_add_bot(&g->input.players, NULL);
       if (!bot)
          break;
       roster[bot->slot] = (Player){.bot = 1, .in = 1, .joined = 1, .role = SUPPORT, .avatar = bot->slot};
@@ -227,7 +227,7 @@ static void carry(App *g, int i, Hit h, bool launch)
    }
    int j = p->hold - 1;
    Pose pose = g->sim->m.prop[j];
-   Furniture *f = &g->sim->furn[j];
+   Furniture *f = &g->level->furn[j];
    fw_body_t *b = body(g, f->id);
    V grip = add(pose.pos, twist(links->grip, pose.q));
    V delta = sub(add(eye(p), mul(look(p), 1.68)), grip);
@@ -266,7 +266,7 @@ static void carry(App *g, int i, Hit h, bool launch)
          V velocity = fw_entity_velocity(g->reg, f->id);
          // Limit release speed at the next publication, including the
          // gravity step that follows this queued impulse.
-         V freeFall = add(velocity, mul(fw_physics_gravity(g->sim->world), DT));
+         V freeFall = add(velocity, mul(fw_physics_gravity(g->level->world), DT));
          V next = add(freeFall, mul(look(p), 6 * strength));
          float cap = f->kind == CHAIR || f->kind == LOG ? 8 : 6;
          push = sub(mul(unit(next), fminf(cap, len(next))), freeFall);
@@ -378,12 +378,12 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
             return;
          if (r->hp)
             return;
-         if (g->sim->downed[j].count)
+         if (g->level->downed[j].count)
             g->sim->recovery[j] = RECOVERY_TICKS;
          r->pos = spot;
          r->hp = (maxhp(r) + 1) / 2;
          r->shield = 2;
-         g->teleports |= 1u << j;
+         g->sim->teleports |= 1u << j;
          fw_entity_teleport(g->reg, g->sim->pawn[j], r->pos, &ZERO);
          break;
       }
@@ -397,7 +397,7 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
          q->seats[j] = i + 1;
          p->seat = j + 1;
          p->throwTime = p->charge = p->gripTime = 0;
-         g->teleports |= 1u << i;
+         g->sim->teleports |= 1u << i;
          fw_entity_teleport(g->reg, g->sim->pawn[i], v(48, i + 10, 0), &ZERO);
          break;
       }
@@ -462,7 +462,7 @@ void interact(App *g, int i)
                p->seat = 0;
                p->pos = pos;
                cue(g, pos, pos, 0, S_DISMOUNT);
-               g->teleports |= 1u << i;
+               g->sim->teleports |= 1u << i;
                fw_entity_teleport(g->reg, g->sim->pawn[i], pos, &ZERO);
                break;
             }
@@ -627,7 +627,7 @@ static void player_tick(App *g, int i)
       if (contacts.items[j].normal.y > .62f && !p->jump && (c->actions & JUMP))
       {
          cue(g, p->pos, p->pos, 0, S_JUMP);
-         speed.y = sqrtf(-2 * fw_physics_gravity(g->sim->world).y);
+         speed.y = sqrtf(-2 * fw_physics_gravity(g->level->world).y);
          p->jump = .25;
       }
    fw_entity_set_velocity(g->reg, g->sim->pawn[i], speed);
@@ -711,8 +711,8 @@ static void companion(App *g, int i)
 static void debug_command(App *g)
 {
    Match *m = &g->sim->m;
-   int action = g->sim->debugCmd;
-   g->sim->debugCmd = 0;
+   int action = g->input.debugCmd;
+   g->input.debugCmd = 0;
    if (!m->debug || !playing(g))
       return;
    switch (action)
@@ -762,7 +762,7 @@ void simulate(App *g)
                ready = false;
          }
       m->waves = clamp(h->waves, 1, 20);
-      int room = fw_players_available(&g->sim->players);
+      int room = fw_players_available(&g->input.players);
       if (h->actions & FREE)
          m->debug = !m->debug;
       int bots = m->debug ? clamp(m->bots + !!(h->actions & TOOL), 0, room) : 0;

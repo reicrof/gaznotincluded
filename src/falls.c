@@ -21,6 +21,8 @@ void record_fall(App *g, int slot, V hit, V impulse)
    Simulation *s = g->sim;
    const Robot *r = s->m.enemy + slot;
    const Gait *a = s->gait + MAXP + slot;
+   // Slot selection is a world decision. A headless host has no local
+   // solver to tell it which cosmetic bodies have gone to sleep.
    int pick = -1;
    for (int i = 0; i < FALLS; i++)
    {
@@ -30,9 +32,6 @@ void record_fall(App *g, int slot, V hit, V impulse)
          pick = i;
          break;
       }
-      if ((pick < 0 || f->tick < s->falls[pick].tick) && g->fallen.serial[i] == f->serial &&
-          fw_ragdoll_sleeping(g->fallen.scene, g->fallen.id[i]))
-         pick = i;
    }
    if (pick < 0)
       return;
@@ -132,7 +131,7 @@ void tick_falls(App *g)
    if (!r->scene || now < r->tick || now - r->tick >= FALL_TICKS)
    {
       clear_falls(g);
-      r->scene = lodge_scene(&g->sim->lodge);
+      r->scene = lodge_scene(&g->level->lodge);
       if (!r->scene)
          return;
       r->tick = first;

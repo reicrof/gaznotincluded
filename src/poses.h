@@ -57,6 +57,7 @@ typedef struct
    bool armed;
 } Character;
 bool draw_fall(Models *m, int i, float alpha, RobotPose *mounts);
+unsigned character_joints(const App *g, int avatar);
 const fw_ragdoll_rig_t *character_rig(const App *g, int avatar);
 void skin_character(Models *m, const Character *actor, RobotPose *mounts);
 void inspect_character(Models *m);

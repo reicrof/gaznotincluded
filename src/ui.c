@@ -45,7 +45,7 @@ static void type(App *g, float x, float y, float size, Color c, int font, float 
 #define endtext(g, x, y, s, c, ...) type(g, x, y, s, c, FW_UI_HEADING, 0, 1, __VA_ARGS__)
 static bool over(App *g, float x, float y, float w, float h)
 {
-   float px = g->sim->x / g->ui.scale, py = g->sim->y / g->ui.scale;
+   float px = g->input.x / g->ui.scale, py = g->input.y / g->ui.scale;
    return px >= x && px < x + w && py >= y && py < y + h;
 }
 // The interactive items are drawn in the same order on each menu frame.
@@ -66,7 +66,7 @@ static bool button(App *g, float x, float y, float w, float h, const char *msg, 
    if (!primary)
       rect(g, x + 1, y, w - 2, 1, 0, 0xffffff1e);
    center(g, x + w * .5, y + h * .5 - 12, 18, primary ? INK : PAPER, "%s", msg);
-   if (!hover || !g->sim->click)
+   if (!hover || !g->input.click)
       return false;
    ui_sound(g, primary ? S_OK : S_CLICK);
    return true;
@@ -180,8 +180,8 @@ static void glyph(App *g, int id, float x, float y, float w, float h, Color c)
 static void menu_button(App *g, int i, const char *msg, int target)
 {
    float y = 320 + i * 54;
-   bool h = highlight(g, g->sim->hover >= 0 ? g->sim->hover == i : over(g, 77, y, 313, 49));
-   bool selected = h || (i == g->sim->focus && g->sim->hover < 0 && !over(g, 77, 320, 313, 265));
+   bool h = highlight(g, g->input.hover >= 0 ? g->input.hover == i : over(g, 77, y, 313, 49));
+   bool selected = h || (i == g->input.focus && g->input.hover < 0 && !over(g, 77, 320, 313, 265));
    Color c = selected ? INK : PAPER;
    if (selected)
    {
@@ -193,9 +193,9 @@ static void menu_button(App *g, int i, const char *msg, int target)
       rect(g, 77, y + 49, 311, 1, 0, 0xefdfbf27);
    mark(g, i, 94, y + 13, 22, selected ? INK : accent(g));
    title(g, 134, y + 10, 20, c, "%s", msg);
-   if ((h && g->sim->click) || (i == g->sim->focus && g->sim->enter))
+   if ((h && g->input.click) || (i == g->input.focus && g->input.enter))
    {
-      if (!g->sim->enter)
+      if (!g->input.enter)
          ui_sound(g, S_OK);
       if (g->opts.offline && (i == 1 || target == JOIN))
       {
@@ -212,7 +212,7 @@ static void menu_button(App *g, int i, const char *msg, int target)
          lobby(g);
       }
       if (target == OPTIONS)
-         g->sim->back = HOME;
+         g->input.back = HOME;
       if (target < 0)
          fw_game_exit(g->game, 0);
       else
@@ -265,7 +265,7 @@ static void join(App *g)
    type(g, x + 18, y + 122, 27, PAPER, FW_UI_MONO, 2, 0, "%s%s", g->code, (int)(2 * g->sim->time) % 2 ? "_" : "");
    if (button(g, x, y + 202, 135, 48, "Back", false))
       go(g, HOME);
-   if (button(g, x + 145, y + 202, 285, 48, "Connect", true) || g->sim->enter)
+   if (button(g, x + 145, y + 202, 285, 48, "Connect", true) || g->input.enter)
    {
       if (strlen(g->code) < 3)
       {
@@ -292,7 +292,7 @@ static void room(App *g)
    title(g, x, 69, 33, PAPER, "Ready room");
    int n = 0;
    bool ready = true;
-   const fw_player_t *host = fw_player_host(&g->sim->players.roster);
+   const fw_player_t *host = fw_player_host(&g->input.players.roster);
    for (int i = 0; i < MAXP; i++)
       if (m->player[i].in)
       {
@@ -311,7 +311,7 @@ static void room(App *g)
    for (int j = 0; j < MAXP; j++)
    {
       Player *p = m->player + j;
-      const fw_player_t *player = fw_player_at(&g->sim->players.roster, j);
+      const fw_player_t *player = fw_player_at(&g->input.players.roster, j);
       float px = x + (j % 5) * 73, py = 166 + j / 5 * 37;
       rect(g, px, py, 67, 31, 5, p->in ? TILE : 0x1c343d80);
       center(
@@ -321,14 +321,14 @@ static void room(App *g)
           14,
           p->in ? (player != host && !p->ready ? MUTE : SEA) : 0x53717aff,
           "%s",
-          !p->in || !player ? "-" : player->id == g->sim->players.local ? "YOU"
+          !p->in || !player ? "-" : player->id == g->input.players.local ? "YOU"
                                   : player == host ? "HOST" : p->ready ? "RDY" : "...");
    }
    label(g, x, 257, MUTE, "YOUR SURVIVOR");
    label(g, x + 186, 257, MUTE, "CLASS");
-   if (button(g, x, 282, 175, 45, faces[g->sim->local.avatar], false))
+   if (button(g, x, 282, 175, 45, faces[g->input.local.avatar], false))
       go(g, WARDROBE);
-   if (button(g, x + 185, 282, 175, 45, classes[g->sim->local.role], false))
+   if (button(g, x + 185, 282, 175, 45, classes[g->input.local.role], false))
       go(g, ROLES);
    bodytext(
        g,
@@ -340,19 +340,19 @@ static void room(App *g)
        ((const char *[]){
            "Axe, frag and double grab strength",
            "M1911, Molotov, 6 HP and an extra slot",
-           "Shotgun, two grenades and a headlamp"})[g->sim->local.role]);
+           "Shotgun, two grenades and a headlamp"})[g->input.local.role]);
    label(g, x, 389, MUTE, "WAVES");
    title(g, x + 5, 417, 27, PAPER, "%02d", m->waves);
    if (!g->guest)
    {
-      if (button(g, x + 70, 416, 48, 42, "-", false) && g->sim->local.waves > 1)
-         g->sim->local.waves--;
-      if (button(g, x + 125, 416, 48, 42, "+", false) && g->sim->local.waves < 20)
-         g->sim->local.waves++;
+      if (button(g, x + 70, 416, 48, 42, "-", false) && g->input.local.waves > 1)
+         g->input.local.waves--;
+      if (button(g, x + 125, 416, 48, 42, "+", false) && g->input.local.waves < 20)
+         g->input.local.waves++;
    }
    label(g, x + 190, 389, MUTE, "DEBUG GEAR");
    if (button(g, x + 190, 416, 170, 42, m->debug ? "Enabled" : "Off", false) && !g->guest)
-      g->sim->local.actions |= FREE;
+      g->input.local.actions |= FREE;
    n += m->bots;
    bodytext(g, x, 488, 16, MUTE, "%d doors   /   %d windows", n > 6 ? 4 : n > 3 ? 3 : 2, n > 6 ? 6 : n > 3 ? 4 : 2);
    if (m->debug)
@@ -360,7 +360,7 @@ static void room(App *g)
       char bots[32];
       snprintf(bots, sizeof bots, "AI crew   %d", m->bots);
       if (button(g, x + 190, 478, 170, 41, bots, false) && !g->guest)
-         g->sim->local.actions |= TOOL;
+         g->input.local.actions |= TOOL;
    }
    char loading[48];
    if (g->startWhenReady)
@@ -368,20 +368,20 @@ static void room(App *g)
    const char *action = g->guest ? (self(g)->ready ? "Cancel ready" : "Ready")
                         : g->startWhenReady ? loading
                         : ready ? "Start run" : "Waiting for crew";
-   if (button(g, x, 536, 360, 57, action, true) || g->sim->enter || g->startWhenReady)
+   if (button(g, x, 536, 360, 57, action, true) || g->input.enter || g->startWhenReady)
    {
       if (g->guest)
       {
          if (g->connected)
-            g->sim->local.actions |= READY;
+            g->input.local.actions |= READY;
       }
-      else if (ready && g->sim->menu == ROOM && !g->sim->leave &&
+      else if (ready && g->input.menu == ROOM && !g->input.leave &&
                (!g->net || fw_net_session_telemetry(g->net).state == FW_NET_ONLINE))
       {
          g->startWhenReady = g->charactersReady < CHARACTER_COUNT;
          if (!g->startWhenReady)
          {
-            g->sim->local.actions |= GO;
+            g->input.local.actions |= GO;
             // Record the command when it takes effect, even if Enter was several frames ago.
             g->menuInput = g->opts.managed;
          }
@@ -389,13 +389,13 @@ static void room(App *g)
    }
    if (button(g, x, 603, 360, 49, "Leave", false))
    {
-      g->sim->leave = true;
+      g->input.leave = true;
    }
    if (w > 965)
    {
       rect(g, 37, h - 119, 268, 78, 8, CARD);
-      label(g, 58, h - 104, accent(g), "SURVIVOR   /   %02d", g->sim->local.avatar + 1);
-      const char *name = g->sim->local.avatar < g->charactersReady ? faces[g->sim->local.avatar] : "Loading...";
+      label(g, 58, h - 104, accent(g), "SURVIVOR   /   %02d", g->input.local.avatar + 1);
+      const char *name = g->input.local.avatar < g->charactersReady ? faces[g->input.local.avatar] : "Loading...";
       title(g, 57, h - 83, 25, PAPER, "%s", name);
    }
 }
@@ -409,12 +409,12 @@ static void wardrobe(App *g)
    {
       mark(g, 0, 38, 16, 24, accent(g));
       label(g, 73, 20, accent(g), "GRENVILLE");
-      type(g, w - 39, 20, 12, MUTE, FW_UI_MONO, 1.3, 1, "SURVIVOR   /   %02d", g->sim->local.avatar + 1);
+      type(g, w - 39, 20, 12, MUTE, FW_UI_MONO, 1.3, 1, "SURVIVOR   /   %02d", g->input.local.avatar + 1);
    }
    for (int i = 0; i < 10; i++)
    {
       float x = w * .5 + (i % 5 - 2) * dx, y = h * .5 + (i < 5 ? -.23 : 2.07) * dy;
-      bool selected = i == g->sim->local.avatar;
+      bool selected = i == g->input.local.avatar;
       bool hover = highlight(g, over(g, x - dx * .45, y - 1.69 * dy, dx * .9, 1.98 * dy));
       if (i >= g->charactersReady)
          center(g, x, y - dy, 15, MUTE, "Loading...");
@@ -433,10 +433,10 @@ static void wardrobe(App *g)
       }
       rect(g, x - dx * .39, y, dx * .78, 39, 3, selected ? accent(g) : hover ? TILE : CARD);
       center(g, x, y + 8, 17, selected ? INK : PAPER, "%s", faces[i]);
-      if (hover && g->sim->click)
+      if (hover && g->input.click)
       {
          ui_sound(g, S_OK);
-         g->sim->local.avatar = i;
+         g->input.local.avatar = i;
          go(g, ROOM);
       }
    }
@@ -450,7 +450,7 @@ static void roles(App *g)
    for (int i = 0; i < 3; i++)
    {
       float top = y + 89 + 106 * i;
-      bool selected = i == g->sim->local.role;
+      bool selected = i == g->input.local.role;
       bool hover = highlight(g, over(g, x, top, 566, 96));
       rect(g, x, top, 566, 96, 4, hover ? 0x304955ff : TILE);
       if (selected)
@@ -478,10 +478,10 @@ static void roles(App *g)
               "Twice the force when moving furniture.",
               "An extra magazine pocket for each firearm.",
               "Carry a flashlight and light up nearby teammates."})[i]);
-      if (hover && g->sim->click)
+      if (hover && g->input.click)
       {
          ui_sound(g, S_OK);
-         g->sim->local.role = i;
+         g->input.local.role = i;
          go(g, ROOM);
       }
    }
@@ -554,7 +554,7 @@ static void settings(App *g)
       rect(g, px, y + 122, 98, 35, 6, colors[i]);
       if (g->palette == i)
          center(g, px + 49, y + 126, 17, INK, "ON");
-      if (highlight(g, over(g, px, y + 122, 98, 35)) && g->sim->click)
+      if (highlight(g, over(g, px, y + 122, 98, 35)) && g->input.click)
       {
          ui_sound(g, S_CLICK);
          set_palette(g, i);
@@ -563,7 +563,7 @@ static void settings(App *g)
    for (int i = 0; i < 6; i++)
    {
       float py = y + 164 + i * 41;
-      float *val = ((float *[]){&g->sim->sens, &g->vol, &g->sfx, &g->ambience, &g->uiVol, &g->nameSize})[i];
+      float *val = ((float *[]){&g->input.sens, &g->vol, &g->sfx, &g->ambience, &g->uiVol, &g->nameSize})[i];
       float unit = i ? .1f : .0003f;
       title(
           g,
@@ -580,8 +580,8 @@ static void settings(App *g)
       center(g, x + 390, py + 6, 20, accent(g), "%d", (int)roundf(*val / unit) * (i ? 10 : 1));
    }
    title(g, x, y + 424, 18, PAPER, "Aim down sights");
-   if (button(g, x + 260, y + 415, 260, 42, g->sim->toggle ? "Toggle" : "Hold", false))
-      g->sim->toggle = !g->sim->toggle;
+   if (button(g, x + 260, y + 415, 260, 42, g->input.toggle ? "Toggle" : "Hold", false))
+      g->input.toggle = !g->input.toggle;
    title(g, x, y + 470, 18, PAPER, "Spatial sound");
    if (button(g, x + 260, y + 461, 260, 42, g->headphones ? "Headphones" : "Speakers", false) &&
        !spatial_mode(g, !g->headphones))
@@ -593,7 +593,7 @@ static void settings(App *g)
       g->editing = true;
    }
    if (button(g, x, y + 591, 520, 48, "Done", true))
-      go(g, g->sim->back);
+      go(g, g->input.back);
 }
 static void market(App *g)
 {
@@ -603,14 +603,14 @@ static void market(App *g)
    endtext(g, x + 565, y + 32, 19, SEA, "%d cores", m->balance);
    const char *tabs[] = {"Weapons", "Gear", "Upgrades"};
    for (int i = 0; i < 3; i++)
-      if (button(g, x + 193 * i, y + 85, 185, 43, tabs[i], g->sim->tab == i))
-         g->sim->tab = i;
+      if (button(g, x + 193 * i, y + 85, 185, 43, tabs[i], g->input.tab == i))
+         g->input.tab = i;
    const int list[][12] = {
        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, {AXE, FRAG, SMOKE, FIRE, APPLE, AMMO}, {GAS, REFILL, HEAL}};
    const char *reason = NULL;
    for (int i = 0; i < 12; i++)
    {
-      int t = list[g->sim->tab][i];
+      int t = list[g->input.tab][i];
       if (!t)
          break;
       float px = x + 290 * (i % 2), py = y + 149 + 56 * (i / 2);
@@ -629,14 +629,14 @@ static void market(App *g)
          endtext(g, px + 264, py + 12, 18, can ? accent(g) : MUTE, "%d", cost);
       if (hover && !can)
          reason = offer_error(m, self(g), t);
-      if (hover && g->sim->click)
+      if (hover && g->input.click)
       {
          ui_sound(g, can ? S_CLICK : S_DENIED);
          if (can)
-            g->sim->local.buy = t;
+            g->input.local.buy = t;
       }
    }
-   if (g->sim->tab == 2)
+   if (g->input.tab == 2)
    {
       bodytext(g, x, y + 305, 17, MUTE, "Premium Gas adds 30% speed, torque and jump height.");
       bodytext(g, x, y + 339, 17, MUTE, "Field Refill adds one spare magazine per gun each wave.");
@@ -676,7 +676,7 @@ static void threat(App *g, float x, float y)
          if (len(d) > 2.2f || dot(unit(flat(d)), forward(r->yaw)) < .5f)
             continue;
       }
-      else if (r->target != g->sim->me)
+      else if (r->target != g->input.me)
          continue;
       urgent = r;
    }
@@ -779,7 +779,7 @@ static void hud(App *g, const fw_view_t *view)
    for (int i = 0; i < MAXP; i++)
    {
       Player *mate = m->player + i;
-      if (!mate->in || i == g->sim->me)
+      if (!mate->in || i == g->input.me)
          continue;
       V screen;
       if (fw_view_project(view, add(mate->pos, up(mate->hp ? 1.1 : .4)), &screen))
@@ -841,7 +841,7 @@ static void hud(App *g, const fw_view_t *view)
       center(g, x, y + 5, 16, PAPER, "A teammate can revive you");
       return;
    }
-   if (g->sim->receiptTime > 0 && g->sim->menu == GAME)
+   if (g->sim->receiptTime > 0 && g->input.menu == GAME)
       center(g, x, 96, 16, SEA, "%s", g->sim->receipt);
    aim_feedback(g);
    if (p->action || p->hold)
@@ -974,30 +974,30 @@ static void escape_menu(App *g)
       go(g, GAME);
    if (button(g, x, y + 195, 350, 52, "Settings", false))
    {
-      g->sim->back = PAUSE;
+      g->input.back = PAUSE;
       go(g, OPTIONS);
    }
    if (button(g, x, y + 258, 350, 52, g->guest ? "Leave run" : "End run", false))
    {
       if (!g->guest)
-         g->sim->local.actions |= STOP;
+         g->input.local.actions |= STOP;
       else
-         g->sim->leave = true;
+         g->input.leave = true;
    }
    if (tools)
    {
       label(g, x, y + 337, accent(g), "DEBUG HOST   /   %s   FREE GEAR", fw_bindings_hint(g->game->input, SUPPLIES));
       if (button(g, x, y + 369, 169, 42, "Invincible", g->sim->m.invulnerable))
-         g->sim->debugCmd = 1;
+         g->input.debugCmd = 1;
       if (button(g, x + 179, y + 369, 171, 42, "Hold timer", g->sim->m.freeze))
-         g->sim->debugCmd = 2;
+         g->input.debugCmd = 2;
       if (button(g, x, y + 422, 169, 42, "+20 cores", false))
-         g->sim->debugCmd = 4;
+         g->input.debugCmd = 4;
       if (button(g, x + 179, y + 422, 171, 42, "Heal team", false))
-         g->sim->debugCmd = 5;
+         g->input.debugCmd = 5;
       if (button(g, x, y + 476, 350, 46, "Start next wave", true))
       {
-         g->sim->debugCmd = 3;
+         g->input.debugCmd = 3;
          go(g, GAME);
       }
    }
@@ -1024,8 +1024,8 @@ static void results(App *g)
       const Player *p = m->player + i;
       if (!p->joined)
          continue;
-      const fw_player_t *player = fw_player_at(&g->sim->players.roster, i);
-      bool mine = player && player->id == g->sim->players.local;
+      const fw_player_t *player = fw_player_at(&g->input.players.roster, i);
+      bool mine = player && player->id == g->input.players.local;
       rect(g, x, py, 612, 36, 3, mine ? TILE : 0xffffff08);
       title(g, x + 12, py + 7, 17, mine ? accent(g) : PAPER, "%s%s", player ? player->name : faces[p->avatar],
             p->bot ? " (AI)" : p->in ? "" : " (left)");
@@ -1048,9 +1048,9 @@ static void results(App *g)
       center(g, x + w / 2, bottom + 13, 16, MUTE,
              replay.available && !replay.failed_id ? "Preparing replay..." : "Replay unavailable");
    if (!g->guest && button(g, x + 214, bottom, 252, 48, "Return to lobby", false))
-      g->sim->local.actions |= STOP;
+      g->input.local.actions |= STOP;
    if (button(g, x + 478, bottom, 134, 48, "Leave", false))
-      g->sim->leave = true;
+      g->input.leave = true;
 }
 void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)
 {
@@ -1078,19 +1078,19 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
       return;
    }
    if (playing(g))
-      viewmodel(g, view, out);
+      viewmodel(g, view, fw_game_alpha(game), out);
    if (g->scrubbing)
       return;
    if (g->watching)
-      g->sim->click = g->sim->enter = false;
-   else if (g->opts.managed && (g->sim->click || g->sim->enter))
+      g->input.click = g->input.enter = false;
+   else if (g->opts.managed && (g->input.click || g->input.enter))
       g->menuInput = true;
    unsigned previous = g->hotItem;
    g->uiItem = g->hotItem = 0;
-   MenuInput before = menu_state(g->sim);
+   MenuInput before = menu_state(&g->input);
    if (g->editing)
       bindings_panel(g);
-   else switch (g->sim->menu)
+   else switch (g->input.menu)
    {
       case HOME:
          home(g);
@@ -1124,12 +1124,12 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
          break;
    }
    if (g->pointerMoved && g->hotItem && g->hotItem != previous && !g->watching &&
-       !g->sim->click && !g->sim->enter && before.menu == g->sim->menu)
+       !g->input.click && !g->input.enter && before.menu == g->input.menu)
       ui_sound(g, S_TICK);
    g->pointerMoved = false;
    if (g->menuInput)
       stage_menu(g, before);
-   if (g->guest && !g->connected && g->sim->me > 0)
+   if (g->guest && !g->connected && g->input.me > 0)
       center(g, g->ui.width / 2, 148, 19, WARN, "Waiting for host to reconnect...");
    else if (g->ttl > 0)
    {
@@ -1137,5 +1137,5 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
       rect(g, x - 270, y, 540, 40, 5, INK);
       center(g, x, y + 9, 16, WARN, "%s", g->notice);
    }
-   g->sim->click = g->sim->enter = false;
+   g->input.click = g->input.enter = false;
 }

@@ -12,6 +12,7 @@ bool check_fall_isolation(App *host)
    fw_alloc_t *frame = host->game->frame;
    fw_alloc_tmp_t tmp = fw_alloc_tmp_begin(frame);
    App *g = fw_alloc_push_struct(frame, App);
+   g->level = host->level;
    g->sim = host->sim;
    g->game = host->game;
    g->actors = fw_alloc_push_struct_array(frame, CharacterRig, ACTORS);
@@ -305,7 +306,8 @@ static bool check_studio_timeline(App *g, fw_alloc_t *frame)
 bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
 {
    App *g = fw_alloc_push_struct(frame, App);
-   Simulation *s = g->sim = fw_alloc_push_struct(frame, Simulation);
+   g->level = fw_alloc_push_struct(frame, Level);
+   Simulation *s = g->sim = &g->level->sim;
    fw_game_t game = {.frame = frame, .state = g};
    g->game = &game;
    g->charactersReady = ACTORS;
@@ -314,10 +316,10 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
    if (!check_shin_push(g, frame) || !check_descent(g, frame, FW_EDITOR_RAGDOLL_STAIRS) ||
        !check_descent(g, frame, FW_EDITOR_RAGDOLL_SLOPE) || !check_studio_timeline(g, frame) || !check_releases(g, frame))
       return false;
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, -.5f, 0}, .sz = {100, 1, 100}};
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, .1f, .6f}, .sz = {7, .2f, .5f}};
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, .2f, 1.1f}, .sz = {7, .4f, .5f}};
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, 1, 2}, .sz = {7, 2, .2f}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, -.5f, 0}, .sz = {100, 1, 100}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, .1f, .6f}, .sz = {7, .2f, .5f}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, .2f, 1.1f}, .sz = {7, .4f, .5f}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, 1, 2}, .sz = {7, 2, .2f}};
    s->m.ticks = 71;
    s->time = s->m.ticks * DT;
    fw_scene_draw_t scene = {0};

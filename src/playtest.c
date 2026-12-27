@@ -104,7 +104,7 @@ static void resupply(App *g)
       if (p->action != ACT_SHOP && elapsed < 1800)
          return;
       if (m->balance >= item[AMMO].price && reserve(p, &p->gear[0]) <= 14 && p->action == ACT_SHOP)
-         g->sim->local.buy = AMMO;
+         g->input.local.buy = AMMO;
       g->trial.step++;
       return;
    }
@@ -177,7 +177,7 @@ void playtest(App *g)
       {
          if (g->connected && !p->ready && !g->readyRun)
          {
-            g->sim->local.actions |= READY;
+            g->input.local.actions |= READY;
             g->readyRun = 1;
          }
       }
@@ -187,7 +187,7 @@ void playtest(App *g)
          for (int i = 1; i < MAXP; i++)
             ready += m->player[i].in && m->player[i].ready;
          if (!g->net || ready == g->opts.clients)
-            g->sim->local.actions |= GO;
+            g->input.local.actions |= GO;
       }
       return;
    }

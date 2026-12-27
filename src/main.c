@@ -14,8 +14,8 @@ static void preferences(App *g, bool save)
           sizeof data,
           "%d %d %f %f %f %f %f %d %f",
           g->palette,
-          g->sim->toggle,
-          g->sim->sens,
+          g->input.toggle,
+          g->input.sens,
           g->vol,
           g->sfx,
           g->uiVol,
@@ -36,9 +36,9 @@ static void preferences(App *g, bool save)
       if (fields >= 7)
       {
          set_palette(g, palette);
-         g->sim->toggle = !!toggle;
+         g->input.toggle = !!toggle;
          g->headphones = !!headphones;
-         g->sim->sens = clamp(sens, .0003, .006);
+         g->input.sens = clamp(sens, .0003, .006);
          g->vol = clamp(vol, 0, 1);
          g->sfx = clamp(sfx, 0, 1);
          g->ambience = fields >= 9 ? clamp(ambience, 0, 1) : g->ambience * g->sfx;
@@ -67,16 +67,16 @@ static bool init(fw_game_t *game)
       return false;
    if (!g->opts.headless && !g->opts.characters && g->lighting.source[0])
       fw_game_editor_scene(game, NULL, 0, g->lighting.source);
-   g->sim->local = (Cmd){.waves = 5, .role = SUPPORT};
-   g->sim->sens = .0024;
+   g->input.local = (Cmd){.waves = 5, .role = SUPPORT};
+   g->input.sens = .0024;
    g->vol = .7;
    g->ambience = .4f;
-   g->sim->hover = -1;
+   g->input.hover = -1;
    g->sfx = g->uiVol = g->nameSize = 1;
    set_palette(g, 0);
    preferences(g, false);
-   g->liveSens = g->sim->sens;
-   g->liveToggle = g->sim->toggle;
+   g->liveSens = g->input.sens;
+   g->liveToggle = g->input.toggle;
    char lighting_path[1024] = {0};
    if (!g->opts.headless)
       fw_game_preferences_path("Grenville", "GazNotIncluded", "lighting.txt", lighting_path, sizeof lighting_path);
@@ -111,7 +111,7 @@ static bool init(fw_game_t *game)
    if (g->opts.solo || g->opts.style == 2)
       go(g, ROOM);
    if (g->opts.style == 3 || g->opts.style >= 5 || g->opts.solo)
-      g->sim->local.actions = GO;
+      g->input.local.actions = GO;
    if (g->opts.style == 4)
       go(g, WARDROBE);
    if (g->opts.style == 9)
@@ -122,8 +122,8 @@ static bool init(fw_game_t *game)
       }
    if (g->opts.style == 5)
    {
-      g->sim->local.role = ENGINEER;
-      g->sim->local.actions |= FREE;
+      g->input.local.role = ENGINEER;
+      g->input.local.actions |= FREE;
    }
    return recording_begin(g);
 }
@@ -140,8 +140,8 @@ static void automatic(App *g)
    }
    if (g->guest)
    {
-      if (g->connected && g->sim->me && !m->phase && !self(g)->ready && g->sim->now % 30 == 0)
-         g->sim->local.actions |= READY;
+      if (g->connected && g->input.me && !m->phase && !self(g)->ready && g->sim->now % 30 == 0)
+         g->input.local.actions |= READY;
       if (playing(g))
       {
          if (!self(g)->shots && m->ticks < 20)
@@ -150,13 +150,13 @@ static void automatic(App *g)
       }
       if (m->phase == WIN)
       {
-         bool ok = m->count == want && self(g)->shots == 1 && g->sim->lodge.doors == (want > 6 ? 4 : want > 3 ? 3 : 2);
+         bool ok = m->count == want && self(g)->shots == 1 && g->level->lodge.doors == (want > 6 ? 4 : want > 3 ? 3 : 2);
          printf(
              "Guest %d received results for %d players, shots %d, doors %d\n",
-             g->sim->me,
+             g->input.me,
              m->count,
              self(g)->shots,
-             g->sim->lodge.doors);
+             g->level->lodge.doors);
          fw_game_exit(g->game, ok ? 0 : 4);
       }
    }
@@ -167,8 +167,8 @@ static void automatic(App *g)
          ready += m->player[i].in && m->player[i].ready;
       if (!m->phase && ready == want)
       {
-         g->sim->local.waves = 1;
-         g->sim->local.actions |= GO;
+         g->input.local.waves = 1;
+         g->input.local.actions |= GO;
       }
       if (m->phase == PREP && m->ticks == 50)
          begin_wave(g);
@@ -222,24 +222,24 @@ static void update(fw_game_t *game, bool paused)
    }
    if (g->ttl)
       g->ttl--;
-   if (g->sim->leave)
+   if (g->input.leave)
    {
       close_net(g);
       g->sim->m = (Match){0};
       lobby(g);
       go(g, HOME);
-      g->sim->leave = false;
+      g->input.leave = false;
       g->sim->oldphase = 0;
    }
-   if (g->sim->menu == OPTIONS)
-      g->sim->style = OPTIONS;
-   else if (g->sim->style == OPTIONS)
+   if (g->input.menu == OPTIONS)
+      g->input.style = OPTIONS;
+   else if (g->input.style == OPTIONS)
    {
       if (!g->watching)
          preferences(g, true);
-      g->sim->style = 0;
+      g->input.style = 0;
    }
-   g->teleports = 0;
+   g->sim->teleports = 0;
    receive(g);
    if (fw_game_quitting(game))
       return;
@@ -321,9 +321,9 @@ static void update(fw_game_t *game, bool paused)
    {
       float heading = g->sim->m.bike.yaw + (local->seat == 2 ? PI : 0);
       g->sim->yaw =
-          heading + (g->sim->lastSeat == local->seat ? clamp(remainderf(g->sim->yaw - heading, 2 * PI), -1.4835, 1.4835) : 0);
+          heading + (g->input.lastSeat == local->seat ? clamp(remainderf(g->sim->yaw - heading, 2 * PI), -1.4835, 1.4835) : 0);
    }
-   g->sim->lastSeat = local->seat;
+   g->input.lastSeat = local->seat;
    control(g);
    if (!g->guest)
       simulate(g);
@@ -337,7 +337,7 @@ static void update(fw_game_t *game, bool paused)
          g->sim->yaw = g->sim->pitch = g->sim->ads = 0;
          go(g, GAME);
       }
-      if (!phase && g->sim->menu != HOME)
+      if (!phase && g->input.menu != HOME)
          go(g, ROOM);
       if (phase >= WIN)
       {
@@ -358,6 +358,7 @@ static void update(fw_game_t *game, bool paused)
    }
    if (!playing(g))
       transmit(g);
+   fw_players_publish(&g->input.players, &g->sim->roster, &g->sim->lastPlayer);
    age_effects(g->sim);
    g->sim->ads = advance_ads(local, g->sim->ads);
    tick_falls(g);
@@ -374,7 +375,7 @@ static fw_physics_t *physics(fw_game_t *game)
 {
    App *g = game->state;
    return (!g->opts.hostViewer || fw_game_replay_info(game).state == FW_REPLAY_PLAYING) &&
-          playing(g) && !g->guest ? g->sim->world : NULL;
+          playing(g) && !g->guest ? g->level->world : NULL;
 }
 static void published(fw_game_t *game)
 {
@@ -403,15 +404,15 @@ static void shutdown_game(fw_game_t *game)
    App *g = game->state;
    if (!g->sim)
       return;
-   if (g->sim->menu == OPTIONS && !g->watching)
+   if (g->input.menu == OPTIONS && !g->watching)
       preferences(g, true);
    if (g->matchScene)
       clear_falls(g->matchScene);
    if (g->matchScene && g->matchScene->reg)
       fw_entity_registry_close(g->matchScene->reg);
+   close_studio(g);
    if (g->matchScene && g->matchScene->reviewLevel)
       fw_alloc_release(g->matchScene->reviewLevel);
-   close_studio(g);
    close_net(g);
    release_world(g);
    if (g->audio)
@@ -595,6 +596,8 @@ int main(int argc, char **argv)
        .hdr = &hdr};
    fw_game_module_t module = {
        .state_size = sizeof(App),
+       .replay_input_offset = offsetof(App, input),
+       .replay_input_bytes = sizeof(InputAdapter),
        .init = init,
        .load_data = load_lodge,
        .components = lodge_catalog(),
@@ -605,7 +608,7 @@ int main(int argc, char **argv)
        .checkpoint_restored = replay_restored,
        .rewind_branched = rewind_branch,
        .timeline = &lodge_timeline,
-       .replay_hash = replay_digest,
+       .replay_hash = private_replay_digest,
        .match_frame = gren_match_sample,
        .match_render = match_render(),
        .match_resume = match_resume,

@@ -29,7 +29,7 @@ static void smooth_others(App *g)
       for (int i = 0; i < MAXP; i++)
       {
          Player *a = &g->sim->m.player[i], *b = &mp->target.player[i];
-         if (i == g->sim->me || !a->in)
+         if (i == g->input.me || !a->in)
             continue;
          a->pos = blend(a->pos, b->pos, t);
          a->yaw = angle(a->yaw, b->yaw, t);
@@ -82,9 +82,9 @@ static void smooth_others(App *g)
 // against the static lodge, allowing the player to slide along a wall.
 static void stride(App *g, V *p, V step)
 {
-   for (int i = 0; i < g->sim->lodge.ns; i++)
+   for (int i = 0; i < g->level->lodge.ns; i++)
    {
-      Wall w = g->sim->lodge.solid[i];
+      Wall w = g->level->lodge.solid[i];
       V d = sub(*p, w.p);
       if (w.tilt || fabsf(d.y) >= .84f + w.sz.y * .5f)
          continue;
@@ -103,7 +103,7 @@ static Player replay(App *g)
 {
    Multiplayer *mp = &g->mp;
    Prediction *pr = &mp->prediction;
-   Player p = mp->target.player[g->sim->me];
+   Player p = mp->target.player[g->input.me];
    if (!p.hp || p.seat)
       return p;
    bool grounded = pr->grounded;

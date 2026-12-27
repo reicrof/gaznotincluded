@@ -8,7 +8,7 @@ void release_world(App *g)
       memset(g->sim->falls, 0, sizeof g->sim->falls);
    if (!g->sim || (!g->sim->group.value && !g->matchScope.alloc))
       return;
-   if (g->audio && g->sim->world)
+   if (g->audio && g->level->world)
       fw_audio_configure_occlusion(g->audio, NULL, NULL);
    for (int i = 0; i < MAXP; i++)
       remove_survivor(g, i);
@@ -22,20 +22,20 @@ void release_world(App *g)
    memset(g->sim->control, 0, sizeof g->sim->control);
    g->sim->pool = (SpawnPool){0};
    for (int i = 0; i < PROPS; i++)
-      g->sim->furn[i].id = (Id){0};
+      g->level->furn[i].id = (Id){0};
    for (int i = 0; i < 2; i++)
-      if (g->sim->nav[i])
-         fw_nav_mesh_destroy(g->sim->nav[i]);
-   if (g->sim->world)
-      fw_physics_destroy(g->sim->world);
-   g->sim->world = NULL;
-   g->sim->nav[0] = g->sim->nav[1] = NULL;
+      if (g->level->nav[i])
+         fw_nav_mesh_destroy(g->level->nav[i]);
+   if (g->level->world)
+      fw_physics_destroy(g->level->world);
+   g->level->world = NULL;
+   g->level->nav[0] = g->level->nav[1] = NULL;
    g->sim->group = (fw_entity_group_id_t){0};
    if (g->matchScope.alloc)
    {
       fw_alloc_tmp_end(&g->matchScope);
       g->matchScope = (fw_alloc_tmp_t){0};
-      g->sim->routes = NULL;
+      g->level->routes = NULL;
    }
 }
 static void shape(Furniture *f, V c, V s)
@@ -50,25 +50,25 @@ bool reset_world(App *g)
       g->matchScope = fw_alloc_tmp_begin(g->game->level);
    if (!open_match(g))
       goto failed;
-   g->sim->world = fw_physics_create(g->game->level);
-   if (!g->sim->world)
+   g->level->world = fw_physics_create(g->game->level);
+   if (!g->level->world)
       goto failed;
    fw_nav_box_t boxes[680];
-   Lodge *l = &g->sim->lodge;
+   Lodge *l = &g->level->lodge;
    for (int i = 0; i < l->ns; i++)
    {
       Wall w = l->solid[i];
       boxes[i] = (fw_nav_box_t){w.p, w.sz, w.tilt};
       if (!w.control)
       {
-         if (!fw_physics_box(g->sim->world, w.p, w.sz, w.tilt, false))
+         if (!fw_physics_box(g->level->world, w.p, w.sz, w.tilt, false))
             goto failed;
          continue;
       }
       // Reuse the existing solid so interaction hits respect the first real obstruction.
       int k = w.control - 1;
       Id id = g->sim->control[k] = fw_entity_create(g->reg, (fw_entity_desc_t){
-          .group = g->sim->group, .object = l->solid + i, .kind = ENTITY_CONTROL, .world = g->sim->world,
+          .group = g->sim->group, .object = l->solid + i, .kind = ENTITY_CONTROL, .world = g->level->world,
           .collider = {.center = w.p, .dimensions = w.sz, .tilt = w.tilt, .surface_tag = w.control,
                        .report_contacts = g->map->contacts[k]}});
       if (!id.value || !fw_entity_bind_authored(g->reg, id, (fw_placement_id_t){1}, g->map->controlIds[k]))
@@ -82,13 +82,13 @@ bool reset_world(App *g)
    }
    for (int i = 0; i < 2; i++)
    {
-      g->sim->nav[i] = fw_nav_mesh_build(g->game->level, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});
-      if (!g->sim->nav[i])
+      g->level->nav[i] = fw_nav_mesh_build(g->game->level, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});
+      if (!g->level->nav[i])
          goto failed;
    }
    for (int i = 0; i < PROPS; i++)
    {
-      Furniture *f = &g->sim->furn[i];
+      Furniture *f = &g->level->furn[i];
       V s = f->size;
       f->count = 0;
       if (f->kind == TABLE || f->kind == CHAIR)
@@ -117,12 +117,12 @@ bool reset_world(App *g)
               .group = g->sim->group,
               .object = f,
               .kind = ENTITY_FURNITURE,
-              .world = g->sim->world,
+              .world = g->level->world,
               .collider = {.dynamic = true, .center = f->pos, .rigid = &rigid, .collision_layers = 1}});
       if (!f->id.value || !lodge_bind_prop(g, i, f->id))
          goto failed;
       for (int k = 0; k < 2; k++)
-         if (!fw_entity_attach_nav_obstacle(g->reg, f->id, g->sim->nav[k]))
+         if (!fw_entity_attach_nav_obstacle(g->reg, f->id, g->level->nav[k]))
             goto failed;
    }
    for (int i = 0; i < MAXP; i++)
@@ -147,7 +147,7 @@ bool reset_world(App *g)
    sync_props(g);
    reset_routes(g);
    if (g->audio)
-      fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
+      fw_audio_configure_occlusion(g->audio, g->level->world, NULL);
    return true;
 
 failed:
@@ -158,7 +158,7 @@ void sync_props(App *g)
 {
    for (int i = 0; i < PROPS; i++)
    {
-      Furniture *f = &g->sim->furn[i];
+      Furniture *f = &g->level->furn[i];
       fw_body_pose_t p = fw_entity_pose(g->reg, f->id, 1);
       g->sim->m.prop[i].pos = p.position;
       memcpy(g->sim->m.prop[i].q, p.rotation, sizeof(p.rotation));
@@ -176,7 +176,7 @@ static V local(V p, const fw_shape_t *s)
 Hit cast(App *g, V o, V d, float range, int targets, int ignore)
 {
    Hit answer = {MISS, -1, 0, range, add(o, mul(d, range)), ZERO};
-   if (range <= 0 || !g->sim->world)
+   if (range <= 0 || !g->level->world)
       return answer;
    fw_box_part_t parts[ENEMIES][2];
    fw_rigid_batch_t batch[ENEMIES + MAXP];
@@ -221,7 +221,7 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
          n++;
       }
    fw_scene_draw_t sc = {.rigid = batch, .rigid_count = n};
-   fw_scene_ray_query_t q = {&sc, g->sim->world, g->game->frame, {o, d, range + 1e-5f}};
+   fw_scene_ray_query_t q = {&sc, g->level->world, g->game->frame, {o, d, range + 1e-5f}};
    fw_scene_hit_t h;
    if (fw_scene_ray_next(&q, NULL, &h, NULL))
       answer = (Hit){
@@ -233,7 +233,7 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
           h.surface.normal};
    for (int i = 0; i < PROPS; i++)
    {
-      Furniture *f = &g->sim->furn[i];
+      Furniture *f = &g->level->furn[i];
       V delta = sub(g->sim->m.prop[i].pos, o);
       float t = clamp(dot(delta, d), 0, answer.dist);
       V gap = sub(delta, mul(d, t));
@@ -282,7 +282,7 @@ bool place_pawn(App *g, int i)
            .group = g->sim->group,
            .object = p,
            .kind = ENTITY_PLAYER,
-           .world = g->sim->world,
+           .world = g->level->world,
            .collider = {
                .center = pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .collision_layers = 1, .normal_mask = ~0u}});
    return bind_player(g, i, id);

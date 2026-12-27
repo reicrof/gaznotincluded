@@ -1,7 +1,9 @@
 #include "poses.h"
+#include "fieldwork_world.h"
 
-// Public camera poses and presentation inputs. The exact records after
-// AREAS are never cameras and carry no inventory, peer IDs or game state.
+_Static_assert(FW_SHARED_BYTES <= (int)FW_MATCH_WORLD_BYTES, "Increase the match world bound");
+
+// Identifiers for the camera index and the legacy releases 1–7 pose reader.
 enum {
    BIKE = ROBOTS + ENEMIES, PROPS_BASE = BIKE + 1,
    ITEMS_BASE = PROPS_BASE + PROPS, AREAS = ITEMS_BASE + DROPS, END_ID = AREAS + FIELDS,
@@ -21,7 +23,7 @@ enum { HEALTH, WEAPON, ACTION }; // Original three FWMATCH1 words, in file order
 
 fw_match_version_t match_version(const App *g)
 {
-   return (fw_match_version_t){.game = 0x4752454e, .release = 7, .map = g->mapRevision, .schema = 1};
+   return (fw_match_version_t){.game = 0x4752454e, .release = 8, .map = g->mapRevision, .schema = FW_SHARED_SCHEMA};
 }
 
 fw_match_version_t match_resume(const fw_game_t *game)
@@ -44,14 +46,10 @@ void mark_objective(App *g)
 
 void reset_cues(App *g)
 {
-   g->nextCue = 0;
-   memset(g->tails, 0, sizeof g->tails);
-   memset(g->cameras, 0, sizeof g->cameras);
-}
-
-bool match_effect_pose(const fw_match_pose_t *p, int kind)
-{
-   return p->id >= CUES && p->id < CUES + CUE_HISTORY && p->attributes[WEAPON] == (unsigned)kind;
+   g->sim->nextCue = 0;
+   memset(g->sim->cues, 0, sizeof g->sim->cues);
+   memset(g->sim->tails, 0, sizeof g->sim->tails);
+   memset(g->sim->cameras, 0, sizeof g->sim->cameras);
 }
 
 // Record before any headless, sound or camera decisions. Keep complete
@@ -59,7 +57,7 @@ bool match_effect_pose(const fw_match_pose_t *p, int kind)
 void record_effect(App *g, Effect e)
 {
    if (!g->guest && (e.kind || (unsigned)e.sound < SOUNDS))
-      g->cues[g->nextCue++ % CUE_HISTORY] = (RecordedCue){e, g->sim->m.ticks};
+      g->sim->cues[g->sim->nextCue++ % CUE_HISTORY] = (RecordedCue){e, g->sim->m.ticks};
 }
 
 void record_sound(App *g, int id, V at)
@@ -75,97 +73,10 @@ static unsigned cue_ticks(unsigned kind)
    return kind ? BURST_TICKS : FW_TICK_RATE / 2;
 }
 
-static void sample_cues(const App *g, fw_match_sample_t *out)
-{
-   // A busy frame can evict old wall marks, never players or current
-   // hazards. Keep chronological order for the particle and decal clocks.
-   unsigned slots[FW_MATCH_POSES], count = 0;
-   unsigned first = g->nextCue > CUE_HISTORY ? g->nextCue - CUE_HISTORY : 0;
-   for (unsigned n = g->nextCue; n > first && out->count + count < FW_MATCH_POSES; )
-   {
-      unsigned slot = --n % CUE_HISTORY;
-      const RecordedCue *c = g->cues + slot;
-      if (g->sim->m.ticks - c->tick < cue_ticks(c->effect.kind))
-         slots[count++] = slot;
-   }
-   while (count)
-   {
-      unsigned slot = slots[--count];
-      const RecordedCue *c = g->cues + slot;
-      Effect e = c->effect;
-      out->poses[out->count++] = (fw_match_pose_t){.id = CUES + slot, .generation = 1, .flags = FW_MATCH_EXACT,
-          .score = c->tick, .position = e.a, .yaw = e.b.x, .pitch = e.b.y, .roll = e.b.z,
-          .attributes = {e.sound + 1, e.kind}};
-   }
-}
-
-static unsigned millis(float seconds)
-{
-   return (unsigned)roundf(clamp(seconds * 1000, 0, 65535));
-}
-
-// Robots use the otherwise unused score word for their locomotion cycle.
-// This keeps a paused pose independent of the direction of the last seek.
-static unsigned robot_gait(const Gait *walk)
-{
-   float angle = atan2f(walk->travel.x, -walk->travel.z);
-   return (unsigned)roundf(walk->stride * 255 / (2 * PI)) |
-          (unsigned)roundf(clamp(walk->weight, 0, 1) * 255) << 8 |
-          (unsigned)roundf(clamp(walk->speed * 32, 0, 255)) << 16 |
-          (unsigned)roundf((angle + PI) * 255 / (2 * PI)) << 24;
-}
-
 static Gait decode_gait(unsigned bits)
 {
    return (Gait){.stride = (bits & 255) * (2 * PI / 255), .weight = (bits >> 8 & 255) / 255.f,
        .speed = (bits >> 16 & 255) / 32.f, .travel = forward((bits >> 24) * (2 * PI / 255) - PI)};
-}
-
-static void sample_camera(const App *g, fw_match_sample_t *out, unsigned i)
-{
-   const Simulation *s = g->sim;
-   const Player *p = s->m.player + i;
-   const CameraMotion *c = g->cameras + i;
-   bool local = i == (unsigned)s->me;
-   const ViewMotion *h = local ? &s->view : &c->view;
-   const Gait *walk = s->gait + i;
-   out->poses[out->count++] = (fw_match_pose_t){.id = HANDS + i, .generation = p->generation, .flags = FW_MATCH_EXACT,
-       .position = h->weaponMotion.offset, .yaw = local ? s->ads : c->ads, .pitch = h->drawTime,
-       .roll = h->hands.release, .eye_height = p->throwTime, .score = h->hands.leftPunch | h->weaponMotion.feeding << 1,
-       .attributes = {millis(local ? s->hitTime : c->hitTime), millis(local ? s->killTime : c->killTime),
-                      millis(p->charge) | millis(p->cool) << 16}};
-   out->poses[out->count++] = (fw_match_pose_t){.id = BODY + i, .generation = p->generation, .flags = FW_MATCH_EXACT,
-       .position = {walk->travel.x, walk->speed, walk->travel.z}, .yaw = walk->stride, .pitch = walk->weight,
-       .roll = p->hitDir, .eye_height = p->hp, .score = millis(p->flash),
-       .attributes = {millis(walk->air) | millis(walk->airborne) << 16, millis(walk->landing),
-                      millis(walk->hurt) | millis(walk->down) << 16}};
-}
-
-// Three fixed loot slots share one exact row. Each type takes one byte
-// of the score and each position retains its original floating-point bits.
-// Empty slots carry type zero, including padding in the last group.
-static void sample_drops(const Match *m, fw_match_sample_t *out)
-{
-   for (unsigned i = 0; i < DROPS; i += 3)
-   {
-      V pos[3] = {0};
-      unsigned types = 0;
-      for (unsigned j = 0; j < 3 && i + j < DROPS; ++j)
-      {
-         const Drop *d = m->loot + i + j;
-         if (d->gear.type)
-         {
-            types |= (unsigned)d->gear.type << (8 * j);
-            pos[j] = d->pos;
-         }
-      }
-      if (!types)
-         continue;
-      fw_match_pose_t *row = out->poses + out->count++;
-      *row = (fw_match_pose_t){.id = ITEMS_BASE + i / 3, .generation = 1, .flags = FW_MATCH_EXACT,
-          .position = pos[0], .yaw = pos[1].x, .pitch = pos[1].y, .roll = pos[1].z, .score = types};
-      memcpy(row->attributes, &pos[2], sizeof(V));
-   }
 }
 
 static bool restore_drops(Match *m, const fw_match_pose_t *p)
@@ -187,101 +98,26 @@ static bool restore_drops(Match *m, const fw_match_pose_t *p)
    return true;
 }
 
+// Only the viewer index needs poses. The generated record is authoritative
+// for every gameplay value, including cues, inventory and view motion.
 void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
 {
    const App *g = game->state;
-   const Match *m = &g->sim->m;
-   out->players = g->sim->players.roster;
-   for (int id = CREW; id < BIKE; id++)
+   const Simulation *s = g->sim;
+   out->world_bytes = fw_shared_encode(s, out->world, sizeof out->world) ? FW_SHARED_BYTES : FW_MATCH_WORLD_BYTES + 1;
+   out->players = s->roster;
+   for (unsigned i = 0; i < MAXP; i++)
    {
-      const Player *p = id < ROBOTS ? &m->player[id - CREW] : NULL;
-      const Robot *b = p ? NULL : &m->enemy[id - ROBOTS];
-      if (p ? !p->in : b->hp <= 0)
+      const Player *p = s->m.player + i;
+      if (!p->in)
          continue;
-      const Gear *gear = p ? &p->gear[(unsigned)p->sel < 5 ? p->sel : 0] : NULL;
-      const fw_player_t *owner = p ? fw_player_at(&out->players, id - CREW) : NULL;
-      unsigned gen = p ? p->generation : (unsigned)m->wave + 1;
-      V pos = p ? p->pos : b->pos;
-      bool cut = p && (g->teleports & (1u << (id - CREW)));
-      fw_match_pose_t *pose = &out->poses[out->count++];
-      *pose = (fw_match_pose_t){.id = owner ? owner->pose : (unsigned)id, .generation = gen, .position = pos,
-          .flags = (p ? FW_MATCH_PLAYER : FW_MATCH_EXACT) | (cut ? FW_MATCH_CUT : 0),
-          .yaw = p ? p->yaw : b->yaw, .pitch = p ? p->pitch : b->timer, .roll = p ? 0 : b->rest,
-          .attributes[HEALTH] = p ? (unsigned)ceilf(fmaxf(p->hp, 0)) : (unsigned)b->hp,
-          .eye_height = p ? (p->hp > 0 ? .62f : -.46f) : b->flash,
-          .attributes[WEAPON] = p ? gear->type : b->kind,
-          .score = p ? (unsigned)p->kills : robot_gait(g->sim->gait + MAXP + id - ROBOTS),
-          // Keep weapon motion seekable without advancing the live hands.
-          .attributes[ACTION] = p ? p->avatar | p->role << 4 | p->seat << 8 | !!p->aim << 12 | !!p->hold << 13 |
-              (unsigned)roundf(p->kick * 60) << 14 | (unsigned)roundf(p->swipe * 60) << 18 |
-              (unsigned)roundf(clamp(p->load * 60, 0, 511)) << 23 : (unsigned)b->target};
-      // Encode only the visible reload decisions, without magazine counts.
-      if (p && p->load > 0 && gear->type >= PISTOL && gear->type <= FIELD)
-      {
-         bool more = gear->type >= BENELLI && gear->ammo + 1 < item[gear->type].cap && gear->shells > 1;
-         pose->attributes[ACTION] |= !!gear->ammo << 6 | more << 7;
-      }
+      const fw_player_t *owner = fw_player_at(&out->players, i);
+      out->poses[out->count++] = (fw_match_pose_t){
+          .id = owner ? owner->pose : CREW + i, .generation = p->generation, .position = p->pos,
+          .flags = FW_MATCH_PLAYER | ((g->sim->teleports & (1u << i)) ? FW_MATCH_CUT : 0),
+          .yaw = p->yaw, .pitch = p->pitch, .eye_height = p->hp > 0 ? .62f : -.46f,
+          .score = (unsigned)p->kills, .attributes = {p->hp > 0}};
    }
-   for (unsigned i = 0; i < MAXP; ++i)
-      if (m->player[i].in)
-         sample_camera(g, out, i);
-   const Quad *q = &m->bike;
-   out->poses[out->count++] = (fw_match_pose_t){.id = BIKE, .generation = m->powerTick + 1, .flags = FW_MATCH_EXACT,
-       .attributes[WEAPON] = g->sim->now, .eye_height = clamp(g->sim->time - g->sim->now * DT, -999, 999),
-       .position = q->pos, .yaw = q->yaw, .pitch = q->pitch, .roll = q->roll, .score = m->ticks,
-       .attributes[HEALTH] = (unsigned)roundf(clamp(fabsf(q->speed), 0, 32) * 100) |
-           (unsigned)roundf(clamp(q->slip, 0, 1) * 255) << 16 | (unsigned)!!q->powering << 24,
-       .attributes[ACTION] = m->phase | m->power << 4 | m->wave << 8 | m->count << 16 | !!m->debug << 20};
-   for (int i = 0; i < PROPS; i++)
-   {
-      // Exact non-camera poses use the four orientation floats for the
-      // published quaternion. This avoids Euler wrapping on a tumbling prop.
-      const Pose *p = m->prop + i;
-      out->poses[out->count++] = (fw_match_pose_t){.id = PROPS_BASE+i, .generation = 1,
-          .flags = FW_MATCH_EXACT, .position = p->pos, .yaw = p->q[0], .pitch = p->q[1],
-          .roll = p->q[2], .eye_height = p->q[3]};
-   }
-   sample_drops(m, out);
-   for (int i = 0; i < FIELDS; ++i)
-   {
-      const Field *f = m->area + i;
-      const FieldTail *t = g->tails + i;
-      bool tail = t->type && m->ticks - t->ended < TAIL_TICKS;
-      if (!f->type && !tail)
-         continue;
-      fw_match_pose_t *row = out->poses + out->count++;
-      *row = (fw_match_pose_t){.id = AREAS+i, .generation = f->type ? f->serial : 1, .flags = FW_MATCH_EXACT,
-          .position = f->pos, .attributes[WEAPON] = f->type, .eye_height = f->time};
-      // The previous field's smoke can linger after this slot is reused.
-      if (tail)
-      {
-         row->yaw = t->pos.x;
-         row->pitch = t->pos.y;
-         row->roll = t->pos.z;
-         row->score = t->ended;
-         row->attributes[ACTION] = t->type;
-      }
-   }
-   // Exact rows preserve the vector bits in the attribute words. Put the
-   // robot identity in the pair's ID so 128 releases fit alongside all actors.
-   for (unsigned i = 0; i < FALLS; i++)
-   {
-      const RobotFall *f = g->sim->falls + i;
-      if (!f->serial || m->ticks - f->tick >= FALL_TICKS)
-         continue;
-      unsigned id = FALL_BASE + 2 * (i + FALLS * (f->slot + ENEMIES * f->kind));
-      fw_match_pose_t *pair = out->poses + out->count;
-      out->count += 2;
-      pair[0] = (fw_match_pose_t){.id = id, .generation = f->serial, .flags = FW_MATCH_EXACT,
-          .position = f->pos, .yaw = f->yaw, .pitch = f->timer, .roll = f->rest, .eye_height = f->flash,
-          .score = f->tick};
-      pair[1] = (fw_match_pose_t){.id = id + 1, .generation = f->serial, .flags = FW_MATCH_EXACT,
-          .position = f->hit, .yaw = f->speed, .pitch = f->stride, .roll = f->weight, .eye_height = f->air};
-      memcpy(pair[0].attributes, &f->impulse, sizeof(V));
-      memcpy(pair[1].attributes, &f->travel, sizeof(V));
-      memcpy(&pair[1].score, &f->time, sizeof(float));
-   }
-   sample_cues(g, out);
 }
 
 static const fw_match_pose_t *vehicle(const fw_match_frame_t *frame)
@@ -372,9 +208,12 @@ static Effect legacy_effect(const App *g, const fw_match_pose_t *p)
 
 typedef struct
 {
-   RecordedCue list[FW_MATCH_POSES + MAXP * MUZZLE_TICKS];
+   // A generated frame carries the entire cue ring. Legacy frames can
+   // also synthesize a muzzle cue for each player and each recent tick.
+   RecordedCue list[CUE_HISTORY + MAXP * MUZZLE_TICKS];
    unsigned count;
 } ReviewCues;
+_Static_assert((int)CUE_HISTORY >= FW_MATCH_POSES, "Allow every legacy pose to be a cue");
 
 static void legacy_visuals(App *g, const fw_match_view_t *view, ReviewCues *fx, bool audio)
 {
@@ -411,7 +250,7 @@ static void legacy_visuals(App *g, const fw_match_view_t *view, ReviewCues *fx, 
       unsigned slot = mark->actor - CREW, age = now - mark->tick;
       if (slot >= MAXP || age > m->ticks || !m->player[slot].in)
          continue;
-      if (mark->kind == MARK_IMPACT && !g->thirdPerson && slot == (unsigned)g->sim->me)
+      if (mark->kind == MARK_IMPACT && !g->thirdPerson && slot == (unsigned)g->input.me)
          g->sim->hitTime = fmaxf(0, .14f - age * DT);
       if (mark->kind != MARK_SHOT)
          continue;
@@ -438,7 +277,7 @@ static bool decode_cue(App *g, const fw_match_pose_t *p, bool effects, ReviewCue
 {
    const Match *m = &g->sim->m;
    unsigned age = m->ticks - p->score, sound = p->attributes[HEALTH], kind = p->attributes[WEAPON];
-   if (fx->count && p->score < fx->list[fx->count-1].tick)
+   if (fx->count >= COUNT(fx->list) || (fx->count && p->score < fx->list[fx->count-1].tick))
       return false;
    Effect e;
    if (!effects)
@@ -519,7 +358,7 @@ static void restore_camera(App *g, unsigned i, const fw_match_pose_t *hand, cons
        .stride = body->yaw, .weight = body->pitch, .air = (body->attributes[0] & 65535) * .001f,
        .airborne = (body->attributes[0] >> 16) * .001f, .landing = body->attributes[1] * .001f,
        .hurt = (body->attributes[2] & 65535) * .001f, .down = (body->attributes[2] >> 16) * .001f};
-   if (g->thirdPerson || i != (unsigned)s->me)
+   if (g->thirdPerson || i != (unsigned)g->input.me)
       return;
    g->recordedMotion = true;
    s->ads = hand->yaw;
@@ -530,11 +369,137 @@ static void restore_camera(App *g, unsigned i, const fw_match_pose_t *hand, cons
        .hands = {.leftPunch = hand->score & 1, .release = hand->roll, .toss = p->throwTime}};
 }
 
+// Match the bounds used by the pose reader. Positions also seed particle
+// and decal generators, which convert scaled coordinates to signed integers.
+static bool review_position(V p)
+{
+   return fabsf(p.x) <= 1.e6f && fabsf(p.y) <= 1.e6f && fabsf(p.z) <= 1.e6f;
+}
+
 // Reconstruct only render inputs, from scratch on every seek. No host
-// update or speculative guest movement runs here. Falls use a private scene.
+// update, speculative guest movement or physics step runs in this session.
+// Validate indices used by draw, viewmodel, sound and the effect builder
+// before touching the last displayed level. The generated reader has
+// already checked layout, exact length, booleans and finite numbers.
+static bool valid_scene(const App *g, const Simulation *s)
+{
+   const Match *m = &s->m;
+   if (!fw_roster_valid(&s->roster) || m->count < 1 || m->count > MAXP || m->phase < PREP || m->phase > ENDED ||
+       (unsigned)m->power > POWER_RESTORED || (unsigned)m->debug > 1 ||
+       m->lastBuyer >= MAXP || m->lastItem >= ITEMS || !review_position(m->bike.pos) ||
+       m->ticks > s->now || s->nextFx < 0 || !memchr(s->receipt, 0, sizeof s->receipt))
+      return false;
+   for (unsigned i = 0; i < MAXP; i++)
+   {
+      const Player *p = m->player + i;
+      if (!review_position(p->pos) || (unsigned)p->avatar >= AVATARS || (unsigned)p->role > ENGINEER ||
+          (unsigned)p->sel >= COUNT(p->gear) || (unsigned)p->seat > 2 ||
+          (unsigned)p->hold > PROPS || (unsigned)p->aim > 1)
+         return false;
+      for (int j = 0; j < COUNT(p->gear); j++)
+         if (p->gear[j].type >= ITEMS || p->gear[j].n > COUNT(p->gear[j].mag))
+            return false;
+   }
+   for (unsigned i = 0; i < 2; i++)
+      if ((unsigned)m->bike.seats[i] > MAXP)
+         return false;
+   for (unsigned i = 0; i < ENEMIES; i++)
+      if (!review_position(m->enemy[i].pos) || (unsigned)m->enemy[i].kind > DRONE || (unsigned)m->enemy[i].target >= MAXP)
+         return false;
+   for (unsigned i = 0; i < DROPS; i++)
+      if (!review_position(m->loot[i].pos) || m->loot[i].gear.type >= ITEMS || m->loot[i].gear.n > COUNT(m->loot[i].gear.mag))
+         return false;
+   for (unsigned i = 0; i < FIELDS; i++)
+      if (!review_position(m->area[i].pos) || !review_position(s->tails[i].pos) ||
+          (unsigned)m->area[i].type >= ITEMS || (unsigned)s->tails[i].type >= ITEMS)
+         return false;
+   for (unsigned i = 0; i < PROPS; i++)
+      if (!review_position(m->prop[i].pos))
+         return false;
+   for (unsigned i = 0; i < FALLS; i++)
+      if (s->falls[i].serial && !valid_fall(s->falls + i))
+         return false;
+   for (unsigned i = 0; i < MAXP; i++)
+      if (s->recovery[i] > RECOVERY_TICKS || (s->bodies[i].count &&
+          (s->bodies[i].count != LIMBS || !fw_ragdoll_snapshot_valid(&s->bodies[i]) ||
+           (character_rig(g, m->player[i].avatar) && s->bodies[i].bones != character_joints(g, m->player[i].avatar)))))
+         return false;
+   for (unsigned i = 0; i < CUE_HISTORY; i++)
+   {
+      const Effect *e = &s->cues[i].effect;
+      if (!review_position(e->a) || !review_position(e->b) || (unsigned)e->kind >= FX_COUNT || e->sound < -1 || e->sound >= SOUNDS)
+         return false;
+   }
+   return true;
+}
+
+static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_t *scene)
+{
+   const fw_match_frame_t *frame = viewer->frame;
+   Simulation *next = fw_alloc_push_struct(g->game->frame, Simulation);
+   if (!fw_shared_decode(next, frame->world, frame->world_bytes) || !valid_scene(g, next) ||
+       (frame->players && fw_roster_hash(frame->players, 0) != fw_roster_hash(&next->roster, 0)))
+      return false;
+   Simulation *s = g->sim;
+   int target = fw_match_player_slot(frame, viewer->target);
+   bool outside = viewer->mode != FW_MATCH_EYES || (unsigned)target >= MAXP;
+   bool rebuild = s->m.count != next->m.count || s->m.debug != next->m.debug;
+   bool advance = !rebuild && g->reviewId == viewer->info->id && g->thirdPerson == outside &&
+                  (outside || target == g->input.me) && s->m.ticks + 1 == next->m.ticks &&
+                  s->now + 1 == next->now && s->m.run == next->m.run;
+   for (unsigned i = 0; i < frame->pose_count; i++)
+      if (frame->poses[i].flags & FW_MATCH_CUT)
+         advance = false;
+   if (rebuild)
+   {
+      s->m.debug = next->m.debug;
+      build_lodge(g, next->m.count);
+   }
+   // The isolated registry owns its own handles and monotonic switch clock.
+   next->grid = s->grid;
+   if (advance)
+   {
+      memcpy(next->fx, s->fx, sizeof s->fx);
+      next->nextFx = s->nextFx;
+   }
+   if (!advance && (rebuild || g->reviewId != viewer->info->id || s->m.ticks != next->m.ticks ||
+                    memcmp(s->falls, next->falls, sizeof s->falls)))
+      clear_falls(g);
+   *s = *next;
+   grid_sync(g);
+   tick_falls(g);
+   g->thirdPerson = outside;
+   g->input.me = outside ? 0 : target;
+   g->recordedMotion = true;
+   if (g->input.me)
+   {
+      const CameraMotion *camera = s->cameras + g->input.me;
+      s->view = camera->view;
+      s->ads = camera->ads;
+      s->hitTime = camera->hitTime;
+      s->killTime = camera->killTime;
+   }
+   s->yaw = self(g)->yaw;
+   s->pitch = self(g)->pitch;
+   scene->vertical_fov = outside ? 75 * PI / 180 : view_fov(g);
+   ReviewCues fx = {0};
+   unsigned first = s->nextCue > CUE_HISTORY ? s->nextCue - CUE_HISTORY : 0;
+   for (unsigned n = first; n < s->nextCue; n++)
+   {
+      RecordedCue cue = s->cues[n % CUE_HISTORY];
+      if (s->m.ticks - cue.tick < cue_ticks(cue.effect.kind))
+         fx.list[fx.count++] = cue;
+   }
+   review_effects(g, &fx, advance);
+   g->reviewId = viewer->info->id;
+   return true;
+}
+
 static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_t *scene)
 {
    const fw_match_frame_t *frame = viewer->frame;
+   if (viewer->info && viewer->info->version.release == 8)
+      return frame && display_world(g, viewer, scene);
    const fw_match_pose_t *q = vehicle(frame);
    if (!q || !viewer->info || frame->pose_count > FW_MATCH_POSES)
       return false;
@@ -568,7 +533,7 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
    s->time = now * DT + (layout.effects ? q->eye_height : 0);
    s->effectTick = now;
    grid_sync(g);
-   memset(g->tails, 0, sizeof g->tails);
+   memset(g->sim->tails, 0, sizeof g->sim->tails);
    ReviewCues fx;
    fx.count = 0;
    const fw_match_pose_t *hands[MAXP] = {0}, *body[MAXP] = {0};
@@ -601,7 +566,7 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
             unsigned type = p->attributes[WEAPON];
             if ((type != FIRE && type != SMOKE) || m->ticks - p->score >= TAIL_TICKS)
                return false;
-            g->tails[id-TAILS] = (FieldTail){p->position, type, p->score};
+            g->sim->tails[id-TAILS] = (FieldTail){p->position, type, p->score};
          }
          else if (!is_cue(layout, id) || !decode_cue(g, p, layout.effects, &fx))
             return false;
@@ -648,7 +613,7 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
          {
             if ((type != FIRE && type != SMOKE) || m->ticks - p->score >= TAIL_TICKS)
                return false;
-            g->tails[id-AREAS] = (FieldTail){v(p->yaw, p->pitch, p->roll), type, p->score};
+            g->sim->tails[id-AREAS] = (FieldTail){v(p->yaw, p->pitch, p->roll), type, p->score};
          }
       }
       else if (id >= ITEMS_BASE)
@@ -656,6 +621,8 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       else if (id >= PROPS_BASE)
          m->prop[id-PROPS_BASE] = (Pose){p->position, {p->yaw, p->pitch, p->roll, p->eye_height}};
    }
+   memset(s->bodies, 0, sizeof s->bodies);
+   memset(s->recovery, 0, sizeof s->recovery);
    memset(s->falls, 0, sizeof s->falls);
    for (int i = 0; i < FALLS; i++)
    {
@@ -689,7 +656,7 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       if (valid_fall(&f))
          s->falls[i] = f;
    }
-   if (!same || m->ticks < previous || m->ticks - previous > 4)
+   if (!same || cut || m->ticks < previous || m->ticks - previous > 4)
       clear_falls(g);
    tick_falls(g);
    // Legacy locomotion is inferred from adjacent positions only.
@@ -703,9 +670,9 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
    s->now = now;
    int target = fw_match_player_slot(frame, viewer->target);
    bool outside = viewer->mode != FW_MATCH_EYES || (unsigned)target >= MAXP;
-   bool sameCamera = g->thirdPerson == outside && (outside || target == s->me);
+   bool sameCamera = g->thirdPerson == outside && (outside || target == g->input.me);
    g->thirdPerson = outside;
-   s->me = g->thirdPerson ? 0 : target;
+   g->input.me = g->thirdPerson ? 0 : target;
    s->view = (ViewMotion){0};
    s->hitTime = s->killTime = 0;
    s->ads = self(g)->aim;
@@ -785,8 +752,27 @@ static void legacy_audio(App *g, const fw_match_frame_t *frame, unsigned span, b
    r->power = scene->sim->grid.powered;
 }
 
-static void recorded_audio(App *g, const fw_match_frame_t *frame, ReviewLayout layout, unsigned now, unsigned span)
+static void recorded_audio(App *g, const fw_match_view_t *view, unsigned now, unsigned span)
 {
+   const fw_match_frame_t *frame = view->frame;
+   if (view->info->version.release == 8)
+   {
+      const Simulation *s = g->matchScene->sim;
+      unsigned first = s->nextCue > CUE_HISTORY ? s->nextCue - CUE_HISTORY : 0;
+      for (unsigned i = first; i < s->nextCue; ++i)
+      {
+         const RecordedCue *cue = s->cues + i % CUE_HISTORY;
+         int id = cue->effect.sound;
+         if (now - cue->tick >= span || id < 0)
+            continue;
+         if (id == S_OUTAGE || id == S_WAVE || id == S_CLEAR || id == S_WIN || id == S_LOSS)
+            local_sound(g, id);
+         else
+            world_sound(g, id, cue->effect.a);
+      }
+      return;
+   }
+   ReviewLayout layout = review_layout(view);
    for (unsigned j = 0; j < frame->pose_count; j++)
    {
       const fw_match_pose_t *p = frame->poses + j;
@@ -812,7 +798,7 @@ void review_audio(App *g, const fw_match_view_t *view)
       stop_scene_sound(g);
       *r = (ReviewAudio){.active = view->active};
       // Live doors and props don't describe the recorded scene.
-      fw_physics_t *live = g->acousticWorld ? g->acousticWorld : g->sim->world;
+      fw_physics_t *live = g->acousticWorld ? g->acousticWorld : g->level->world;
       fw_audio_configure_occlusion(g->audio, r->active ? NULL : live, NULL);
    }
    if (!r->active)
@@ -862,7 +848,7 @@ void review_audio(App *g, const fw_match_view_t *view)
          if (legacy)
             legacy_audio(g, view->frame, span, !jump && now != r->tick);
          else
-            recorded_audio(g, view->frame, layout, now, span);
+            recorded_audio(g, view, now, span);
       }
       if (finish)
          stop_scene_loops(g);
@@ -896,7 +882,13 @@ bool review_file(App *g)
    }
    else if (!strcmp(request, "latest"))
       request = NULL;
-   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1, 2, 3, 4, 5, 6}, 6);
+   // Releases 1 through 7 used the original pose schema.
+   fw_match_version_t version = match_version(g);
+   if (fw_game_match_review(g->game, request, version, NULL, 0))
+      return true;
+   version.release = 7;
+   version.schema = 1;
+   return fw_game_match_review(g->game, request, version, (uint64_t[]){6, 5, 4, 3, 2, 1}, 6);
 }
 
 static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, fw_match_scene_t *out)
@@ -917,7 +909,10 @@ static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, 
       scene->reviewLevel = fw_world_create(4u << 20);
       if (!scene->reviewLevel)
          return false;
-      scene->sim = fw_world_new(scene->reviewLevel, Simulation);
+      scene->level = fw_world_new(scene->reviewLevel, Level);
+      if (!scene->level)
+         return false;
+      scene->sim = &scene->level->sim;
       scene->opts.headless = g->opts.headless;
       if (!create_effects(scene->reviewLevel, scene->sim))
          return false;
@@ -949,7 +944,7 @@ static void review_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *out)
 
 static void hands(void *state, const fw_view_t *view, fw_frame_overlay_t *out)
 {
-   viewmodel(state, view, out);
+   viewmodel(state, view, 1.f, out);
    combat_overlay(state, out);
 }
 

@@ -281,8 +281,8 @@ static float weapon_frequency(int id)
 static void inertia_tick(App *g, int slot, WeaponMotion *s, bool continuous, float kick)
 {
    Player *p = g->sim->m.player + slot;
-   float heading = slot == g->sim->me ? g->sim->yaw : p->yaw;
-   float elevation = slot == g->sim->me ? g->sim->pitch : p->pitch;
+   float heading = slot == g->input.me ? g->sim->yaw : p->yaw;
+   float elevation = slot == g->input.me ? g->sim->pitch : p->pitch;
    int id = held(p)->type;
    if (!continuous || id < PISTOL || id > FIELD)
       *s = (WeaponMotion){.yaw = heading, .pitch = elevation};
@@ -363,16 +363,16 @@ float advance_ads(const Player *p, float ads)
 void hands_tick(App *g, bool sameRun)
 {
    Simulation *s = g->sim;
-   advance_hands(g, s->me, &s->view, sameRun);
+   advance_hands(g, g->input.me, &s->view, sameRun);
    if (g->guest)
       return;
    for (int i = 0; i < MAXP; ++i)
    {
       const Player *p = s->m.player + i;
-      CameraMotion *c = g->cameras + i;
+      CameraMotion *c = g->sim->cameras + i;
       if (!p->in || !sameRun || c->generation != p->generation)
          *c = (CameraMotion){.generation = p->generation, .hits = p->hits, .kills = p->kills};
-      if (!p->in || i == s->me)
+      if (!p->in || i == g->input.me)
          continue;
       advance_hands(g, i, &c->view, sameRun);
       c->ads = advance_ads(p, c->ads);
@@ -394,7 +394,7 @@ static Pose3 carry(App *g, Pose3 cameraFrame, int id, V motion, float kick, floa
    Handling h = handling[id];
    float draw = ease(g->sim->view.drawTime / draw_duration(id)) * (1 - a);
    float hip = 1 - a;
-   Gait gait = g->sim->gait[g->sim->me];
+   Gait gait = g->sim->gait[g->input.me];
    float step = gait.stride - h.inertia * .54f, move = gait.weight * (1 - gait.air);
    float run = move * ramp(gait.speed, 3, 5.8f);
    float lag = hip * (1 - .68f * load) * (1 - draw);
@@ -478,7 +478,7 @@ V display_muzzle(App *g, V origin)
    // flash and the gun receive the same impulse exactly once.
    WeaponMotion motion = g->sim->view.weaponMotion;
    if (!g->recordedMotion)
-      inertia_tick(g, g->sim->me, &motion, g->sim->view.shown == id && g->sim->view.hands.slot == p->sel, .15f);
+      inertia_tick(g, g->input.me, &motion, g->sim->view.shown == id && g->sim->view.hands.slot == p->sel, .15f);
    Pose3 gun = carry(g, frame(eye(p), x, cross(x, d), d), id, motion.offset, 1, 0, (Reload){0});
    float length = gun_length(id);
    return socket(gun, 0, -stock[id].bore * length, length + .025f);
@@ -581,14 +581,14 @@ static Aim free_hands(Models *m, Pose3 cameraFrame, Pose3 gun, int id, float pro
    return targets;
 }
 
-void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
+void viewmodel(App *g, const fw_view_t *view, float alpha, fw_frame_overlay_t *out)
 {
    Player *p = self(g);
    int id = held(p)->type;
    if (!p->hp || p->hold || p->seat == 1)
       return;
    fw_alloc_t *f = g->game->frame;
-   Models m = {.g = g, .owner = g->sim->pawn[g->sim->me], .capacity = 32, .frame = f, .poses = fw_alloc_push_struct_array(f, Pose3, 32)};
+   Models m = {.g = g, .owner = g->sim->pawn[g->input.me], .capacity = 32, .frame = f, .poses = fw_alloc_push_struct_array(f, Pose3, 32)};
    fw_view_t *overlay = fw_alloc_push_struct(f, fw_view_t);
    *overlay = *view;
    overlay->near_clip = .015f;
@@ -605,7 +605,7 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
    bool pistol = id <= SNUB;
    Pose3 cameraFrame = frame(view->camera.eye, view->right, view->up, view->forward);
    WeaponMotion *s = &g->sim->view.weaponMotion;
-   V motion = fw_lerp(s->previous, s->offset, fw_game_alpha(g->game));
+   V motion = fw_lerp(s->previous, s->offset, alpha);
    if (kick == 1)
       motion = s->offset;
    if (g->reviewLevel && !g->recordedMotion && kick > 0)
@@ -613,7 +613,7 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
       // Older matches store the kick timer, not the hand spring. Sample the
       // same impulse as display_muzzle, even on a seek into the recoil.
       WeaponMotion shot = {0};
-      inertia_tick(g, g->sim->me, &shot, false, p->kick);
+      inertia_tick(g, g->input.me, &shot, false, p->kick);
       int age = (int)roundf((.15f - p->kick) * FW_TICK_RATE);
       for (int i = 0; i < age; ++i)
          spring(&shot, weapon_frequency(id));
@@ -854,9 +854,9 @@ V drone_pose(Models *m, const Robot *r)
 
 // Verify the actual mount transforms against the shot pattern, independently
 // of the GPU. Include a moving, recoiling and mid-draw weapon at the ADS gate.
-bool check_sights(void)
+bool check_sights(fw_alloc_t *scratch)
 {
-   App *g = test_app();
+   App *g = test_app(scratch);
    if (!g)
       return false;
    bool ok = true;
@@ -904,6 +904,5 @@ bool check_sights(void)
       }
    }
    printf("Twelve ADS sight lines, worst offset %.4f px at 1080p\n", worst);
-   free(g);
    return ok && worst < .05f;
 }

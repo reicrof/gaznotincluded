@@ -4,22 +4,42 @@ bool replay_init(App *g)
 {
    fw_alloc_t *level = g->game->level;
    g->reg = g->game->entities;
-   Simulation *s = g->sim = fw_world_new(level, Simulation);
-   if (!s || !g->reg || !fw_world_watch_pointer(level, s->world) || !fw_world_watch_pointer(level, s->routes))
+   g->level = fw_world_new(level, Level);
+   Simulation *s = g->sim = g->level ? &g->level->sim : NULL;
+   if (!s || !g->reg || !fw_world_watch_pointer(level, g->level->world) || !fw_world_watch_pointer(level, g->level->routes))
       return false;
-   for (int i = 0; i < COUNT(s->nav); ++i)
-      if (!fw_world_watch_pointer(level, s->nav[i]))
+   for (int i = 0; i < COUNT(g->level->nav); ++i)
+      if (!fw_world_watch_pointer(level, g->level->nav[i]))
          return false;
-   if (!fw_players_init(&s->players, MAXP, FW_PLAYERS_HOST))
+   if (!fw_players_init(&g->input.players, MAXP, FW_PLAYERS_HOST))
       return false;
+   fw_players_publish(&g->input.players, &s->roster, &s->lastPlayer);
    fw_world_set_root(level, s);
    return true;
 }
 
 void replay_capture(fw_game_t *game, void *root)
 {
-   (void)root;
    App *g = game->state;
+   Simulation *s = root;
+#ifdef FW_VERIFY_WORLD
+   Level *live = root;
+   if (!fw_world_allocation_matches(game->level, live, "Level", sizeof *live, 1) ||
+       !fw_world_link_registered(game->level, &live->world) ||
+       !fw_world_link_registered(game->level, &live->routes) ||
+       !fw_world_link_registered(game->level, &live->nav[0]) ||
+       !fw_world_link_registered(game->level, &live->nav[1]) ||
+       (live->routes && !fw_world_allocation_matches(game->level, live->routes, "Routes", sizeof(Routes), 1)))
+   {
+      fprintf(stderr, "Invalid world allocation or unregistered Level pointer at tick %u\n", s->now);
+      fw_game_exit(game, 1);
+      return;
+   }
+#endif
+   if (!fw_game_rewind_info(game).active)
+   {
+      fw_players_publish(&g->input.players, &s->roster, &s->lastPlayer);
+   }
    // The first private checkpoint after F12 can precede the first live
    // input and update. Resolve pending releases before it copies the world.
    // Never change a reversible image while previewing the timeline.
@@ -35,8 +55,20 @@ void replay_restored(fw_game_t *game, void *root)
    g->scrubbing = fw_game_rewind_info(game).active;
    fw_audio_reset_reverb(g->audio);
    clear_falls(g);
-   g->sim = root;
-   reset_cues(g);
+   g->level = root;
+   g->sim = &g->level->sim;
+   if (!g->net && fw_game_replay_info(game).state != FW_REPLAY_PLAYING)
+   {
+      if (!fw_players_restore_offline(&g->input.players, &g->sim->roster, g->sim->lastPlayer))
+      {
+         fprintf(stderr, "Invalid offline player roster at tick %u\n", g->sim->now);
+         fw_game_exit(game, 1);
+         return;
+      }
+      g->input.host = (Authority){0};
+      g->input.me = 0;
+      g->input.menu = g->sim->m.phase >= WIN ? RESULTS : g->sim->m.phase ? GAME : HOME;
+   }
    g->reg = game->entities;
    g->mp = (Multiplayer){0};
    g->ttl = 0;
@@ -53,27 +85,27 @@ void replay_restored(fw_game_t *game, void *root)
    if (!g->watching && !g->scrubbing)
    {
       clear_controls(g, true);
-      g->sim->sens = g->liveSens;
-      g->sim->toggle = g->liveToggle;
+      g->input.sens = g->liveSens;
+      g->input.toggle = g->liveToggle;
    }
    if (g->audio)
    {
       stop_scene_sound(g);
       g->aimingSound = self(g)->aim;
-      fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
+      fw_audio_configure_occlusion(g->audio, g->level->world, NULL);
    }
    if (game->window && !g->lighting.open && !g->scrubbing)
-      fw_window_capture(game->window, !g->watching && g->sim->menu == GAME);
+      fw_window_capture(game->window, !g->watching && g->input.menu == GAME);
 }
 
 // A button is resolved during presentation, after zero or more ticks. Replay
 // the resulting action at that boundary, independent of the viewer's frame rate.
-MenuInput menu_state(const Simulation *s)
+MenuInput menu_state(const InputAdapter *s)
 {
    return (MenuInput){s->local, s->menu, s->back, s->tab, s->debugCmd, s->sens, s->toggle, s->leave};
 }
 
-static void apply_menu(Simulation *s, MenuInput input)
+static void apply_menu(InputAdapter *s, MenuInput input)
 {
    s->menu = input.menu;
    s->local = input.local;
@@ -90,8 +122,8 @@ static void apply_menu(Simulation *s, MenuInput input)
 // through external_event after presentation, independently of frame rate.
 void stage_menu(App *g, MenuInput before)
 {
-   g->pendingMenu = menu_state(g->sim);
-   apply_menu(g->sim, before);
+   g->pendingMenu = menu_state(&g->input);
+   apply_menu(&g->input, before);
 }
 
 void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t size)
@@ -101,7 +133,7 @@ void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t 
    MenuInput input;
    memcpy(&input, data, sizeof input);
    App *g = game->state;
-   Simulation *s = g->sim;
+   InputAdapter *s = &g->input;
    if (s->menu != input.menu)
       go(g, input.menu);
    apply_menu(s, input);
@@ -128,32 +160,32 @@ void resume_controls(App *g)
       // A button released while scrubbing must not remain held there.
       if (!g->watching)
          for (int i = 0; i < GAME_BUTTONS; ++i)
-            if (g->sim->buttons[i] && !fw_game_action_down(g->game, i))
+            if (g->input.buttons[i] && !fw_game_action_down(g->game, i))
             {
                clear_controls(g, true);
                break;
             }
       if (g->game->window && !g->lighting.open)
-         fw_window_capture(g->game->window, !g->watching && g->sim->menu == GAME);
+         fw_window_capture(g->game->window, !g->watching && g->input.menu == GAME);
    }
    // F12 owns button releases while open. Cancel once before live play
    // ticks again or before the first new input after a paused edit.
    if (g->lighting.releaseInput && (g->net || !g->lighting.open || !fw_game_paused(g->game)))
    {
-      if (g->sim->world && playing(g) && !g->net)
+      if (g->level->world && playing(g) && !g->net)
          sync_props(g);
       if (g->game->window && !g->lighting.open)
-         fw_window_capture(g->game->window, g->sim->menu == GAME);
+         fw_window_capture(g->game->window, g->input.menu == GAME);
       g->lighting.releaseInput = false;
       clear_controls(g, true);
    }
    if (g->opts.hostViewer || !g->watching || fw_game_replay_info(g->game).state == FW_REPLAY_PLAYING)
       return;
    g->watching = false;
-   g->sim->sens = g->liveSens;
-   g->sim->toggle = g->liveToggle;
+   g->input.sens = g->liveSens;
+   g->input.toggle = g->liveToggle;
    if (g->game->window)
-      fw_window_capture(g->game->window, g->sim->menu == GAME);
+      fw_window_capture(g->game->window, g->input.menu == GAME);
    // The last recorded tick can have movement or a trigger held down.
    clear_controls(g, true);
 }
@@ -199,10 +231,10 @@ static uint64_t command_hash(uint64_t h, const Cmd *c)
    return h;
 }
 
-uint64_t replay_digest(const fw_game_t *game, uint64_t h)
+// Only private continuation and crash checks need the state that resolves
+// future commands. Keep it independent of the gameplay digest and exports.
+static uint64_t adapter_digest(const InputAdapter *s, uint64_t h)
 {
-   const Simulation *s = fw_world_root(game->level);
-   const Match *m = &s->m;
    const Authority *a = &s->host;
    h = fw_players_hash(&s->players, h);
    MIX(a->lastRun);
@@ -223,20 +255,31 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
          h = command_hash(h, &r->cmd);
       }
    }
+   return command_hash(h, &s->local);
+}
+
+uint64_t private_replay_digest(const fw_game_t *game, uint64_t h)
+{
+   const App *g = game->state;
+   uint64_t adapter = adapter_digest(&g->input, 0);
+   h = replay_digest(game, h);
+   return fw_replay_hash_value(h, adapter);
+}
+
+uint64_t replay_digest(const fw_game_t *game, uint64_t h)
+{
+   const Level *level = fw_world_root(game->level);
+   const Simulation *s = &level->sim;
+   const Match *m = &s->m;
+   h = fw_roster_hash(&s->roster, h);
+   MIX(s->lastPlayer);
    MIX(s->now);
    MIX(s->effectTick);
    MIX(s->time);
    MIX(s->oldphase);
-   MIX(s->menu);
-   MIX(s->me);
    MIX(s->yaw);
    MIX(s->pitch);
    MIX(s->ads);
-   MIX(s->aiming);
-   MIX(s->lastSeat);
-   MIX(s->sens);
-   MIX(s->toggle);
-   MIX(s->buttons);
    MIX(s->group);
    MIX(s->pool.drops);
    MIX(s->pool.shots);
@@ -248,10 +291,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(s->pawn);
    MIX(s->botId);
    for (int i = 0; i < PROPS; i++)
-      MIX(s->furn[i].id);
-   MIX(s->debugCmd);
-   MIX(s->leave);
-   h = command_hash(h, &s->local);
+      MIX(level->furn[i].id);
    MIX(m->run);
    MIX(m->ticks);
    MIX(m->phase);
@@ -300,10 +340,10 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
       // Only gameplay bodies contribute to verification. Robot falls and
       // their presentation clock can be absent on a headless verifier.
       MIX(s->recovery[i]);
-      MIX(s->downed[i].count);
-      for (unsigned j = 0; j < s->downed[i].count; j++)
+      MIX(level->downed[i].count);
+      for (unsigned j = 0; j < level->downed[i].count; j++)
       {
-         Id limb = s->downed[i].bodies[j];
+         Id limb = level->downed[i].bodies[j];
          fw_body_pose_t pose = fw_entity_pose(game->entities, limb, 1);
          V velocity = fw_entity_velocity(game->entities, limb);
          MIX(pose.position);
@@ -415,5 +455,5 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
       MIX(r->owner);
       MIX(r->centered);
    }
-   return route_digest(s, h);
+   return route_digest(level, h);
 }

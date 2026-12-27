@@ -63,15 +63,15 @@ void message(App *g, const char *msg)
 }
 void clear_controls(App *g, bool cancel)
 {
-   g->sim->click = g->sim->enter = false;
-   g->sim->aiming = false;
-   g->sim->focus = 0;
-   g->sim->hover = -1;
-   memset(g->sim->buttons, 0, sizeof g->sim->buttons);
+   g->input.click = g->input.enter = false;
+   g->input.aiming = false;
+   g->input.focus = 0;
+   g->input.hover = -1;
+   memset(g->input.buttons, 0, sizeof g->input.buttons);
    if (cancel)
    {
-      g->sim->local.actions = CANCEL;
-      g->sim->local.buy = g->sim->local.slot = 0;
+      g->input.local.actions = CANCEL;
+      g->input.local.buy = g->input.local.slot = 0;
    }
 }
 void go(App *g, int menu)
@@ -82,15 +82,15 @@ void go(App *g, int menu)
       return;
    }
    cancel_edit(g);
-   g->sim->menu = menu;
+   g->input.menu = menu;
    // A recorded overlay resolves the action now and applies its side
    // effects once, after the previous physics result has been published.
    if (g->menuInput)
    {
       if (menu != GAME)
       {
-         g->sim->local.actions = CANCEL;
-         g->sim->local.buy = g->sim->local.slot = 0;
+         g->input.local.actions = CANCEL;
+         g->input.local.buy = g->input.local.slot = 0;
       }
       return;
    }
@@ -101,21 +101,21 @@ void go(App *g, int menu)
 }
 void control(App *g)
 {
-   Cmd c = g->sim->local;
+   Cmd c = g->input.local;
    c.yaw = g->sim->yaw;
    c.pitch = g->sim->pitch;
-   if (g->sim->menu == GAME)
+   if (g->input.menu == GAME)
    {
-      c.move = g->sim->buttons[MOVE_AHEAD] - g->sim->buttons[MOVE_BACK];
-      c.strafe = g->sim->buttons[MOVE_RIGHT] - g->sim->buttons[MOVE_LEFT];
-      c.run = g->sim->buttons[SPRINT];
-      c.fire = g->sim->buttons[FIRE_GUN];
-      c.ads = g->sim->toggle ? g->sim->aiming : g->sim->buttons[AIM_GUN];
-      c.use = g->sim->buttons[INTERACT];
-      c.toss = g->sim->buttons[TOSS];
+      c.move = g->input.buttons[MOVE_AHEAD] - g->input.buttons[MOVE_BACK];
+      c.strafe = g->input.buttons[MOVE_RIGHT] - g->input.buttons[MOVE_LEFT];
+      c.run = g->input.buttons[SPRINT];
+      c.fire = g->input.buttons[FIRE_GUN];
+      c.ads = g->input.toggle ? g->input.aiming : g->input.buttons[AIM_GUN];
+      c.use = g->input.buttons[INTERACT];
+      c.toss = g->input.buttons[TOSS];
    }
    send_cmd(g, c);
-   g->sim->local.buy = g->sim->local.actions = g->sim->local.slot = 0;
+   g->input.local.buy = g->input.local.actions = g->input.local.slot = 0;
 }
 void event(fw_game_t *game, const fw_game_event_t *e)
 {
@@ -136,7 +136,7 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          fw_game_exit(game, 0);
       return;
    }
-   if (e->type == FW_GAME_POINTER_MOVE && g->sim->menu != GAME)
+   if (e->type == FW_GAME_POINTER_MOVE && g->input.menu != GAME)
       g->pointerMoved = true;
    if (g->editing && e->type != FW_GAME_FOCUS_LOST)
    {
@@ -144,19 +144,19 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          cancel_edit(g);
       else if (e->type == FW_GAME_POINTER_MOVE || e->type == FW_GAME_POINTER_DOWN)
       {
-         g->sim->x = e->x;
-         g->sim->y = e->y;
+         g->input.x = e->x;
+         g->input.y = e->y;
          if (e->type == FW_GAME_POINTER_DOWN && e->button == 1)
-            g->sim->click = true;
+            g->input.click = true;
       }
       return;
    }
-   if (g->sim->menu != JOIN && !gameplay_input(game, e))
+   if (g->input.menu != JOIN && !gameplay_input(game, e))
       return;
    if (e->type == FW_GAME_FOCUS_LOST)
    {
       clear_controls(g, true);
-      if (g->sim->menu == GAME && !g->opts.style)
+      if (g->input.menu == GAME && !g->opts.style)
          go(g, PAUSE);
       return;
    }
@@ -164,13 +164,13 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       return;
    if (e->type == FW_GAME_POINTER_DOWN || e->type == FW_GAME_POINTER_UP || e->type == FW_GAME_POINTER_MOVE)
    {
-      g->sim->x = e->x;
-      g->sim->y = e->y;
+      g->input.x = e->x;
+      g->input.y = e->y;
    }
    if (down && k == FW_KEY_ESCAPE)
    {
       ui_sound(g, S_BACK);
-      switch (g->sim->menu)
+      switch (g->input.menu)
       {
          case GAME:
             go(g, PAUSE);
@@ -184,10 +184,10 @@ void event(fw_game_t *game, const fw_game_event_t *e)
             go(g, ROOM);
             break;
          case OPTIONS:
-            go(g, g->sim->back);
+            go(g, g->input.back);
             break;
          case ROOM:
-            g->sim->leave = true;
+            g->input.leave = true;
             break;
          case JOIN:
             go(g, HOME);
@@ -195,28 +195,28 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       }
       return;
    }
-   if (g->sim->menu != GAME)
+   if (g->input.menu != GAME)
    {
       if (e->type == FW_GAME_POINTER_DOWN && e->button == 1)
-         g->sim->click = true;
+         g->input.click = true;
       if (down && k == FW_KEY_RETURN)
       {
          ui_sound(g, S_OK);
-         g->sim->enter = true;
+         g->input.enter = true;
       }
-      if (down && g->sim->menu == HOME && (k == FW_KEY_UP || k == FW_KEY_DOWN))
+      if (down && g->input.menu == HOME && (k == FW_KEY_UP || k == FW_KEY_DOWN))
       {
-         g->sim->focus = (g->sim->focus + (k == FW_KEY_UP ? 4 : 1)) % 5;
-         g->sim->hover = g->sim->focus;
+         g->input.focus = (g->input.focus + (k == FW_KEY_UP ? 4 : 1)) % 5;
+         g->input.hover = g->input.focus;
          ui_sound(g, S_TICK);
       }
       if (e->type == FW_GAME_POINTER_MOVE)
-         g->sim->hover = -1;
-      if (down && g->sim->menu == RESULTS && k == FW_KEY_RETURN && !g->guest)
-         g->sim->local.actions |= STOP;
-      if (down && g->sim->menu == PAUSE && k == FW_KEY_RETURN)
+         g->input.hover = -1;
+      if (down && g->input.menu == RESULTS && k == FW_KEY_RETURN && !g->guest)
+         g->input.local.actions |= STOP;
+      if (down && g->input.menu == PAUSE && k == FW_KEY_RETURN)
          go(g, GAME);
-      if (down && g->sim->menu == JOIN)
+      if (down && g->input.menu == JOIN)
       {
          int n = strlen(g->code);
          if (n && k == FW_KEY_BACKSPACE)
@@ -229,10 +229,10 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       }
       return;
    }
-   Cmd *c = &g->sim->local;
+   Cmd *c = &g->input.local;
    if (e->type == FW_GAME_POINTER_MOVE)
    {
-      float s = g->sim->sens * (tanf(view_fov(g) * .5f) / tanf(37.5f * PI / 180));
+      float s = g->input.sens * (tanf(view_fov(g) * .5f) / tanf(37.5f * PI / 180));
       g->sim->yaw = remainderf(g->sim->yaw + s * e->dx, 2 * PI);
       g->sim->pitch = clamp(g->sim->pitch - s * e->dy, -1.51, 1.51);
    }
@@ -246,7 +246,7 @@ void event(fw_game_t *game, const fw_game_event_t *e)
       return;
    // A second binding may keep the same action held after the first
    // button comes up. Emit only the first press and last release.
-   bool *held = &g->sim->buttons[action];
+   bool *held = &g->input.buttons[action];
    bool pressed = fw_game_event_pressed(e);
    if (*held == pressed || (!pressed && fw_game_action_down(game, action)))
       return;
@@ -266,11 +266,11 @@ void event(fw_game_t *game, const fw_game_event_t *e)
    switch (action)
    {
       case STRIKE: c->actions |= BASH; break;
-      case AIM_GUN: g->sim->aiming = !g->sim->aiming; break;
+      case AIM_GUN: g->input.aiming = !g->input.aiming; break;
       case DISCARD:
       case RELOAD_GUN:
          c->actions |= action == DISCARD ? DROP_WEAPON : RELOAD;
-         g->sim->aiming = false;
+         g->input.aiming = false;
          break;
       case LEAP: c->actions |= JUMP; break;
       case INTERACT: c->actions |= USE; break;

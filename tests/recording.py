@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import socket
+import shutil
 import resource
 import signal
 import subprocess
@@ -12,7 +13,18 @@ from offscreen import environment, preferences
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 build = Path(os.environ.get("GRENVILLE_BIN", "zig-out/bin")).resolve()
 with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
-    root = Path(tmp)
+    root = Path(tmp).resolve()
+    # Private checkpoint identity includes the executable. A simultaneous
+    # editor build must not replace the driver between a crash and recovery.
+    source, build = build, root / "bin"
+    build.mkdir()
+    for name in ("grenville", "editor_test"):
+        shutil.copy2(source / name, build / name)
+    for name in ("assets", "shaders"):
+        (build / name).symlink_to(source / name, target_is_directory=True)
+    (build / "maps").mkdir()
+    shutil.copy2(Path(__file__).resolve().parents[1] / "maps/grenville.glb", build / "maps/grenville.glb")
+    shutil.copy2(Path(__file__).resolve().parents[1] / "maps/grenville.rooms", build / "maps/grenville.rooms")
     host = environment(root / "server")
     host.pop("FW_REPLAY_MIB", None)
     guest = dict(environment(root / "guest"), FW_REPLAY_MIB="4096")
@@ -64,10 +76,10 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
 
     serve = ["--host", "--loopback", "--port", port, "--cert", cert, "--key", key]
     join = ["--connect", "127.0.0.1", "--ca", cert, "--port", port]
-    log = pair(exe + serve + ["--ticks", "180", "--record"], host, exe + join + ["--ticks", "81"])
+    log = pair(exe + serve + ["--ticks", "360", "--record"], host, exe + join + ["--ticks", "81"])
     assert "automatic=1 manual=1 limit=134217728" in log
     folder = preferences(root / "server")
-    recording = folder / "host-v6.replay"
+    recording = folder / "host-v7.replay"
     assert recording.stat().st_size
     run(exe + ["--host-replay", recording], environment(root / "viewer"))
     bad = root / "truncated.replay"
@@ -81,8 +93,10 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     assert "phase=4" in run(driver + ["--host-replay", recording], offline)
     clip = run(driver + ["--host-replay", "clip"], offline)
     assert "Offline host verified" in clip and "Restored pending purchase" in clip
-    match, = folder.glob("host-v6-*.fwm")
-    assert "Match viewer verified" in run(driver + ["--review", match], offline)
+    match, = folder.glob("host-v7-*.fwm")
+    review = run(driver + ["--review", match], offline)
+    assert "Match viewer verified" in review and "Recovered solved survivor pose" in review
+    print("PASS survivor bones, isolated hosted playback, robot fall seek and legacy match layouts")
     run(exe + ["--review", "latest"], host)
     damaged = root / "bad.fwm"
     damaged.write_bytes(match.read_bytes()[:-16])
@@ -95,13 +109,13 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     (guest_folder / "settings.txt").write_text("2 0 0.0024 0.7 1 1 1 0")
     shared = dict(graphics, GREN_REVIEW_DONE=str(root / "reviewed"))
     pair(driver + serve + ["--record"], shared, driver + join, True)
-    assert len(list(folder.glob("host-v6-*.fwm"))) == 2
+    assert len(list(folder.glob("host-v7-*.fwm"))) == 2
     assert "Offline host verified" in run(driver + ["--host-replay", recording], offline)
     print("PASS shared review from results, independent cameras, seek and private verification")
     results = dict(host, GREN_REPLAY_TEST="host-results")
     for extra in ([], ["--no-history"]):
         assert "Verified manual end" in run(driver + serve + extra, results)
-    assert len(list(folder.glob("host-v6-*.fwm"))) == 6
+    assert len(list(folder.glob("host-v7-*.fwm"))) == 6
     run(exe + ["--review", "latest"], host)
     interrupted = dict(host, GREN_REPLAY_TEST="host-interrupted", FW_REPLAY_MIB="0")
     assert "Verified offline review" in run(driver + serve, interrupted)

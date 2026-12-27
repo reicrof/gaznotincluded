@@ -1,6 +1,8 @@
+#include "poses.h"
+#include "fieldwork_world.h"
 // Exercise the actual console parser, worker physics, world restoration and
 // fatal signal handler in a disposable offscreen process.
-#include "grenville.h"
+#include <fieldwork/replay_contract.h>
 #include <signal.h>
 
 #define REQUIRE(c)                                                   \
@@ -87,7 +89,7 @@ static void verify_furniture(App *g)
    {
       const LodgeProp *prop = fw_component_read(g->reg, id, type);
       REQUIRE(prop && prop->slot < PROPS);
-      const Furniture *f = &g->sim->furn[prop->slot];
+      const Furniture *f = &g->level->furn[prop->slot];
       REQUIRE(id.value == f->id.value && prop->kind == (unsigned)f->kind);
       REQUIRE(fw_entity_find_authored(g->reg, lodge, g->map->propIds[prop->slot]).value == id.value);
       ++count;
@@ -179,10 +181,14 @@ static void fixture_restore(fw_game_t *game, void *root)
    App *g = game->state;
    if (g->opts.playback && !strcmp(g->opts.playback, "clip"))
    {
-      Requests *q = &g->sim->host.requests[1];
+      Requests *q = &g->input.host.requests[1];
       REQUIRE(q->count == 1 && q->items[q->head].cmd.buy == GAS);
-      REQUIRE(fw_player_connected(&g->sim->players, 1) && g->sim->host.input[1]);
-      REQUIRE(g->sim->downed[0].count == LIMBS);
+      REQUIRE(fw_player_connected(&g->input.players, 1) && g->input.host.input[1]);
+      REQUIRE(g->level->downed[0].count == LIMBS);
+      uint64_t gameplay = replay_digest(game, 0), restart = private_replay_digest(game, 0);
+      q->count = 0;
+      REQUIRE(gameplay == replay_digest(game, 0) && restart != private_replay_digest(game, 0));
+      q->count = 1;
       puts("Restored pending purchase and guest input");
    }
 }
@@ -196,16 +202,16 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
    else if (type == 103)
       self(g)->hp = 0;
    else if (type == 104)
-      g->sim->local.actions |= FREE | TOOL;  // Add a camera target.
+      g->input.local.actions |= FREE | TOOL;  // Add a camera target.
    else if (type == 102)
    {
-      Requests *q = &g->sim->host.requests[1];
+      Requests *q = &g->input.host.requests[1];
       REQUIRE(!q->count);
       // Include a live articulated island in the rotating checkpoint. The
       // headless verifier must restore it before the next worker tick.
       m->player[0].shield = 0;
       damage_player(g, 0, 99, m->player[1].pos);
-      REQUIRE(g->sim->downed[0].count == LIMBS);
+      REQUIRE(g->level->downed[0].count == LIMBS);
       m->debug = true;  // Permit a remote order away from the counter.
       q->head = REQUESTS - 1;
       q->count = 2;
@@ -246,7 +252,7 @@ static const App *review_scene(const App *g)
 static void open_results_replay(App *g)
 {
    fw_match_view_t view = fw_game_match_view(g->game);
-   REQUIRE(g->sim->menu == RESULTS && !view.active && !view.frame && view.can_open);
+   REQUIRE(g->input.menu == RESULTS && !view.active && !view.frame && view.can_open);
    REQUIRE(fw_game_click(g->game, 435, 445));
 }
 
@@ -256,17 +262,17 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    present_game(game, info);
    REQUIRE(fw_game_match_view(g->game).available && !fw_game_record_status(game).permitted && !fw_game_rewind_info(game).capacity);
    static int stage;
-   if (stage == 0 && g->connected && g->sim->me && g->sim->menu == ROOM)
+   if (stage == 0 && g->connected && g->input.me && g->input.menu == ROOM)
    {
       REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       stage++;
    }
-   if (stage == 1 && g->sim->menu == GAME)
+   if (stage == 1 && g->input.menu == GAME)
    {
       REQUIRE(fw_game_tap(game, FIRE_GUN));
       stage++;
    }
-   if (stage == 2 && !g->checks && g->sim->menu == RESULTS)
+   if (stage == 2 && !g->checks && g->input.menu == RESULTS)
    {
       REQUIRE(self(g)->shots == 1 && !fw_game_match_view(game).active);
       if (fw_game_match_view(game).can_open)
@@ -278,7 +284,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    }
    if (stage == 7 && !fw_game_match_view(g->game).active)
    {
-      REQUIRE(g->sim->menu == RESULTS && g->connected && fw_net_replay_review_active(g->net));
+      REQUIRE(g->input.menu == RESULTS && g->connected && fw_net_replay_review_active(g->net));
       REQUIRE(fw_game_match_view(game).can_open && self(g)->shots == 1);
       FILE *done = fopen(getenv("GREN_REVIEW_DONE"), "w");
       REQUIRE(done && !fclose(done));
@@ -286,7 +292,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    }
    if (stage == 8 && !fw_net_replay_review_active(g->net))
    {
-      REQUIRE(!fw_game_match_view(g->game).active && g->sim->menu == RESULTS && g->connected);
+      REQUIRE(!fw_game_match_view(g->game).active && g->input.menu == RESULTS && g->connected);
       puts("Guest returned to live results");
       fw_game_exit(game, 0);
       return;
@@ -295,8 +301,8 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    if (!scene)
       return;
    REQUIRE(!fw_game_press(game, MOVE_AHEAD));
-   REQUIRE(stage >= 2 && g->sim->m.phase == WIN && g->sim->menu == RESULTS);
-   REQUIRE(scene->reg != g->reg && scene->sim != g->sim && !scene->sim->world && info.draws);
+   REQUIRE(stage >= 2 && g->sim->m.phase == WIN && g->input.menu == RESULTS);
+   REQUIRE(scene->reg != g->reg && scene->sim != g->sim && !scene->level->world && info.draws);
    fw_match_view_t viewer = fw_game_match_view(g->game);
    const fw_match_info_t *match = viewer.info;
    static V initial;
@@ -310,7 +316,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
          return;
       REQUIRE(count == 1 && !stars[0].mine && stars[0].color == 0xffb254ff);
       const fw_player_t *host = fw_player_host(viewer.frame->players);
-      REQUIRE(host && viewer.player == host->id && viewer.player != g->sim->players.local);
+      REQUIRE(host && viewer.player == host->id && viewer.player != g->input.players.local);
       REQUIRE(stars[0].author == host->id && !strcmp(stars[0].name, host->name));
       // The guest marks the timeline while looking through the host's eyes.
       REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_MOUSE_RIGHT, .x = 940, .y = 630}));
@@ -320,8 +326,8 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    else if (stage == 3)
    {
       Player *p = &scene->sim->m.player[1];
-      REQUIRE(viewer.mode == FW_MATCH_EYES && viewer.target == 2 && scene->sim->me == 1);
-      REQUIRE(viewer.player == g->sim->players.local);
+      REQUIRE(viewer.mode == FW_MATCH_EYES && viewer.target == 2 && scene->input.me == 1);
+      REQUIRE(viewer.player == g->input.players.local);
       REQUIRE(len(sub(viewer.camera.eye, eye(p))) < .001f);
       REQUIRE(viewer.camera.yaw == p->yaw && viewer.camera.pitch == p->pitch);
       initial = viewer.camera.eye;
@@ -332,7 +338,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    else if (stage == 4)
    {
       REQUIRE(viewer.mode == FW_MATCH_FREE && viewer.paused && len(sub(viewer.camera.eye, initial)) > .1f);
-      REQUIRE(viewer.frame->tick == match->first && !g->sim->buttons[MOVE_AHEAD]);
+      REQUIRE(viewer.frame->tick == match->first && !g->input.buttons[MOVE_AHEAD]);
       key(game, FW_KEY_W, false);
       REQUIRE(fw_game_tap_key(game, FW_KEY_C));
       stage++;
@@ -351,7 +357,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       if (count < 2)
          return;
       REQUIRE(count == 2 && stars[1].mine && stars[1].color == 0x67d9f7ff);
-      const fw_player_t *local = fw_player_local(&g->sim->players);
+      const fw_player_t *local = fw_player_local(&g->input.players);
       REQUIRE(local && stars[1].author == local->id && !strcmp(stars[1].name, local->name));
       REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       stage++;
@@ -388,12 +394,12 @@ static void match_results(App *g)
    }
    if (m->phase == WAVE && m->run == 3)
       REQUIRE(fw_game_external_event(g->game, 101, NULL, 0));
-   if (g->sim->menu == PAUSE && m->ticks == 4)
+   if (g->input.menu == PAUSE && m->ticks == 4)
       REQUIRE(fw_game_click(game, 640, 472));  // End run
    if (m->phase < WIN)
       return;
    REQUIRE(m->phase == (m->run == 1 ? ENDED : m->run == 2 ? LOSS : WIN));
-   REQUIRE(g->sim->menu == RESULTS);
+   REQUIRE(g->input.menu == RESULTS);
    fw_match_view_t view = fw_game_match_view(game);
    if (!g->checks)
    {
@@ -412,7 +418,7 @@ static void match_results(App *g)
       const fw_match_info_t *match = vwr.info;
       REQUIRE(vwr.paused && vwr.frame->tick == match->first && scene->sim->m.phase == PREP);
       REQUIRE(vwr.mode == FW_MATCH_EYES && vwr.target == 1 && scene->sim != g->sim);
-      REQUIRE(vwr.frame->players && vwr.player == g->sim->players.local);
+      REQUIRE(vwr.frame->players && vwr.player == g->input.players.local);
       REQUIRE(match->last - match->first == m->ticks + (m->phase == ENDED));
       REQUIRE(match->id != previous);
       previous = match->id;
@@ -436,7 +442,7 @@ static void match_results(App *g)
             REQUIRE(!memcmp(scene->sim->falls, g->sim->falls, sizeof g->sim->falls));
          }
          key(game, FW_KEY_TAB, false);
-         REQUIRE(fw_game_match_view(g->game).target == 2 && scene->sim->me == 1);
+         REQUIRE(fw_game_match_view(g->game).target == 2 && scene->input.me == 1);
          initial = fw_game_match_view(g->game).camera.eye;
          REQUIRE(fw_game_tap_key(game, FW_KEY_C));
          key(game, FW_KEY_W, true);
@@ -448,7 +454,7 @@ static void match_results(App *g)
    else if (g->checks == 2 && scene)
    {
       REQUIRE(fw_game_match_view(g->game).mode == FW_MATCH_FREE && fw_game_match_view(g->game).paused);
-      REQUIRE(len(sub(fw_game_match_view(g->game).camera.eye, initial)) > .1f && !g->sim->buttons[MOVE_AHEAD]);
+      REQUIRE(len(sub(fw_game_match_view(g->game).camera.eye, initial)) > .1f && !g->input.buttons[MOVE_AHEAD]);
       key(game, FW_KEY_W, false);
       REQUIRE(fw_game_tap_key(game, FW_KEY_SPACE));
       g->checks++;
@@ -467,7 +473,7 @@ static void match_results(App *g)
       unsigned count;
       const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
       REQUIRE(count == 1 && stars[0].mine && stars[0].color == 0xffb254ff);
-      const fw_player_t *local = fw_player_local(&g->sim->players);
+      const fw_player_t *local = fw_player_local(&g->input.players);
       REQUIRE(local && stars[0].author == local->id && !strcmp(stars[0].name, local->name));
       if (m->run != 3)
          REQUIRE(view.frame->tick == view.info->last);
@@ -503,7 +509,7 @@ static void interrupted_room(App *g)
    static uint64_t id;
    if (g->net)
    {
-      if (g->sim->menu == ROOM && fw_net_session_telemetry(g->net).state == FW_NET_ONLINE)
+      if (g->input.menu == ROOM && fw_net_session_telemetry(g->net).state == FW_NET_ONLINE)
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       if (playing(g) && g->sim->m.ticks == 10)
       {
@@ -515,7 +521,7 @@ static void interrupted_room(App *g)
    }
    if (transitions == 2)
    {
-      REQUIRE(g->sim->menu == HOME);
+      REQUIRE(g->input.menu == HOME);
       fw_game_exit(g->game, 0);
       return;
    }
@@ -544,6 +550,126 @@ static unsigned active_effects(const App *g, int kind)
    return count;
 }
 
+// Capture the same simulated tick twice. Vary only session state, including
+// a transient route which disappears before the match ends.
+static void check_sharing(fw_game_t *game, fw_match_sample_t *a, fw_match_sample_t *b)
+{
+   App *live = game->state;
+   InputAdapter saved = live->input;
+   memset(a, 0, sizeof *a);
+   memset(b, 0, sizeof *b);
+   gren_match_sample(game, a);
+   live->input.sens = 89.75f;
+   live->input.buttons[0] = true;
+   live->input.menu = 17;
+   live->input.players.routes[1] = live->sim->now == 37 ? 0x3a5d21bc : 0x71c0de12;
+   live->input.host.input[1] = UINT64_C(0x1a775492ca3d51ab);
+   gren_match_sample(game, b);
+   live->input = saved;
+   REQUIRE(a->world_bytes == FW_SHARED_BYTES && b->world_bytes == a->world_bytes);
+   REQUIRE(!memcmp(a->world, b->world, FW_SHARED_BYTES));
+   REQUIRE(a->count == b->count && a->event_count == b->event_count);
+   REQUIRE(fw_roster_hash(&a->players, 0) == fw_roster_hash(&b->players, 0));
+   for (unsigned i = 0; i < a->count; i++)
+      REQUIRE(!memcmp(&a->poses[i], &b->poses[i], sizeof a->poses[i]));
+}
+
+// Borrow the same immutable art and viewport, but build submissions from
+// independent levels, registries, motion, particle systems and frame storage.
+static fw_replay_observation_t submissions(App *app, fw_alloc_t *level, const fw_view_t *view)
+{
+   fw_render_frame_t output = {.view = *view, .scene = {.level = level, .alpha = 1}};
+   fw_scene_context_t ctx = {.state = app, .entities = app->reg, .view = view, .alpha = 1, .frame = app->game->frame};
+   fw_alloc_tmp_t mark = fw_alloc_tmp_begin(ctx.frame);
+   REQUIRE(fw_replay_guard_begin(level));
+   if (app->reviewLevel)
+   {
+      match_render().draw(&ctx, &output.scene);
+      match_render().overlay(app, view, &output.overlay);
+   }
+   else
+   {
+      draw(&ctx, &output.scene);
+      viewmodel(app, view, ctx.alpha, &output.overlay);
+      combat_overlay(app, &output.overlay);
+   }
+   const char *violation = fw_replay_guard_end();
+   if (violation)
+      fprintf(stderr, "Presentation at tick %u, player %d used %s\n", app->sim->now, app->input.me, violation);
+   REQUIRE(!violation);
+   fw_replay_observation_t sample = fw_replay_observe(&output);
+   fw_alloc_tmp_end(&mark);
+   return sample;
+}
+
+// Minimal pose-era frames for the same viewer entry point as a real file.
+// Release 4 adds per-camera hands and body records to the older pose layout.
+static void legacy_frames(App *g, fw_match_view_t view)
+{
+   enum { bike = ROBOTS + ENEMIES, hands = bike + 1 + PROPS + DROPS + FIELDS };
+   fw_match_pose_t poses[6] = {
+       {.id = CREW, .flags = FW_MATCH_PLAYER, .attributes = {3, PISTOL}},
+       {.id = bike, .generation = 1, .score = 121, .attributes = {0, 121, WAVE | 1u << 16}},
+       {.id = hands, .pitch = .125f}, {.id = hands + MAXP, .eye_height = 3}};
+   fw_match_info_t info = *view.info;
+   fw_match_frame_t sample = {.tick = 121, .poses = poses};
+   view.info = &info;
+   view.frame = &sample;
+   view.mode = FW_MATCH_EYES;
+   view.target = CREW;
+   view.marker_count = 0;
+   view.paused = true;
+   info.version.schema = 1;
+   for (int release = 1; release <= 4; release++)
+   {
+      info.id++;
+      info.version.release = release;
+      sample.pose_count = release < 4 ? 2 : 4;
+      fw_match_scene_t scene = {0};
+      REQUIRE(match_render().prepare(g->game, &view, &scene));
+      App *viewer = g->matchScene;
+      REQUIRE(viewer->sim->m.ticks == 121 && self(viewer)->in && held(self(viewer))->type == PISTOL);
+      REQUIRE(release < 4 || viewer->sim->view.drawTime == .125f);
+   }
+   info.id++;
+   info.version.release = 7;
+   sample.pose_count = 6;
+   poses[4] = (fw_match_pose_t){.id = hands - FIELDS - DROPS, .position = {1, 2, 3}, .score = PISTOL};
+   poses[5] = (fw_match_pose_t){.id = hands - FIELDS, .yaw = 5, .score = 120, .attributes = {0, FIRE, SMOKE}};
+   fw_match_scene_t packed = {0};
+   REQUIRE(match_render().prepare(g->game, &view, &packed));
+   REQUIRE(g->matchScene->sim->m.loot[0].gear.type == PISTOL && g->matchScene->sim->m.loot[0].pos.z == 3);
+   REQUIRE(g->matchScene->sim->m.area[0].type == FIRE && g->matchScene->sim->tails[0].type == SMOKE &&
+           g->matchScene->sim->tails[0].pos.x == 5);
+   info.id++;
+   poses[1].attributes[1] = 0;
+   info.version.release = 3;
+   sample.pose_count = 3;
+   poses[2] = (fw_match_pose_t){.id = hands, .generation = 1, .score = 121, .attributes = {S_BUY}};
+   fw_match_scene_t audio = {0};
+   REQUIRE(match_render().prepare(g->game, &view, &audio));
+   for (unsigned release = 3; release <= 6; ++release)
+   {
+      unsigned slots = release == 4 ? 64 : FALLS;
+      unsigned id = release == 3 ? hands : hands + 24 + 2 * (slots * (ENEMIES - 1) + slots - 1);
+      info.id++;
+      info.version.release = release;
+      poses[2] = (fw_match_pose_t){.id = id, .generation = 2, .score = 120, .position = {1, 1, 1}};
+      poses[3] = (fw_match_pose_t){.id = id + 1, .generation = 2, .position = {1, 1, 1}};
+      sample.pose_count = 4;
+      if (release == 3)
+         poses[sample.pose_count++] = (fw_match_pose_t){.id = id + 2, .generation = 2};
+      if (release == 6)
+         poses[sample.pose_count++] = (fw_match_pose_t){.id = hands + 24 + 2 * FALLS * ENEMIES * DRONE,
+             .generation = 1, .score = 121, .attributes = {S_BUY}};
+      fw_match_scene_t scene = {0};
+      REQUIRE(match_render().prepare(g->game, &view, &scene));
+      RobotFall f = g->matchScene->sim->falls[release == 3 ? 0 : slots - 1];
+      REQUIRE(f.serial == 2 && f.tick == 120 && (release == 3 || f.slot == ENEMIES - 1));
+   }
+   puts("OBSERVE legacy viewer releases 1 through 7 including both layouts of releases 3 and 4");
+}
+
 // Compare a live effects level with a fresh read-only projection. Include
 // silent cues and an older decal that must survive a seek without bursting.
 static void compare_effects(App *g, fw_match_view_t view)
@@ -554,8 +680,11 @@ static void compare_effects(App *g, fw_match_view_t view)
    REQUIRE(live);
    fw_game_t host = {.state = live, .level = fw_world_create(4u << 20)};
    REQUIRE(host.level);
+   host.frame = g->game->frame;
    live->game = &host;
-   Simulation *s = live->sim = fw_world_new(host.level, Simulation);
+   live->level = fw_world_new(host.level, Level);
+   REQUIRE(live->level);
+   Simulation *s = live->sim = &live->level->sim;
    REQUIRE(create_effects(host.level, s));
    s->m = (Match){.phase = WAVE, .count = 1, .wave = 1};
    s->m.player[0] = (Player){.in = 1, .hp = 1.5f, .generation = 1, .flash = .5f, .hitDir = 1.3f,
@@ -563,12 +692,22 @@ static void compare_effects(App *g, fw_match_view_t view)
    s->m.enemy[0] = (Robot){.hp = 3, .kind = LASER, .pos = {1, 2, 3}, .timer = .35f, .rest = .2f, .flash = .08f};
    s->m.area[0] = (Field){.type = FIRE, .serial = 1, .pos = {4, 0, 4}, .time = 4};
    s->m.area[1] = (Field){.type = SMOKE, .serial = 2, .pos = {2, 0, 2}, .time = 6};
-   s->grid.powered = true;
+   live->map = g->map;
+   live->mist = g->mist;
+   live->lighting = g->lighting;
+   live->actors = g->actors;
+   live->charactersReady = g->charactersReady;
+   memcpy(live->model, g->model, sizeof live->model);
+   live->reg = fw_entity_registry_create_with_groups(g->game->frame, LAMP_COUNT + 1, 1);
+   REQUIRE(live->reg && grid_bind(live));
+   build_lodge(live, s->m.count);
    s->view.hands.release = .21f;
    s->view.weaponMotion.offset = v(.01f, -.02f, .33f);
    s->hitTime = .12f;
    s->killTime = .25f;
    s->gait[0] = (Gait){.hurt = .3f, .weight = .8f, .stride = 2};
+   fw_match_sample_t *pair = calloc(2, sizeof *pair);
+   REQUIRE(pair);
    V at = v(2, 1, -2), end = v(-2, 1, 2);
    for (unsigned n = 1; n <= 240; ++n)
    {
@@ -578,7 +717,8 @@ static void compare_effects(App *g, fw_match_view_t view)
          effect(live, (Effect){at, up(1), FX_BULLET, -1, 0});
       if (n == 220)
       {
-         live->tails[1] = (FieldTail){s->m.area[1].pos, SMOKE, n};
+         record_fall(live, 0, s->m.enemy[0].pos, v(1, 0, 0));
+         live->sim->tails[1] = (FieldTail){s->m.area[1].pos, SMOKE, n};
          s->m.area[1] = (Field){0};
       }
       if (n == 240)
@@ -591,19 +731,38 @@ static void compare_effects(App *g, fw_match_view_t view)
       }
       age_effects(s);
       ambient_tick(live, 0);
+      tick_falls(live);
+      check_sharing(&host, pair, pair + 1);
    }
+   s->m.player[1] = (Player){.in = 1, .generation = 2, .hp = 2, .pos = {3, 1, -1},
+                             .gear = {{.type = PISTOL}}};
+   s->cameras[1].view.drawTime = .0875f;
+   s->m.player[1].gear[3].ammo = 17;
+   s->m.player[0].shield = .875f;
    fw_match_sample_t sample = {0};
    gren_match_sample(&host, &sample);
-   fw_match_frame_t f = {.tick = s->now, .poses = sample.poses, .pose_count = sample.count};
+   REQUIRE(memcmp(pair->world, sample.world, FW_SHARED_BYTES));
+   free(pair);
+   fw_match_frame_t f = {.tick = s->now, .poses = sample.poses, .pose_count = sample.count,
+      .world = sample.world, .world_bytes = sample.world_bytes};
    fw_match_scene_t out = {0};
    view.frame = &f;
    view.mode = FW_MATCH_EYES;
    view.target = CREW;
-   REQUIRE(view.info->version.release == 7);
+   REQUIRE(view.info->version.release == 8);
    for (int pass = 0; pass < 2; ++pass)
    {
       REQUIRE(match_render().prepare(g->game, &view, &out));
       REQUIRE(out.state == scene && scene->recordedMotion);
+      fw_debris_shape_t before[LIMBS], after[LIMBS];
+      REQUIRE(fw_ragdoll_shapes(live->fallen.scene, live->fallen.id[0], before, LIMBS) == LIMBS);
+      REQUIRE(fw_ragdoll_shapes(scene->fallen.scene, scene->fallen.id[0], after, LIMBS) == LIMBS);
+      for (int i = 0; i < LIMBS; i++)
+      {
+         REQUIRE(len(sub(before[i].shape.center, after[i].shape.center)) < .00001f);
+         for (int j = 0; j < 3; j++)
+            REQUIRE(len(sub(before[i].shape.axes[j], after[i].shape.axes[j])) < .00001f);
+      }
       REQUIRE(fw_particles_count(host.level) > 1000);
       REQUIRE(fw_particles_count(scene->reviewLevel) == fw_particles_count(host.level));
       REQUIRE(fw_decals_count(host.level) == 6 && fw_decals_count(scene->reviewLevel) == 6);
@@ -621,11 +780,28 @@ static void compare_effects(App *g, fw_match_view_t view)
       REQUIRE(scene->sim->gait[0].hurt > .29f && scene->sim->gait[0].stride == 2);
       REQUIRE(self(scene)->flash > .49f && self(scene)->hp == 1.5f && self(scene)->charge > .59f);
       REQUIRE(scene->sim->view.hands.release == .21f && scene->sim->view.weaponMotion.offset.z == .33f);
+      REQUIRE(scene->sim->m.player[0].shield == .875f && scene->sim->m.player[1].gear[3].ammo == 17);
       REQUIRE(scene->sim->hitTime > .11f && scene->sim->killTime > .24f);
       fw_frame_overlay_t overlay = {0};
       combat_overlay(scene, &overlay);
       REQUIRE(overlay.ui && overlay.ui->count > 90);
+      fw_view_t eye_view = fw_game_view(g->game, (fw_camera_t){.eye = eye(self(live)), .vertical_fov = view_fov(live)});
+      live->game = g->game;
+      fw_replay_observation_t a = submissions(live, host.level, &eye_view);
+      live->game = &host;
+      fw_replay_observation_t b = submissions(scene, scene->reviewLevel, &eye_view);
+      const char *difference = fw_replay_difference(&a, &b);
+      if (difference)
+         fprintf(stderr, "Live vs cold seek, tick %u player 1 alpha 1: %s\n", s->now, difference);
+      REQUIRE(!difference);
    }
+   view.target = CREW + 1;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   REQUIRE(scene->input.me == 1 && self(scene)->gear[3].ammo == 17 && scene->sim->view.drawTime == .0875f);
+   REQUIRE(!scene->sim->hitTime && !scene->sim->killTime && scene->sim->m.player[0].shield == .875f);
+   view.target = CREW;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   REQUIRE(scene->input.me == 0 && scene->sim->hitTime == .12f && scene->sim->killTime == .25f);
    // Rewind through a power cut twice. Profile changes require a
    // monotonic clock even when the replay's particle clock moves back.
    for (int pass = 0; pass < 4; ++pass)
@@ -642,36 +818,26 @@ static void compare_effects(App *g, fw_match_view_t view)
       verify_grid(scene, lit);
       REQUIRE(scene->sim->effectTick == f.tick);
    }
-   // Fill all three positions of the packed loot rows, including the
-   // partial last row, and reuse a field while its old smoke still lingers.
-   for (int i = 0; i < DROPS; ++i)
-      s->m.loot[i] = (Drop){.pos = v(i * .25f, .5f, -i * .125f), .gear.type = i % (ITEMS - 1) + 1};
-   s->m.area[1] = (Field){.type = FIRE, .serial = 3, .pos = {5, 0, 1}, .time = 4};
-   sample = (fw_match_sample_t){0};
-   gren_match_sample(&host, &sample);
-   f.pose_count = sample.count;
-   REQUIRE(match_render().prepare(g->game, &view, &out));
-   for (int i = 0; i < DROPS; ++i)
-   {
-      const Drop *d = scene->sim->m.loot + i;
-      REQUIRE(d->gear.type == s->m.loot[i].gear.type && len(sub(d->pos, s->m.loot[i].pos)) == 0);
-   }
-   REQUIRE(scene->sim->m.area[1].type == FIRE && scene->sim->m.area[1].pos.x == 5);
-   REQUIRE(scene->tails[1].type == SMOKE && scene->tails[1].pos.x == 2 && scene->tails[1].ended == 220);
    // Silent contacts must also be present when a dedicated host has no renderer.
    live->opts.headless = true;
    for (unsigned i = 0; i < CUE_HISTORY + 5; ++i)
       effect(live, (Effect){at, end, FX_TRACER, -1, 0});
    sample = (fw_match_sample_t){0};
    gren_match_sample(&host, &sample);
-   REQUIRE(sample.count == FW_MATCH_POSES && match_effect_pose(sample.poses + sample.count - 1, FX_TRACER));
+   REQUIRE(sample.world_bytes == FW_SHARED_BYTES);
    f.pose_count = sample.count;
    REQUIRE(match_render().prepare(g->game, &view, &out));
    REQUIRE(active_effects(scene, FX_TRACER) == COUNT(s->fx));
-   sample.poses[sample.count-1].attributes[1] = FX_COUNT;
+   s->cues[0].effect.kind = FX_COUNT;
+   REQUIRE(fw_shared_encode(s, sample.world, sizeof sample.world));
    REQUIRE(!match_render().prepare(g->game, &view, &out));
+   REQUIRE(active_effects(scene, FX_TRACER) == COUNT(s->fx));
+   legacy_frames(g, view);
    REQUIRE(match_render().prepare(g->game, &original, &out));
    REQUIRE(fw_particles_count(g->game->level) == particles && fw_decals_count(g->game->level) == marks);
+   puts("OBSERVE live and cold render submissions, 240 paired session variations, inventory, shield and headless cues");
+   clear_falls(live);
+   fw_entity_registry_close(live->reg);
    fw_alloc_release(host.level);
    free(live);
 }
@@ -680,18 +846,16 @@ static void compare_effects(App *g, fw_match_view_t view)
 // Render the same sample a second time with just that cue removed.
 static unsigned muzzle_particles(App *g, fw_match_view_t view)
 {
-   fw_match_pose_t poses[FW_MATCH_POSES];
    fw_match_frame_t f = *view.frame;
    const fw_match_frame_t *before = view.frame;
-   f.poses = poses;
-   f.pose_count = 0;
-   for (unsigned i = 0; i < before->pose_count; ++i)
-   {
-      const fw_match_pose_t *p = before->poses + i;
-      if (match_effect_pose(p, FX_MUZZLE))
-         continue;
-      poses[f.pose_count++] = *p;
-   }
+   Simulation sample;
+   uint8_t bytes[FW_SHARED_BYTES];
+   REQUIRE(fw_shared_decode(&sample, f.world, f.world_bytes));
+   for (unsigned i = 0; i < CUE_HISTORY; i++)
+      if (sample.cues[i].effect.kind == FX_MUZZLE)
+         sample.cues[i].effect = (Effect){.sound = -1};
+   REQUIRE(fw_shared_encode(&sample, bytes, sizeof bytes));
+   f.world = bytes;
    fw_match_scene_t out = {0};
    unsigned all = fw_particles_count(g->matchScene->reviewLevel);
    view.frame = &f;
@@ -703,11 +867,28 @@ static unsigned muzzle_particles(App *g, fw_match_view_t view)
    return all - other;
 }
 
+// A valid container can still contain an incompatible generated payload.
+// A rejected seek must leave the last good shot on screen, paused.
+static bool checked_prepare(const fw_game_t *game, const fw_match_view_t *viewer, fw_match_scene_t *out)
+{
+   if (frame == 12 && viewer->frame->tick == viewer->info->last)
+   {
+      fw_match_frame_t truncated = *viewer->frame;
+      truncated.world_bytes--;
+      fw_match_view_t bad = *viewer;
+      bad.frame = &truncated;
+      return match_render().prepare(game, &bad, out);
+   }
+   return match_render().prepare(game, viewer, out);
+}
+
 // Inspect what the renderer actually receives for the single-shot match.
 static void review_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *out)
 {
    const App *scene = ctx->state;
+   REQUIRE(fw_replay_guard_begin(scene->reviewLevel));
    match_render().draw(ctx, out);
+   REQUIRE(!fw_replay_guard_end());
    REQUIRE(out->level && out->level != scene->game->level);
    unsigned lights = 0;
    for (unsigned i = 0; i < out->light_count; ++i)
@@ -718,6 +899,101 @@ static void review_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *out)
    }
    REQUIRE(lights == active_effects(scene, FX_MUZZLE));
    REQUIRE(!fw_particles_count(scene->game->level));
+   // Frame 4 is a direct seek to the shot. Frame 10 returns after expiry.
+   // Frame 11 is the same paused view with only the point light disabled.
+   unsigned next = frame + 1;
+   if (next == 4 || next == 10 || next == 11)
+   {
+      static fw_replay_observation_t first;
+      fw_replay_observation_t sample = fw_replay_observe(&(fw_render_frame_t){.view = *ctx->view, .scene = *out});
+      if (next == 4)
+         first = sample;
+      const char *diff = fw_replay_difference(&first, &sample);
+      if (diff)
+         fprintf(stderr, "Shot scene differs in %s at frame %u, tick %u\n", diff, next, scene->sim->now);
+      REQUIRE(!diff && lights == 1);
+      if (next == 11)
+      {
+         fw_light_t *copy = fw_alloc_push_struct_array(ctx->frame, fw_light_t, out->light_count);
+         REQUIRE(copy);
+         memcpy(copy, out->lights, sizeof(*copy) * out->light_count);
+         for (unsigned i = 0; i < out->light_count; i++)
+            if (copy[i].type == FW_LIGHT_POINT && copy[i].radius == 3 && copy[i].intensity == 1.3f && copy[i].color.y == .62f)
+               copy[i].intensity = 0;
+         out->lights = copy;
+      }
+      fw_renderer_capture_next(scene->game->renderer, false);
+   }
+}
+
+// Persist evidence outside the test profile, which is deleted on failure.
+static void failed_image(const char *name, fw_frame_info_t info, const uint8_t *pixels, const uint8_t *other)
+{
+   const char *report = getenv("FW_CONTRACT_REPORT");
+   char path[4096];
+   if (!report || snprintf(path, sizeof path, "%s-%s.ppm", report, name) >= (int)sizeof path)
+      return;
+   FILE *file = fopen(path, "wb");
+   if (!file)
+      return;
+   fprintf(file, "P6\n%u %u\n255\n", (unsigned)info.width, (unsigned)info.height);
+   for (size_t i = 0; i < (size_t)info.width * info.height * 4; i += 4)
+      for (unsigned c = 0; c < 3; c++)
+         fputc(other ? abs(pixels[i+c] - other[i+c]) : pixels[i+c], file);
+   fclose(file);
+   fprintf(stderr, "Saved %s\n", path);
+}
+
+static void shot_pixels(fw_game_t *game, fw_frame_info_t info)
+{
+   static uint8_t *lit;
+   static size_t capacity;
+   if (frame != 4 && frame != 10 && frame != 11)
+      return;
+   size_t n = (size_t)info.width * info.height * 4;
+   uint8_t *pixels = malloc(n);
+   REQUIRE(pixels && n && fw_renderer_read_capture(game->renderer, info.width, info.height, pixels, n));
+   if (frame == 4)
+   {
+      lit = pixels;
+      capacity = n;
+      return;
+   }
+   REQUIRE(capacity == n);
+   size_t brighter = 0, different = 0;
+   for (size_t i = 0; i < n; i += 4)
+   {
+      int delta = 0, total = 0;
+      for (unsigned c = 0; c < 3; c++)
+      {
+         int d = lit[i+c] - pixels[i+c];
+         delta += d;
+         total += abs(d);
+      }
+      brighter += delta > 12;
+      different += total > 12;
+   }
+   printf("OBSERVE Shot pixels frame %u: %zu brighter, %zu different of %zu\n", frame, brighter, different, n/4);
+   if (frame == 10 ? different * 100 >= n/4 : brighter < 32)
+   {
+      fprintf(stderr, "Muzzle light, player 2, first person, tick %u\n", ((App *)game->state)->matchScene->sim->m.ticks);
+      failed_image("reference", info, lit, NULL);
+      failed_image("actual", info, pixels, NULL);
+      failed_image("difference", info, lit, pixels);
+   }
+   // Allow minor quantization variance. A missing light must visibly darken the scene.
+   if (frame == 10)
+   {
+      REQUIRE(different * 100 < n/4);
+      memcpy(lit, pixels, n);
+   }
+   else
+   {
+      REQUIRE(brighter >= 32);
+      free(lit);
+      lit = NULL;
+   }
+   free(pixels);
 }
 
 static void network_frame(fw_game_t *game, fw_frame_info_t info)
@@ -739,9 +1015,10 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
    }
    if (g->opts.review)
    {
+      shot_pixels(game, info);
       fw_match_view_t vwr = fw_game_match_view(g->game);
       const fw_match_info_t *match = vwr.info;
-      REQUIRE(!g->net && !g->sim->world && info.draws);
+      REQUIRE(!g->net && !g->level->world && info.draws);
       App *scene = g->matchScene;
       REQUIRE(scene && scene != g);
       static uint64_t shot;
@@ -762,6 +1039,13 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       if (frame == 2)
       {
          REQUIRE(scene->sim->m.phase == WIN);
+         const fw_ragdoll_snapshot_t *body = scene->sim->bodies;
+         REQUIRE(body->count == LIMBS && fw_ragdoll_snapshot_valid(body));
+         fw_model_instance_t instance = {0};
+         REQUIRE(fw_ragdoll_snapshot_pose(body, character_rig(scene, scene->sim->m.player[0].avatar),
+                                          game->frame, &instance));
+         REQUIRE(!scene->level->downed[0].count);
+         puts("Recovered solved survivor pose from hosted match without physics handles");
          REQUIRE(vwr.markers && vwr.marker_count >= 5);
          REQUIRE(fw_game_match_seek(g->game, match->first));
       }
@@ -779,7 +1063,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       }
       if (frame == 4)
       {
-         REQUIRE(vwr.target == 2 && scene->sim->me == 1 && self(scene)->kick > .14f);
+         REQUIRE(vwr.target == 2 && scene->input.me == 1 && self(scene)->kick > .14f);
          REQUIRE(!g->reviewAudio.running && !g->wind);
          REQUIRE(particles == 9 && flashes == 1);
          muzzle = scene->sim->fx[0].a;
@@ -833,7 +1117,13 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(len(sub(scene->sim->fx[0].a, scene->sim->fx[0].b)) < .001f);
          compare_effects(g, vwr);
          puts("Matched all live effect kinds, ambient particles, decals, robot attacks and camera feedback");
-         puts("Match viewer verified seeks, muzzle flash, smoke, lighting, recoil, positional audio and pause");
+         REQUIRE(fw_game_match_seek(game, match->last));
+      }
+      if (frame == 13)
+      {
+         REQUIRE(vwr.paused && vwr.frame->tick == shot && vwr.error == FW_MATCH_FORMAT);
+         REQUIRE(flashes == 1 && particles == 9);
+         puts("Match viewer verified seeks, bad-frame recovery, muzzle flash, smoke, lighting, recoil, positional audio and pause");
          fw_game_exit(game, 0);
       }
       return;
@@ -887,7 +1177,22 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
    if (m->phase == WAVE && g->readyRun && st.end == g->readyRun + FW_TICK_RATE + 4)
    {
       REQUIRE(m->purchases == 1 && m->upgrades == 1);
-      REQUIRE(g->sim->host.input[1] && st.manual && !st.exporting);
+      const fw_ragdoll_actor_t *actor = g->level->downed;
+      const fw_ragdoll_rig_t *rig = character_rig(g, m->player[0].avatar);
+      const fw_ragdoll_snapshot_t *body = g->sim->bodies;
+      REQUIRE(body->count == LIMBS && actor->bones == body->bones);
+      fw_model_instance_t a = {0}, b = {0};
+      fw_pose_t *physical = fw_ragdoll_actor_pose(actor, rig, g->reg, 1, game->frame, &a);
+      fw_pose_t *recorded = fw_ragdoll_snapshot_pose(body, rig, game->frame, &b);
+      REQUIRE(physical && recorded);
+      for (unsigned j = 0; j < actor->bones; ++j)
+         for (int axis = 0; axis < 4; ++axis)
+         {
+            V pt = v(axis == 1, axis == 2, axis == 3), x, y;
+            REQUIRE(fw_pose_point_world(physical, j, pt, &x) && fw_pose_point_world(recorded, j, pt, &y));
+            REQUIRE(len(sub(x, y)) < .00001f);
+         }
+      REQUIRE(g->input.host.input[1] && st.manual && !st.exporting);
       REQUIRE(fw_game_replay_save(game, 1, NULL));
       REQUIRE(fw_game_external_event(game, 101, NULL, 0));
    }
@@ -897,7 +1202,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(fw_game_match_view(g->game).available && !fw_game_rewind_info(game).capacity);
       if (!g->checks)
       {
-         REQUIRE(g->sim->menu == RESULTS && !fw_game_match_view(game).active);
+         REQUIRE(g->input.menu == RESULTS && !fw_game_match_view(game).active);
          REQUIRE(m->player[1].joined && m->player[1].shots == 1);
          if (fw_game_match_view(game).can_open)
          {
@@ -938,7 +1243,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          fw_game_match_end_review(game);
          g->testStart = frame;
       }
-      REQUIRE(!fw_net_replay_review_active(g->net) && g->sim->menu == RESULTS);
+      REQUIRE(!fw_net_replay_review_active(g->net) && g->input.menu == RESULTS);
       REQUIRE(m->player[1].joined && m->player[1].shots == 1);
       if (frame - g->testStart > 45)
       {
@@ -973,7 +1278,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(fw_game_replay_play(game, NULL));
       else if (r.state == FW_REPLAY_FINISHED)
       {
-         REQUIRE(s->m.run == 3 && s->m.phase == WIN && s->menu == RESULTS);
+         REQUIRE(s->m.run == 3 && s->m.phase == WIN && g->input.menu == RESULTS);
          puts("Verified private playback across solo reviews without starting another review");
          fw_game_exit(game, 0);
       }
@@ -992,7 +1297,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       switch (frame)
       {
          case 1: REQUIRE(fw_game_click(game, 170, 501)); break;
-         case 2: REQUIRE(s->menu == OPTIONS); REQUIRE(fw_game_click(game, 610, 575)); break;
+         case 2: REQUIRE(g->input.menu == OPTIONS); REQUIRE(fw_game_click(game, 610, 575)); break;
          case 3: REQUIRE(g->editing); REQUIRE(fw_game_click(game, 630, 151)); break;
          case 4: REQUIRE(fw_bindings_listening(game->input)); REQUIRE(fw_game_tap_key(game, FW_KEY_D)); break;
          case 5:
@@ -1050,23 +1355,23 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(fw_bindings_get(game->input, MOVE_AHEAD, false)->alternate == FW_KEY_X);
             key(game, FW_KEY_W, true);
             break;
-         case 3: REQUIRE(!s->buttons[MOVE_AHEAD]); key(game, FW_KEY_W, false); key(game, FW_KEY_Z, true); break;
-         case 4: REQUIRE(s->buttons[MOVE_AHEAD]); key(game, FW_KEY_X, true); key(game, FW_KEY_Z, false); break;
-         case 5: REQUIRE(s->buttons[MOVE_AHEAD]); key(game, FW_KEY_X, false); break;
+         case 3: REQUIRE(!g->input.buttons[MOVE_AHEAD]); key(game, FW_KEY_W, false); key(game, FW_KEY_Z, true); break;
+         case 4: REQUIRE(g->input.buttons[MOVE_AHEAD]); key(game, FW_KEY_X, true); key(game, FW_KEY_Z, false); break;
+         case 5: REQUIRE(g->input.buttons[MOVE_AHEAD]); key(game, FW_KEY_X, false); break;
          case 6:
-            REQUIRE(!s->buttons[MOVE_AHEAD]);
+            REQUIRE(!g->input.buttons[MOVE_AHEAD]);
             REQUIRE(fw_game_press(game, MOVE_AHEAD));
             break;
          case 7:
-            REQUIRE(s->buttons[MOVE_AHEAD] && fw_game_action_down(game, MOVE_AHEAD));
+            REQUIRE(g->input.buttons[MOVE_AHEAD] && fw_game_action_down(game, MOVE_AHEAD));
             key(game, FW_KEY_X, true);
             REQUIRE(fw_game_release(game, MOVE_AHEAD));
             break;
          case 8:
-            REQUIRE(s->buttons[MOVE_AHEAD] && fw_game_action_down(game, MOVE_AHEAD));
+            REQUIRE(g->input.buttons[MOVE_AHEAD] && fw_game_action_down(game, MOVE_AHEAD));
             key(game, FW_KEY_X, false);
             break;
-         case 9: REQUIRE(!s->buttons[MOVE_AHEAD] && !fw_game_action_down(game, MOVE_AHEAD)); break;
+         case 9: REQUIRE(!g->input.buttons[MOVE_AHEAD] && !fw_game_action_down(game, MOVE_AHEAD)); break;
          case 15: REQUIRE(fw_game_tap(game, FIRE_GUN)); break;
          case 18: REQUIRE(fw_game_tap(game, RELOAD_GUN)); break;
          case 20:
@@ -1088,8 +1393,8 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          case 30: REQUIRE(!h.active && s->now == tick - 2 && self(g)->shots == 1); break;
          case 41: REQUIRE(!st.manual && st.automatic && st.end > st.first); break;
          case 42: key(game, FW_KEY_Z, true); break;
-         case 45: REQUIRE(s->buttons[MOVE_AHEAD]); tick = s->now; REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
-         case 46: REQUIRE(!g->lighting.open && !s->buttons[MOVE_AHEAD] && s->now >= tick && s->now <= tick + 1); break;
+         case 45: REQUIRE(g->input.buttons[MOVE_AHEAD]); tick = s->now; REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 46: REQUIRE(!g->lighting.open && !g->input.buttons[MOVE_AHEAD] && s->now >= tick && s->now <= tick + 1); break;
          case 55: REQUIRE(!g->lighting.open && s->now > tick && st.automatic); break;
          case 265:
             printf("Post-branch history %llu intervals, rewind %u ticks, %zu bytes\n",
@@ -1117,7 +1422,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       }
       if (frame == 2)
       {
-         REQUIRE(s->menu == HOME && !memcmp(s->buttons, (bool[GAME_BUTTONS]){0}, GAME_BUTTONS));
+         REQUIRE(g->input.menu == HOME && !memcmp(g->input.buttons, (bool[GAME_BUTTONS]){0}, GAME_BUTTONS));
          key(game, FW_KEY_Z, false);
          REQUIRE(fw_game_record_automatic(game, !enabled));
       }
@@ -1152,26 +1457,26 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       {
          if (transitions == 1)
          {
-            REQUIRE(g->opts.offline && s->menu == HOME);
+            REQUIRE(g->opts.offline && g->input.menu == HOME);
             REQUIRE(fw_game_tap_key(game, FW_KEY_DOWN));
             REQUIRE(fw_game_tap_key(game, FW_KEY_DOWN));
             REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
          }
          else if (transitions == 2)
          {
-            REQUIRE(!g->opts.offline && g->opts.joinMenu && s->menu == JOIN);
+            REQUIRE(!g->opts.offline && g->opts.joinMenu && g->input.menu == JOIN);
             REQUIRE(!fw_game_record_status(game).permitted && !fw_game_record_status(game).used);
             REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
          }
          else
          {
-            REQUIRE(transitions == 3 && g->opts.offline && s->menu == HOME);
+            REQUIRE(transitions == 3 && g->opts.offline && g->input.menu == HOME);
             REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
          }
       }
       if (frame == 5)
       {
-         REQUIRE(s->menu == ROOM);
+         REQUIRE(g->input.menu == ROOM);
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       }
       if (frame == 6)
@@ -1181,24 +1486,24 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       }
       if (frame == 7)
       {
-         REQUIRE(s->menu == HOME && !g->startWhenReady);
+         REQUIRE(g->input.menu == HOME && !g->startWhenReady);
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       }
       if (frame == 8)
          REQUIRE(fw_game_click(game, 900, 300));
       if (frame == 10)
       {
-         REQUIRE(s->menu == WARDROBE && g->charactersReady < CHARACTER_COUNT);
+         REQUIRE(g->input.menu == WARDROBE && g->charactersReady < CHARACTER_COUNT);
          REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       }
       if (frame == 11)
       {
-         REQUIRE(s->menu == ROOM);
+         REQUIRE(g->input.menu == ROOM);
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       }
       if (playing(g))
       {
-         REQUIRE(s->menu == GAME && g->charactersReady == CHARACTER_COUNT && !g->startWhenReady);
+         REQUIRE(g->input.menu == GAME && g->charactersReady == CHARACTER_COUNT && !g->startWhenReady);
          fw_game_exit(game, 0);
       }
       return;
@@ -1210,7 +1515,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       if (playing(g) && s->m.ticks == 3)
       {
-         REQUIRE(s->menu == GAME && g->charactersReady == CHARACTER_COUNT);
+         REQUIRE(g->input.menu == GAME && g->charactersReady == CHARACTER_COUNT);
          REQUIRE(fw_game_tap(game, FIRE_GUN));
       }
       return;
@@ -1303,12 +1608,12 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       if (frame == 21)
       {
-         REQUIRE(s->menu == PAUSE);
+         REQUIRE(g->input.menu == PAUSE);
          REQUIRE(fw_game_click(game, 640, 345));
       }
       if (frame == 24)
       {
-         REQUIRE(s->menu == GAME);
+         REQUIRE(g->input.menu == GAME);
          REQUIRE(fw_game_tap(game, RELOAD_GUN));
       }
       if (frame == 45)
@@ -1324,7 +1629,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    }
    if (r.state == FW_REPLAY_FINISHED || r.state == FW_REPLAY_RETRIED)
    {
-      REQUIRE(playing(g) && s->menu == GAME && self(g)->shots == 1);
+      REQUIRE(playing(g) && g->input.menu == GAME && self(g)->shots == 1);
       if (!strcmp(mode, "recover"))
          REQUIRE(r.state == FW_REPLAY_RETRIED && r.ticks == s->now && s->m.ticks == 13);
       else
@@ -1355,7 +1660,10 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
    if (!strcmp(mode, "rewind"))
       module->build_scene = timeline_scene;
    if (!strcmp(mode, "host-verify"))
+   {
+      module->match_render.prepare = checked_prepare;
       module->match_render.draw = review_draw;
+   }
    module->fixed_update = update;
    module->presented = presented;
 }
