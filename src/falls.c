@@ -1,10 +1,19 @@
 #include "poses.h"
 
+_Static_assert(FALLS <= FW_RAGDOLL_MAX_INSTANCES, "Rebuild Fieldwork with support for all robot falls");
+
 // A presentation record survives a rewind. A simulation instance does not.
 void clear_falls(App *g)
 {
    fw_ragdoll_destroy(g->fallen.scene);
    g->fallen = (FallenRobots){0};
+}
+
+// A seek within the same lodge can keep all its static collision shapes.
+void reset_falls(App *g)
+{
+   fw_ragdoll_clear(g->fallen.scene);
+   g->fallen = (FallenRobots){.scene = g->fallen.scene};
 }
 
 bool valid_fall(const RobotFall *f)
@@ -16,26 +25,34 @@ bool valid_fall(const RobotFall *f)
           fabsf(f->weight) <= 2 && fabsf(f->air) <= 2 && fabsf(f->speed) < 100;
 }
 
-void record_fall(App *g, int slot, V hit, V impulse)
+static int fall_slot(const App *g)
 {
-   Simulation *s = g->sim;
-   const Robot *r = s->m.enemy + slot;
-   const Gait *a = s->gait + MAXP + slot;
+   const Simulation *s = g->sim;
+   for (int i = 0; i < FALLS; i++)
+      if (!s->falls[i].serial || s->m.ticks - s->falls[i].tick >= FALL_TICKS)
+         return i;
+
+   // Only query the solver if the pool is full. Keep moving bodies visible.
    int pick = -1;
    for (int i = 0; i < FALLS; i++)
    {
-      RobotFall *f = s->falls + i;
-      if (!f->serial || s->m.ticks - f->tick >= FALL_TICKS)
-      {
-         pick = i;
-         break;
-      }
-      if ((pick < 0 || f->tick < s->falls[pick].tick) && g->fallen.serial[i] == f->serial &&
+      const RobotFall *f = s->falls + i;
+      if ((pick < 0 || s->m.ticks - f->tick > s->m.ticks - s->falls[pick].tick) &&
+          g->fallen.serial[i] == f->serial &&
           fw_ragdoll_sleeping(g->fallen.scene, g->fallen.id[i]))
          pick = i;
    }
+   return pick;
+}
+
+void record_fall(App *g, int slot, V hit, V impulse)
+{
+   int pick = fall_slot(g);
    if (pick < 0)
       return;
+   Simulation *s = g->sim;
+   const Robot *r = s->m.enemy + slot;
+   const Gait *a = s->gait + MAXP + slot;
    if (!++s->fallSerial)
       ++s->fallSerial;
    s->falls[pick] = (RobotFall){.serial = s->fallSerial, .tick = s->m.ticks, .slot = slot, .kind = r->kind,
@@ -76,24 +93,21 @@ static fw_ragdoll_scene_t *lodge_scene(const Lodge *l)
 static void spawn_fall(App *g, int i)
 {
    const RobotFall *f = g->sim->falls + i;
-   Gait gait = {.travel = f->travel, .speed = f->speed, .stride = f->stride, .weight = f->weight, .air = f->air};
-   Robot robot = {.pos = f->pos, .yaw = f->yaw, .timer = f->timer, .rest = f->rest, .flash = f->flash,
-                  .kind = f->kind, .hp = 1};
    fw_alloc_tmp_t scope = fw_alloc_tmp_begin(g->game->frame);
-   Models m = {.g = g, .frame = g->game->frame, .captureGait = &gait, .captureTime = f->time};
-   automaton(&m, MAXP + f->slot, &robot);
-   fw_ragdoll_spawn_t spawn = {.rig = character_rig(g, AVATARS), .pose = m.captured,
+   fw_ragdoll_spawn_t spawn = {.rig = robot_rig(g), .pose = robot_release_pose(g, f, g->game->frame),
        .fallback_velocity = mul(f->travel, f->speed)};
    FallenRobots *r = &g->fallen;
-   r->serial[i] = f->serial;
    if (fw_ragdoll_spawn(r->scene, &spawn, r->id + i) == FW_RAGDOLL_OK)
+   {
+      r->serial[i] = f->serial;
       fw_ragdoll_push(r->scene, r->id[i], f->impulse, f->hit);
+   }
    fw_alloc_tmp_end(&scope);
 }
 
 void tick_falls(App *g)
 {
-   if (!character_rig(g, AVATARS))
+   if (!robot_rig(g))
       return;
    unsigned now = g->sim->m.ticks;
    FallenRobots *r = &g->fallen;
@@ -103,15 +117,22 @@ void tick_falls(App *g)
       // corrections to this cosmetic clock when a packet arrives late.
       unsigned since = g->sim->now - g->mp.arrived;
       now += since < 3 ? since : 2;
-      if (now < r->tick && r->tick - now <= 3)
+      if (r->scene && r->tick - now <= 3)
          now = r->tick;
    }
-   unsigned first = now;
-   bool any = false;
+   // Unsigned ages work across tick rollover. A backwards seek also
+   // exceeds the lifetime of every solver instance.
+   if (r->scene && now - r->tick >= FALL_TICKS)
+      reset_falls(g);
+
+   int pending[FALLS], count = 0;
+   unsigned oldest = 0;
+   bool retained = false;
    for (int i = 0; i < FALLS; i++)
    {
       const RobotFall *f = g->sim->falls + i;
-      bool active = f->serial && now - f->tick < FALL_TICKS;
+      unsigned age = now - f->tick;
+      bool active = f->serial && age < FALL_TICKS;
       if (r->serial[i] && (!active || r->serial[i] != f->serial))
       {
          fw_ragdoll_remove(r->scene, r->id[i]);
@@ -120,33 +141,39 @@ void tick_falls(App *g)
       }
       if (!active)
          continue;
-      any = true;
-      if (f->tick < first)
-         first = f->tick;
+      if (r->serial[i])
+         retained = true;
+      else
+         pending[count++] = i;
+      if (age > oldest)
+         oldest = age;
    }
-   if (!any)
+   if (!retained)
    {
-      r->tick = now;
-      return;
+      r->tick = now - oldest;
+      if (!count)
+         return;
    }
-   if (!r->scene || now < r->tick || now - r->tick >= FALL_TICKS)
+   if (!r->scene)
    {
-      clear_falls(g);
       r->scene = lodge_scene(&g->sim->lodge);
       if (!r->scene)
          return;
-      r->tick = first;
    }
    // Restore or seek by replaying only the surviving release events. Several
    // views of the same tick never advance the solver a second time.
    for (;;)
    {
-      for (int i = 0; i < FALLS; i++)
+      int waiting = 0;
+      for (int j = 0; j < count; j++)
       {
-         const RobotFall *f = g->sim->falls + i;
-         if (f->serial && !r->serial[i] && f->tick <= r->tick && now - f->tick < FALL_TICKS)
+         int i = pending[j];
+         if (now - g->sim->falls[i].tick >= now - r->tick)
             spawn_fall(g, i);
+         else
+            pending[waiting++] = i;
       }
+      count = waiting;
       if (r->tick == now)
          break;
       fw_ragdoll_step(r->scene);

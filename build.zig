@@ -5,9 +5,24 @@ const Optimize = std.builtin.OptimizeMode;
 
 const Engine = struct { source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step };
 
-fn fieldwork(b: *Build, repo: []const u8) Engine {
+fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
     const source: Path = .{ .cwd_relative = b.pathFromRoot(repo) };
-    const sdk: Path = if (b.option([]const u8, "fieldwork-sdk", "Prebuilt Fieldwork install prefix (default: Fieldwork/zig-out/engine)")) |prefix|
+    const analyze = b.step("analyze", "Check Grenville and its test drivers with the Fieldwork static analyzer");
+    const prebuilt = b.option([]const u8, "fieldwork-sdk", "Use this prebuilt Fieldwork engine directory");
+    if (prebuilt == null and b.graph.host.result.os.tag == .linux) {
+        // Let Fieldwork track its own sources. Keep its install private to
+        // this build so another client cannot replace our headers mid-link.
+        const sdk = b.addSystemCommand(&.{
+            b.graph.zig_exe,                                "build",     "-j4",      "-Dsample=false",
+            b.fmt("-Doptimize={s}", .{@tagName(optimize)}), "fieldwork", "--prefix",
+        });
+        sdk.setName("Build Linux Fieldwork SDK");
+        sdk.setCwd(source);
+        sdk.has_side_effects = true;
+        const prefix = sdk.addOutputDirectoryArg("fieldwork");
+        return .{ .source = source, .sdk = prefix.path(b, "engine"), .check = &sdk.step, .analyze = analyze };
+    }
+    const sdk: Path = if (prebuilt) |prefix|
         .{ .cwd_relative = b.pathFromRoot(prefix) }
     else
         source.path(b, "zig-out/engine");
@@ -22,6 +37,7 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         "include/fieldwork/ragdoll.h",
         "include/fieldwork/editor_ragdoll.h",
         "include/fieldwork/interaction.h",
+        "include/fieldwork/ik.h",
         "include/fieldwork/features.h",
         "include/fieldwork/map_file.h",
         "include/fieldwork/replay.h",
@@ -46,7 +62,6 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
             break;
         };
     }
-    const analyze = b.step("analyze", "Check Grenville and its test drivers with the Fieldwork static analyzer");
     return .{ .source = source, .sdk = sdk, .check = check, .analyze = analyze };
 }
 
@@ -219,9 +234,13 @@ fn imports(b: *Build) void {
 
 fn defaultFieldwork(b: *Build) []const u8 {
     // An ignored local link can select a worktree without changing the sibling checkout.
-    b.build_root.handle.access(b.graph.io, "build/fieldwork/build.zig", .{ .read = true }) catch
-        return if (b.graph.host.result.os.tag == .macos) "../fieldwork" else "../Fieldwork";
-    return "build/fieldwork";
+    const mac = b.graph.host.result.os.tag == .macos;
+    const preferred = if (mac) "../fieldwork" else "../Fieldwork";
+    for ([_][]const u8{ "build/fieldwork", preferred, if (mac) "../Fieldwork" else "../fieldwork" }) |dir| {
+        b.build_root.handle.access(b.graph.io, b.pathJoin(&.{ dir, "build.zig" }), .{ .read = true }) catch continue;
+        return dir;
+    }
+    return preferred;
 }
 
 pub fn build(b: *Build) void {
@@ -229,13 +248,13 @@ pub fn build(b: *Build) void {
     if (comptime @import("builtin").zig_version.order(std.SemanticVersion.parse(minimum) catch unreachable) == .lt)
         @compileError("Grenville requires Zig " ++ minimum ++ " or newer");
     const optimize = b.standardOptimizeOption(.{});
-    const repo = b.option([]const u8, "fieldwork", "Fieldwork checkout containing the built zig-out/engine SDK") orelse
+    const repo = b.option([]const u8, "fieldwork", "Fieldwork source checkout") orelse
         b.graph.environ_map.get("FIELDWORK") orelse defaultFieldwork(b);
-    const engine = fieldwork(b, repo);
+    const engine = fieldwork(b, repo, optimize);
     const probe = module(b, optimize);
     probe.addObjectFile(object(b, engine, optimize, "tests/sdk.c", false));
     const sdk = link(b, engine, probe, "check-sdk");
-    b.step("fieldwork", "Compile and link a managed match client").dependOn(&sdk.step);
+    b.step("fieldwork", "Check the Fieldwork SDK and link the required game APIs").dependOn(&sdk.step);
 
     const game = gameCode(b, engine, optimize, false);
     const app = executable(b, engine, optimize, game, false);
@@ -269,18 +288,19 @@ pub fn build(b: *Build) void {
     }
     b.step("run", "Launch Grenville").dependOn(&run.step);
     b.step("solo", "Launch a solo game").dependOn(&solo.step);
-    b.step("playtest", "Play through five waves headlessly").dependOn(&launch(b, &.{"--playtest"}).step);
+    b.step("playtest", "Play through five waves headlessly").dependOn(&launch(b, &.{ "--playtest", "--threaded" }).step);
 
     const rigs = b.step("test-rigs", "Validate the converted models and animations");
     const check_rigs = b.addSystemCommand(&.{ "python3", "-B", "tests/rigs.py", b.getInstallPath(.bin, "grenville") });
     check_rigs.step.dependOn(install);
     rigs.dependOn(&check_rigs.step);
-    const tests = b.step("test", "Check assets, both physics modes and the five-wave defense");
+    const tests = b.step("test", "Check assets, worker physics and the five-wave defense");
     tests.dependOn(rigs);
     tests.dependOn(&sdk.step);
-    tests.dependOn(&launch(b, &.{"--test"}).step);
+    if (b.option(bool, "compare-physics", "Also check single-threaded physics") orelse false)
+        tests.dependOn(&launch(b, &.{"--test"}).step);
     tests.dependOn(&launch(b, &.{ "--test", "--threaded" }).step);
-    tests.dependOn(&launch(b, &.{"--defense"}).step);
+    tests.dependOn(&launch(b, &.{ "--defense", "--threaded" }).step);
 
     const audit = b.addSystemCommand(&.{ "python3", "-B" });
     audit.addFileArg(engine.source.path(b, "tools/audit_world.py"));

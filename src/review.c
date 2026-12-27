@@ -689,13 +689,16 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       if (valid_fall(&f))
          s->falls[i] = f;
    }
-   if (!same || m->ticks < previous || m->ticks - previous > 4)
+   // Falls use match ticks. A seek in the same match can reuse the lodge.
+   if (!same)
       clear_falls(g);
+   else if (m->ticks - previous > 4)
+      reset_falls(g);
    tick_falls(g);
    // Legacy locomotion is inferred from adjacent positions only.
-   if (!layout.effects && (cut || s->now != now || rebuild))
+   if (!layout.effects && (cut || s->now != now || !same))
    {
-      if (cut || rebuild || now < s->now || now - s->now > 4)
+      if (cut || !same || now - s->now > 4)
          memset(s->gait, 0, sizeof s->gait);
       gaits_tick(g);
    }

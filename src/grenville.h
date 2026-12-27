@@ -402,6 +402,10 @@ typedef struct
    const char *connect, *code, *cert, *key, *roots;
    int port, directoryPort;
 } Launch;
+
+Launch launch_defaults(void);
+bool parse_launch(Launch *out, int argc, char **argv);
+
 typedef struct
 {
    V last, travel;
@@ -990,6 +994,7 @@ bool give(Player *p, Gear w);
 bool check_fall_isolation(App *g);
 void record_fall(App *g, int i, V hit, V impulse);
 void tick_falls(App *g);
+void reset_falls(App *g);
 void clear_falls(App *g);
 bool load_survivor_rig(App *g);
 void release_survivor(App *g, int i, V from);

@@ -1,4 +1,5 @@
 #include "character_internal.h"
+#include <limits.h>
 
 static bool push(fw_editor_ragdoll_state_t *p, V point, V normal)
 {
@@ -302,6 +303,36 @@ static bool check_studio_timeline(App *g, fw_alloc_t *frame)
    return ok;
 }
 
+static int compare_ticks(const void *a, const void *b)
+{
+   uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+   return (x > y) - (x < y);
+}
+
+// Rebuild two releases on opposite sides of a clock rollover. A second
+// camera at the same tick must see exactly the same simulated pose.
+static bool check_fall_clock(App *g)
+{
+   Simulation *s = g->sim;
+   memset(s->falls, 0, sizeof s->falls);
+   reset_falls(g);
+   s->m.ticks = UINT_MAX - 2;
+   record_fall(g, 0, s->m.enemy[0].pos, up(12));
+   s->m.ticks += 4;
+   record_fall(g, 1, s->m.enemy[1].pos, up(12));
+   tick_falls(g);
+   const FallenRobots *r = &g->fallen;
+   fw_joint_state_t first, second;
+   if (fw_ragdoll_stats(r->scene).bursts != 2 || !fw_ragdoll_joint(r->scene, r->id[0], 1, &first))
+      return false;
+   tick_falls(g);
+   if (!fw_ragdoll_joint(r->scene, r->id[0], 1, &second) || len(sub(first.a, second.a)) != 0)
+      return false;
+   s->m.ticks = s->falls[0].tick + FALL_TICKS;
+   tick_falls(g);
+   return !r->serial[0] && r->serial[1] && fw_ragdoll_stats(r->scene).bursts == 1;
+}
+
 bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
 {
    App *g = fw_alloc_push_struct(frame, App);
@@ -352,12 +383,23 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
    }
    ok = ok && models.batches->count == ENEMIES + FALLS;
    pos = fw_alloc_pos(frame);
-   for (int i = 0; ok && i < 150; i++)
+   // Time only the first evaluation. The second call represents another
+   // view of the same tick and must leave both the solver and scratch alone.
+   uint64_t elapsed[150];
+   for (int i = 0; ok && i < COUNT(elapsed); i++)
    {
       s->m.ticks++;
+      uint64_t start = fw_monotonic_ns();
       tick_falls(g);
+      elapsed[i] = fw_monotonic_ns() - start;
       tick_falls(g);
       ok = fw_alloc_pos(frame) == pos && fw_ragdoll_stats(g->fallen.scene).bodies == FALLS * LIMBS;
+   }
+   if (ok)
+   {
+      qsort(elapsed, COUNT(elapsed), sizeof(*elapsed), compare_ticks);
+      printf("Robot falls: %d rigs, %d ticks, median %.3f ms, p95 %.3f ms per tick\n",
+             FALLS, COUNT(elapsed), elapsed[COUNT(elapsed) / 2] * 1e-6, elapsed[COUNT(elapsed) * 95 / 100] * 1e-6);
    }
    for (int i = 0; ok && i < FALLS; i++)
       for (int j = 1; ok && j < LIMBS; j++)
@@ -380,9 +422,9 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
    record_fall(g, 0, ZERO, up(12));
    record_fall(g, 0, ZERO, up(12));
    tick_falls(g);
-   ok = ok && fw_ragdoll_stats(g->fallen.scene).bursts == 2;
+   ok = ok && fw_ragdoll_stats(g->fallen.scene).bursts == 2 && check_fall_clock(g);
    clear_falls(g);
-   fprintf(stderr, "Robot release, %d + %d batch, steps, rewind and slot reuse %s\n",
+   fprintf(stderr, "Robot release, %d + %d batch, steps, rewind, rollover and slot reuse %s\n",
            ENEMIES, FALLS, ok ? "passed" : "failed");
    return ok;
 }
