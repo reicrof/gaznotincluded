@@ -48,7 +48,7 @@ void record_fall(App *g, int slot, V hit, V impulse)
 // push tests cover settling and rebound in both debug and optimized builds.
 fw_ragdoll_config_t character_physics(void)
 {
-   return (fw_ragdoll_config_t){.gravity = {0, -18, 0}, .substeps = 4, .iterations = 19};
+   return (fw_ragdoll_config_t){.gravity = {0, -18, 0}, .substeps = 3, .iterations = 20};
 }
 
 static fw_ragdoll_scene_t *lodge_scene(const Lodge *l)

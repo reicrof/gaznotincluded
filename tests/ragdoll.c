@@ -334,7 +334,7 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
       }
       int slot = i % ENEMIES;
       Robot *r = s->m.enemy + slot;
-      *r = (Robot){.kind = i % DRONE, .hp = 1, .pos = {(i % 8 - 3.5f) * spacing, 1.4f, -(i / 8) * spacing},
+      *r = (Robot){.kind = i % DRONE, .hp = 1, .pos = {(i % 16 - 7.5f) * spacing, 1.4f, -(i / 16) * spacing},
                    .yaw = i * .65f};
       s->gait[MAXP + slot] = (Gait){.travel = {0, 0, 1}, .weight = i % 2, .speed = 4, .stride = i * .7f};
       mounts[i] = automaton(&models, MAXP + slot, r);

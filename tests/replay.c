@@ -225,7 +225,7 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
          {
             int slot = ENEMIES - 1 - i % ENEMIES;
             Robot saved = m->enemy[slot];
-            V at = v(i % 8 - 4, 1.2f, 18 + i / 8);
+            V at = v(i % 16 - 8, 1.2f, 18 + i / 16);
             m->enemy[slot] = (Robot){.pos = at, .kind = i % DRONE, .yaw = i * .4f};
             record_fall(g, slot, add(at, up(.3f)), v(-2.5f, 4, 7.75f));
             m->enemy[slot] = saved;

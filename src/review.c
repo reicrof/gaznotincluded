@@ -5,8 +5,8 @@
 enum {
    BIKE = ROBOTS + ENEMIES, PROPS_BASE = BIKE + 1,
    ITEMS_BASE = PROPS_BASE + PROPS, AREAS = ITEMS_BASE + DROPS, END_ID = AREAS + FIELDS,
-   // Reserve the eight three-row releases written by the previous recorder.
-   FALL_BASE = END_ID + 8 * 3, FALL_END = FALL_BASE + 2 * FALLS * ENEMIES * DRONE
+   // Release 3 used eight three-row records. Release 4 used 64 pairs.
+   FALL_BASE = END_ID + 8 * 3
 };
 _Static_assert(END_ID - 1 + 2 * FALLS <= FW_MATCH_POSES, "Match samples must fit without dropping actors");
 _Static_assert(sizeof(V) == sizeof(((fw_match_pose_t *)0)->attributes), "One vector per attribute block");
@@ -14,7 +14,7 @@ enum { HEALTH, WEAPON, ACTION }; // Original three FWMATCH1 words, in file order
 
 fw_match_version_t match_version(const App *g)
 {
-   return (fw_match_version_t){.game = 0x4752454e, .release = 4, .map = g->mapRevision, .schema = 1};
+   return (fw_match_version_t){.game = 0x4752454e, .release = 5, .map = g->mapRevision, .schema = 1};
 }
 
 fw_match_version_t match_resume(const fw_game_t *game)
@@ -91,7 +91,7 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
              .position = f->pos, .attributes[WEAPON] = f->type, .eye_height = f->time};
    }
    // Exact rows preserve the vector bits in the attribute words. Put the
-   // robot identity in the pair's ID so 64 releases fit alongside all actors.
+   // robot identity in the pair's ID so 128 releases fit alongside all actors.
    for (unsigned i = 0; i < FALLS; i++)
    {
       const RobotFall *f = g->sim->falls + i;
@@ -141,6 +141,8 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       build_lodge(g, count);
    grid_sync(g);
    s->time = m->ticks * DT;
+   // Release 4 encoded the robot identity with a stride of 64 slots.
+   const unsigned slots = viewer->info && viewer->info->version.release == 4 ? 64 : FALLS;
    const fw_match_pose_t *rows[FALLS][3] = {0};
    bool cut = false;
    for (unsigned j = 0; j < frame->pose_count; j++)
@@ -148,9 +150,9 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       const fw_match_pose_t *p = frame->poses + j;
       unsigned id = p->id;
       cut |= (p->flags & FW_MATCH_CUT) != 0;
-      if (id >= FALL_BASE && id < FALL_END)
+      if (id >= FALL_BASE && id < FALL_BASE + 2 * slots * ENEMIES * DRONE)
       {
-         rows[(id - FALL_BASE) / 2 % FALLS][(id - FALL_BASE) % 2] = p;
+         rows[(id - FALL_BASE) / 2 % slots][(id - FALL_BASE) % 2] = p;
          continue;
       }
       if (id >= END_ID && id < FALL_BASE)
@@ -198,7 +200,7 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
           .hit = b->position, .stride = b->pitch, .weight = b->roll, .air = b->eye_height};
       if (a->id >= FALL_BASE)
       {
-         unsigned robot = (a->id - FALL_BASE) / (2 * FALLS);
+         unsigned robot = (a->id - FALL_BASE) / (2 * slots);
          f.slot = robot % ENEMIES;
          f.kind = robot / ENEMIES;
          f.speed = b->yaw;
@@ -267,7 +269,7 @@ bool review_file(App *g)
    else if (!strcmp(request, "latest"))
       request = NULL;
    // Release 1 leaves the weapon animation bits at zero.
-   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1, 2, 3}, 3);
+   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1, 2, 3, 4}, 4);
 }
 
 static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, fw_match_scene_t *out)

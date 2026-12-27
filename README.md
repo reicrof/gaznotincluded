@@ -184,11 +184,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v8.bin` | F5 and F6 solo save slot |
-| `solo-v8.replay`, `host-v5.replay` | Last completed manual recordings |
+| `quicksave-v9.bin` | F5 and F6 solo save slot |
+| `solo-v9.replay`, `host-v6.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v8-*.fwm`, `host-v5-*.fwm` | Match poses and events, including the final result for a completed match |
+| `solo-v9-*.fwm`, `host-v6-*.fwm` | Match poses and events, including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
@@ -201,10 +201,10 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v5.replay
+./grenville --headless --host-replay /path/to/host-v6.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v8-000.fwm
-./grenville --review /path/to/host-v5-000.fwm
+./grenville --review /path/to/solo-v9-000.fwm
+./grenville --review /path/to/host-v6-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
@@ -301,7 +301,7 @@ Select a tick after release and drag a joint or body slider. The inspector simul
 
 ### Preview robot drops
 
-The inspector uses each character’s soft stops and drives. The preview and gameplay robot drops use four substeps per 60 Hz tick and 19 solver iterations per substep to reduce rebound when a shove folds several limbs against the floor. Survivors use the authoritative gameplay world.
+The inspector uses each character’s soft stops and drives. Robot previews and gameplay drops use three substeps per 60 Hz tick and 20 solver iterations per substep. The release tests check rebound, toe penetration, joint separation and sleep. Survivors use the authoritative gameplay world.
 
 - Choose a **Scene** in Physics. **Flat** starts from rest. **Stairs** has five steps and **Slope** curves down to a flat landing. Both raised scenes start the character moving to the right at 2.3 m/s. Set **Speed** to zero for a stationary release. Changing speed recalculates the selected tick.
 - Select **Hips** at the top of **Bodies** to edit the pelvis, or click the pelvis on the robot. The pelvis is the root, so it has no parent joint. Click any section header to expand or collapse it.
@@ -317,9 +317,9 @@ The inspector uses each character’s soft stops and drives. The preview and gam
 
 Each foot has a flat collider from heel to toe and a hinge that lets the ankle flex forward and back. Click a foot in **Select limb** mode to adjust its ankle. The inspector, fallen robots and downed survivors share the same thirteen bodies, six ball joints and six hinges.
 
-[falls.c](src/falls.c) manages up to 64 simultaneous falls for 3.5 seconds each, independent of the 40 live enemy slots. It gives expired slots priority, then reuses the oldest sleeping body. When all slots are busy, the kill still grants its score and core. A corpse has no gameplay ID and cannot affect navigation, shots or the player's collision body. Drones keep their flight behavior.
+[falls.c](src/falls.c) manages up to 128 simultaneous falls for 3.5 seconds each, independent of the 40 live enemy slots. It gives expired slots priority, then reuses the oldest sleeping body. When all slots are busy, the kill still grants its score and core. A corpse has no gameplay ID and cannot affect navigation, shots or the player's collision body. Drones keep their flight behavior.
 
-Guests receive redundant, versioned release events. Match release 4 stores two exact rows per fall so even a full crowd fits alongside all actors and items. Match review still reads releases 1–3. On seek Grenville reconstructs the fall from the release pose and impact. Collisions between limbs can differ from live play. A private replay additionally verifies the authoritative survivor bodies.
+Guests receive redundant, versioned release events. Match release 5 stores two exact rows per fall so even a full crowd fits alongside all actors and items. Match review still reads releases 1–4. On seek Grenville reconstructs the fall from the release pose and impact. Collisions between limbs can differ from live play. A private replay additionally verifies the authoritative survivor bodies.
 
 Downed survivors use the host's physics world, even on a headless host. All avatars use the skeleton in `assets/actor00.glb` for authoritative motion. Keep all ten survivor GLBs with the server. Each avatar uses the physical settings in its own file. Limbs share a collision layer with each other and the lodge. They cannot push upright players or furniture and cannot receive additional hits. The projected pelvis sets the downed camera and revive location. Guests and match review use this position with the downed animation. A successful revive requires standing room, restores the upright controller once and blends the physical pose into animation over 24 ticks.
 

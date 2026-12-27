@@ -394,7 +394,7 @@ typedef struct
 } Gait;
 
 // Small, seekable presentation records. No solver objects or transient pose pointers.
-enum { FALLS = 64, FALL_TICKS = 210 };
+enum { FALLS = 128, FALL_TICKS = 210 };
 typedef struct
 {
    unsigned serial, tick, slot, kind;
