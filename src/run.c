@@ -406,6 +406,7 @@ void simulate(App *g)
          if (m->player[i].bot)
             companion(g, i);
       m->ticks++;
+      fall_props(g);
       if (g->map->timers)
          fw_game_interaction_timers(g->game);
       if (m->power == POWER_MAINS && m->ticks >= OUTAGE_TICK)

@@ -9,19 +9,20 @@ enum {
    // prototype used separate tail rows. Release 7 keeps tails with fields.
    HANDS = END_ID, BODY = HANDS + MAXP, TAILS = BODY + MAXP, OLD_CUES = TAILS + FIELDS,
    FALL_BASE = END_ID + 8 * 3, CUES = FALL_BASE + 2 * FALLS * ENEMIES * DRONE,
+   IMPACTS = CUES + CUE_HISTORY,
    DROP_ROWS = (DROPS + 2) / 3,
    TAIL_TICKS = 3 * FW_TICK_RATE, OLD_SOUNDS = 96, BURST_TICKS = 2 * FW_TICK_RATE, AMBIENT_TICKS = 7 * FW_TICK_RATE
 };
 _Static_assert(TAILS <= FALL_BASE, "Camera and fall IDs must not overlap");
-_Static_assert(END_ID - 1 - DROPS + DROP_ROWS + 2 * MAXP + 2 * FALLS + 64 <= FW_MATCH_POSES,
-               "Reserve room for every actor, fall, item, field and at least 64 recent cues");
+_Static_assert(END_ID - 1 - DROPS + DROP_ROWS + 2 * MAXP + 2 * FALLS + FALL_IMPACTS + 24 <= FW_MATCH_POSES,
+               "Reserve room for every actor, fall, item, field, impact and at least 24 recent cues");
 _Static_assert(ITEMS <= 256, "Each drop type fits in one byte");
 _Static_assert(sizeof(V) == sizeof(((fw_match_pose_t *)0)->attributes), "One vector per attribute block");
 enum { HEALTH, WEAPON, ACTION }; // Original three FWMATCH1 words, in file order.
 
 fw_match_version_t match_version(const App *g)
 {
-   return (fw_match_version_t){.game = 0x4752454e, .release = 7, .map = g->mapRevision, .schema = 1};
+   return (fw_match_version_t){.game = 0x4752454e, .release = 8, .map = g->mapRevision, .schema = 1};
 }
 
 fw_match_version_t match_resume(const fw_game_t *game)
@@ -280,6 +281,15 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
       memcpy(pair[0].attributes, &f->impulse, sizeof(V));
       memcpy(pair[1].attributes, &f->travel, sizeof(V));
       memcpy(&pair[1].score, &f->time, sizeof(float));
+   }
+   // Include the whole active window so an isolated frame is seekable.
+   for (unsigned i = 0; i < FALL_IMPACTS; ++i)
+   {
+      const FallImpact *e = g->sim->impacts + i;
+      if (e->serial && m->ticks - e->tick < FALL_TICKS)
+         out->poses[out->count++] = (fw_match_pose_t){.id = IMPACTS + i, .generation = e->serial,
+             .flags = FW_MATCH_EXACT, .score = e->tick, .position = e->origin, .attributes[0] = e->kind,
+             .yaw = e->delta.x, .pitch = e->delta.y, .roll = e->delta.z, .eye_height = e->radius};
    }
    sample_cues(g, out);
 }
@@ -561,6 +571,7 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
    ReviewLayout layout = review_layout(viewer);
    bool packed = viewer->info->version.release >= 7;
    const fw_match_pose_t *rows[FALLS][3] = {0};
+   memset(s->impacts, 0, sizeof s->impacts);
    unsigned now = layout.effects ? q->attributes[WEAPON] : m->ticks;
    if (now < m->ticks)
       now = m->ticks;
@@ -580,6 +591,15 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       cut |= (p->flags & FW_MATCH_CUT) != 0;
       if (id == BIKE)
          continue;
+      if (viewer->info->version.release >= 8 && id >= IMPACTS && id < IMPACTS + FALL_IMPACTS)
+      {
+         FallImpact e = {.serial = p->generation, .tick = p->score, .kind = p->attributes[0],
+                         .origin = p->position, .delta = v(p->yaw, p->pitch, p->roll), .radius = p->eye_height};
+         if (!valid_impact(&e) || m->ticks - e.tick >= FALL_TICKS)
+            return false;
+         s->impacts[id - IMPACTS] = e;
+         continue;
+      }
       if (layout.slots && id >= FALL_BASE && id < FALL_BASE + 2 * layout.slots * ENEMIES * DRONE)
       {
          rows[(id - FALL_BASE) / 2 % layout.slots][(id - FALL_BASE) % 2] = p;
@@ -689,11 +709,9 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       if (valid_fall(&f))
          s->falls[i] = f;
    }
-   // Falls use match ticks. A seek in the same match can reuse the lodge.
-   if (!same)
+   // A seek must start with the same contact ordering as a fresh replay.
+   if (!same || m->ticks - previous > 4)
       clear_falls(g);
-   else if (m->ticks - previous > 4)
-      reset_falls(g);
    tick_falls(g);
    // Legacy locomotion is inferred from adjacent positions only.
    if (!layout.effects && (cut || s->now != now || !same))

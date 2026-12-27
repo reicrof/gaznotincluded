@@ -27,6 +27,25 @@ fw_net_stats_t test_net_stats(const fw_net_t *session)
 
 static void (*update_game)(fw_game_t *, bool);
 static void (*present_game)(fw_game_t *, fw_frame_info_t);
+static void (*publish_game)(fw_game_t *);
+static V robotAtBlast, chairAtBlast;
+static unsigned blastTick;
+
+// The worker can still be solving at presentation. Compare against the
+// published positions copied into the same tick of the rewind history.
+static void capture_blast(fw_game_t *game)
+{
+   publish_game(game);
+   App *g = game->state;
+   Simulation *s = g->sim;
+   if (s->impacts[0].kind == FALL_BLAST && s->m.ticks == s->impacts[0].tick + 1)
+   {
+      blastTick = s->m.ticks;
+      REQUIRE(!s->m.enemy[0].hp && fw_ragdoll_center(g->fallen.scene, g->fallen.id[0], &robotAtBlast));
+      chairAtBlast = s->m.prop[1].pos;
+      REQUIRE(robotAtBlast.x > -1 && chairAtBlast.x < -2.5f);
+   }
+}
 
 static void verify_grid(App *g, bool powered)
 {
@@ -197,6 +216,16 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
       self(g)->hp = 0;
    else if (type == 104)
       g->sim->local.actions |= FREE | TOOL;  // Add a camera target.
+   else if (type == 105)
+   {
+      // The normal fixed update must kill the robot and move a real prop.
+      m->enemy[0] = (Robot){.pos = {-1, .91f, 0}, .hp = 3};
+      REQUIRE(fw_entity_teleport(g->reg, g->sim->furn[1].id, v(-2.5f, .55f, 0), &ZERO));
+      REQUIRE(drop_item(g, equip(FRAG), v(-1.7f, .7f, 0), ZERO, 0, true));
+      for (int i = 0; i < DROPS; ++i)
+         if (m->loot[i].armed)
+            m->loot[i].timer = DT;
+   }
    else if (type == 102)
    {
       Requests *q = &g->sim->host.requests[1];
@@ -206,6 +235,7 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
       m->player[0].shield = 0;
       damage_player(g, 0, 99, m->player[1].pos);
       REQUIRE(g->sim->downed[0].count == LIMBS);
+      frag_impulse(g, add(m->player[0].pos, v(-1, -.4f, 0)));
       m->debug = true;  // Permit a remote order away from the counter.
       q->head = REQUESTS - 1;
       q->count = 2;
@@ -230,6 +260,7 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
             record_fall(g, slot, add(at, up(.3f)), v(-2.5f, 4, 7.75f));
             m->enemy[slot] = saved;
          }
+         frag_impulse(g, v(0, .5f, 20));
       }
    }
    else
@@ -434,6 +465,9 @@ static void match_results(App *g)
          {
             REQUIRE(fw_ragdoll_stats(scene->fallen.scene).bursts == FALLS);
             REQUIRE(!memcmp(scene->sim->falls, g->sim->falls, sizeof g->sim->falls));
+            REQUIRE(scene->sim->impacts[0].kind == FALL_BLAST);
+            REQUIRE(!memcmp(scene->sim->impacts, g->sim->impacts, sizeof g->sim->impacts));
+            REQUIRE(scene->fallen.applied[0] == g->sim->impacts[0].serial);
          }
          key(game, FW_KEY_TAB, false);
          REQUIRE(fw_game_match_view(g->game).target == 2 && scene->sim->me == 1);
@@ -599,7 +633,7 @@ static void compare_effects(App *g, fw_match_view_t view)
    view.frame = &f;
    view.mode = FW_MATCH_EYES;
    view.target = CREW;
-   REQUIRE(view.info->version.release == 7);
+   REQUIRE(view.info->version.release == 8);
    for (int pass = 0; pass < 2; ++pass)
    {
       REQUIRE(match_render().prepare(g->game, &view, &out));
@@ -1022,7 +1056,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(r.state != FW_REPLAY_DESYNC && r.state != FW_REPLAY_ERROR);
          if (r.state == FW_REPLAY_FINISHED)
          {
-            REQUIRE(self(g)->shots == 1);
+            REQUIRE(self(g)->shots == 1 && s->impactSerial && s->impacts[0].kind == FALL_BLAST);
             puts(!strcmp(mode, "rewind-clip") ? "PASS post-branch clip" : "PASS pre-branch replay under different bindings");
             fw_game_exit(game, 0);
          }
@@ -1067,7 +1101,10 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             key(game, FW_KEY_X, false);
             break;
          case 9: REQUIRE(!s->buttons[MOVE_AHEAD] && !fw_game_action_down(game, MOVE_AHEAD)); break;
-         case 15: REQUIRE(fw_game_tap(game, FIRE_GUN)); break;
+         case 15:
+            REQUIRE(fw_game_external_event(game, 105, NULL, 0));
+            REQUIRE(fw_game_tap(game, FIRE_GUN));
+            break;
          case 18: REQUIRE(fw_game_tap(game, RELOAD_GUN)); break;
          case 20:
             printf("Rewind image=%zu worker=%zu ticks=%u history=%zu\n", h.image_bytes, h.worker_bytes, h.ticks, h.history_bytes);
@@ -1077,14 +1114,22 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 26:
             REQUIRE(h.active && s->now == tick - 6 && self(g)->shots == 0);
+            REQUIRE(!s->impacts[0].serial && !g->fallen.id[0].value);
             verify_furniture(g);
             key(game, FW_KEY_TAB, true);
             break;
          case 29:
+         {
             REQUIRE(h.active && s->now == tick - 3 && self(g)->shots == 1 && !self(g)->load);
+            V restored;
+            REQUIRE(fw_ragdoll_center(g->fallen.scene, g->fallen.id[0], &restored));
+            REQUIRE(s->m.ticks == blastTick && len(sub(restored, robotAtBlast)) < .0001f);
+            REQUIRE(len(sub(s->m.prop[1].pos, chairAtBlast)) < .0001f);
+            puts("PASS grenade kill, robot and chair positions across backward and forward rewind");
             key(game, FW_KEY_TAB, false);
             key(game, FW_KEY_BACKSPACE, false);
             break;
+         }
          case 30: REQUIRE(!h.active && s->now == tick - 2 && self(g)->shots == 1); break;
          case 41: REQUIRE(!st.manual && st.automatic && st.end > st.first); break;
          case 42: key(game, FW_KEY_Z, true); break;
@@ -1352,8 +1397,14 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
       module->external_event = fixture_event;
       module->checkpoint_restored = fixture_restore;
    }
+   if (!strncmp(mode, "rewind", 6))
+      module->external_event = fixture_event;
    if (!strcmp(mode, "rewind"))
+   {
       module->build_scene = timeline_scene;
+      publish_game = module->physics_completed;
+      module->physics_completed = capture_blast;
+   }
    if (!strcmp(mode, "host-verify"))
       module->match_render.draw = review_draw;
    module->fixed_update = update;

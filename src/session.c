@@ -418,6 +418,7 @@ enum
 {
    EFFECT_PACKET = SCENE_PAGES,
    FALL_PACKET,
+   IMPACT_PACKET,
    SEND_INTERVAL = 3
 };
 void emit(App *g, Effect e, int except)
@@ -459,20 +460,45 @@ static void fall_event(Wire *b, unsigned *index, RobotFall *f)
    VALID(*index < FALLS && valid_fall(f));
 }
 
+static void impact_event(Wire *b, unsigned *index, FallImpact *e)
+{
+   VALID(number(b, 1, 1) == 1);
+   I(*index);
+   e->serial = number(b, e->serial, 4);
+   e->tick = number(b, e->tick, 4);
+   I(e->kind);
+   P(e->origin);
+   P(e->delta);
+   F(e->radius);
+   VALID(*index < FALL_IMPACTS && (*index < FALL_BLASTS) == (e->kind == FALL_BLAST) && valid_impact(e));
+}
+
 static void send_objects(App *g)
 {
-   for (unsigned i = 0; i < FALLS; i++)
+   for (unsigned i = 0; i < FALLS + FALL_IMPACTS; i++)
    {
-      RobotFall f = g->sim->falls[i];
-      if (!f.serial || g->sim->m.ticks - f.tick >= 4 * SEND_INTERVAL)
+      Simulation *s = g->sim;
+      bool release = i < FALLS;
+      unsigned index = release ? i : i - FALLS;
+      unsigned serial = release ? s->falls[index].serial : s->impacts[index].serial;
+      unsigned tick = release ? s->falls[index].tick : s->impacts[index].tick;
+      if (!serial || s->m.ticks - tick >= 4 * SEND_INTERVAL)
          continue;
       uint8_t data[128];
       Wire w = {{data, sizeof data, 0, false}, false};
-      number(&w, FALL_PACKET, 1);
-      number(&w, g->sim->m.run, 4);
-      number(&w, g->sim->now, 4);
-      unsigned index = i;
-      fall_event(&w, &index, &f);
+      number(&w, release ? FALL_PACKET : IMPACT_PACKET, 1);
+      number(&w, s->m.run, 4);
+      number(&w, s->now, 4);
+      if (release)
+      {
+         RobotFall f = s->falls[index];
+         fall_event(&w, &index, &f);
+      }
+      else
+      {
+         FallImpact e = s->impacts[index];
+         impact_event(&w, &index, &e);
+      }
       if (!w.stream.bad)
          fw_players_broadcast_datagram(g->net, &g->sim->players, -1, data, w.stream.pos);
    }
@@ -510,6 +536,16 @@ static void receive_objects(App *g, fw_net_message_t *e)
    unsigned run = number(&w, 0, 4), stamp = number(&w, 0, 4);
    if (w.stream.bad || !g->connected || !playing(g) || run != g->sim->m.run || stamp < g->mp.sceneSince)
       return;
+   if (page == IMPACT_PACKET)
+   {
+      unsigned index = 0;
+      FallImpact impact = {0};
+      impact_event(&w, &index, &impact);
+      if (fw_net_done(w.stream) && stamp + 30 >= g->mp.lastFrame &&
+          impact.tick <= g->sim->m.ticks + 30 && impact.serial > g->sim->impacts[index].serial)
+         g->sim->impacts[index] = impact;
+      return;
+   }
    if (page == FALL_PACKET)
    {
       unsigned index = 0;
@@ -1247,6 +1283,22 @@ static bool check_wire(App *g)
       receive_objects(g, &msg);
       VERIFY(g->sim->falls[slot].serial == 7 && !g->sim->falls[slot].yaw &&
              g->sim->falls[slot].impulse.z == 32);
+   }
+   // Repeated and older impulses must not wake a body a second time.
+   for (unsigned j = 0; j < 4; ++j)
+   {
+      unsigned slot = FALL_IMPACTS - 1;
+      FallImpact e = {.serial = j == 2 ? 6 : j == 3 ? 8 : 7, .tick = m.ticks, .kind = FALL_SHOT,
+                      .origin = {1, 2, 3}, .delta = {j, 0, 4}};
+      Wire w = {{msg.data, sizeof msg.data, 0, false}, false};
+      number(&w, IMPACT_PACKET, 1);
+      number(&w, m.run, 4);
+      number(&w, 101, 4);
+      impact_event(&w, &slot, &e);
+      VERIFY(!w.stream.bad);
+      msg.size = w.stream.pos - (j == 3);
+      receive_objects(g, &msg);
+      VERIFY(g->sim->impacts[slot].serial == 7 && !g->sim->impacts[slot].delta.x);
    }
    VERIFY(attack_owner(g, g->sim->pool.shots[255], ENTITY_SHOT) == 1);
    VERIFY(!fw_entity_lookup(g->reg, g->sim->botId[0]).navigation);

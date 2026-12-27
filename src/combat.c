@@ -198,15 +198,11 @@ static void blast(App *g, Drop *d, const Hit *contact)
       for (int j = 0; j < ENEMIES; j++)
       {
          Robot *r = &g->sim->m.enemy[j];
-         if (r->hp && len(sub(c, r->pos)) < 4 && clear(g, c, r->pos))
-            damage_bot_at(g, j, 3, owner, r->pos, add(mul(unit(sub(r->pos, c)), 72), up(40)));
+         if (r->hp && len(sub(c, r->pos)) < FRAG_RADIUS && clear(g, c, r->pos))
+            damage_bot_at(g, j, 3, owner, r->pos, ZERO);
       }
-      for (int i = 0; i < PROPS; i++)
-      {
-         V delta = sub(g->sim->m.prop[i].pos, c);
-         if (len(delta) < 4 && cast(g, c, unit(delta), len(delta), 0, -1).what != MAP)
-            fw_body_push(body(g, g->sim->furn[i].id), mul(unit(delta), 9), g->sim->m.prop[i].pos);
-      }
+      // Include this tick's releases without also giving them a point kick.
+      frag_impulse(g, c);
    }
    else
       for (int i = 0; i < FIELDS; i++)
@@ -260,6 +256,7 @@ void projectiles(App *g)
          Round *r = &g->sim->round[i];
          float ds = fminf(r->left, item[r->gun].speed * DT);
          Hit hit = r->centered ? cast(g, r->pos, r->dir, ds, BOT, -1) : sample(g, r->pos, r->dir, ds, .012f, BOT, -1);
+         fall_shot(g, r->pos, hit.point);
          if (hit.what)
          {
             int owner = attack_owner(g, g->sim->pool.shots[i], ENTITY_SHOT);
@@ -454,6 +451,7 @@ void weapons(App *g, int i)
    emit(g, flash, i);  // The firing guest plays this locally and reconciles the shot count.
    if (close.what)
    {
+      fall_shot(g, o, close.point);
       if (impact(g, close, i, gun, 0, true))
          score_hit(g, i);
       return;
@@ -484,6 +482,7 @@ void weapons(App *g, int i)
       for (int j = 0; j < s->pellets; j++)
       {
          bool bot = hits[j].what == BOT;
+         fall_shot(g, muzzle, hits[j].point);
          scored |= impact(g, hits[j], i, gun, 0, bot ? !scored : !surface);
          surface |= hits[j].what && !bot;
       }

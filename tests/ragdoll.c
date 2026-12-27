@@ -315,7 +315,7 @@ static bool check_fall_clock(App *g)
 {
    Simulation *s = g->sim;
    memset(s->falls, 0, sizeof s->falls);
-   reset_falls(g);
+   clear_falls(g);
    s->m.ticks = UINT_MAX - 2;
    record_fall(g, 0, s->m.enemy[0].pos, up(12));
    s->m.ticks += 4;
@@ -331,6 +331,143 @@ static bool check_fall_clock(App *g)
    s->m.ticks = s->falls[0].tick + FALL_TICKS;
    tick_falls(g);
    return !r->serial[0] && r->serial[1] && fw_ragdoll_stats(r->scene).bursts == 1;
+}
+
+static bool check_blast_cover(App *g)
+{
+   Simulation *s = g->sim;
+   FallenRobots *r = &g->fallen;
+   clear_falls(g);
+   memset(s->falls, 0, sizeof s->falls);
+   memset(s->impacts, 0, sizeof s->impacts);
+   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, 1.5f, -6.8f}, .sz = {3, 3, .1f}};
+   V at[] = {{1, 1.1f, -8}, {3.1f, 1.1f, -8}, {0, 1.1f, -5.6f}, {-5, 1.1f, -8}};
+   V before[COUNT(at)], after[COUNT(at)];
+   for (int i = 0; i < COUNT(at); ++i)
+   {
+      s->m.enemy[i] = (Robot){.pos = at[i]};
+      s->gait[MAXP + i] = (Gait){0};
+      record_fall(g, i, at[i], ZERO);
+   }
+   frag_impulse(g, v(0, .35f, -8));
+   tick_falls(g);
+   for (int i = 0; i < COUNT(at); ++i)
+      if (!fw_ragdoll_center(r->scene, r->id[i], before + i))
+         return false;
+   ++s->m.ticks;
+   tick_falls(g);
+   for (int i = 0; i < COUNT(at); ++i)
+      if (!fw_ragdoll_center(r->scene, r->id[i], after + i))
+         return false;
+   float near = after[0].x - before[0].x, far = after[1].x - before[1].x;
+   V covered = sub(after[2], before[2]), outside = sub(after[3], before[3]);
+   fprintf(stderr, "Blast displacement: near %.4f m, far %.4f m, covered vs outside %.6f m\n",
+           near, far, len(sub(covered, outside)));
+   return near > far && far > 0 && len(sub(covered, outside)) < .0001f;
+}
+
+static bool check_reactions(App *g)
+{
+   Simulation *s = g->sim;
+   FallenRobots *r = &g->fallen;
+   memset(s->falls, 0, sizeof s->falls);
+   clear_falls(g);
+   s->m.ticks = 11;
+   V at = v(0, .92f, -6);
+   s->m.enemy[0] = (Robot){.pos = at};
+   s->gait[MAXP] = (Gait){0};
+   record_fall(g, 0, at, ZERO);
+   tick_falls(g);
+   while (s->m.ticks < 11 + FALL_TICKS - 12 && !fw_ragdoll_sleeping(r->scene, r->id[0]))
+   {
+      ++s->m.ticks;
+      tick_falls(g);
+   }
+   V rest, moved, rebuilt;
+   fw_debris_shape_t parts[LIMBS];
+   if (!fw_ragdoll_sleeping(r->scene, r->id[0]) || !fw_ragdoll_center(r->scene, r->id[0], &rest) ||
+       fw_ragdoll_shapes(r->scene, r->id[0], parts, LIMBS) != LIMBS)
+      return false;
+   unsigned quiet = s->m.ticks;
+   // A clipped shot stops above the body. A shot through its hips wakes it.
+   V hip = parts[0].shape.center;
+   ++s->m.ticks;
+   fall_shot(g, add(hip, up(3)), add(hip, up(2)));
+   tick_falls(g);
+   if (s->impactSerial || !fw_ragdoll_sleeping(r->scene, r->id[0]))
+      return false;
+   fall_shot(g, add(hip, v(-2, 0, 0)), add(hip, v(2, 0, 0)));
+   tick_falls(g);
+   if (!s->impactSerial || fw_ragdoll_sleeping(r->scene, r->id[0]))
+      return false;
+   tick_falls(g);
+   s->m.ticks += 6;
+   tick_falls(g);
+   if (!fw_ragdoll_center(r->scene, r->id[0], &moved) || moved.x <= rest.x + .005f)
+      return false;
+   clear_falls(g);
+   tick_falls(g);
+   if (!fw_ragdoll_center(r->scene, r->id[0], &rebuilt) || len(sub(moved, rebuilt)) > .0001f)
+      return false;
+
+   // Branch before the shot. Sweep a moving chair into the same sleeper.
+   memset(s->impacts, 0, sizeof s->impacts);
+   s->m.ticks = quiet;
+   tick_falls(g);
+   if (!fw_ragdoll_sleeping(r->scene, r->id[0]))
+      return false;
+   s->impacts[FALL_BLASTS] = (FallImpact){.tick = ++s->m.ticks, .serial = ++s->impactSerial,
+       .kind = FALL_PROP, .origin = add(rest, v(-.65f, 0, 0)), .delta = {.1f, 0, 0}, .radius = .3f};
+   tick_falls(g);
+   if (fw_ragdoll_sleeping(r->scene, r->id[0]))
+      return false;
+   s->m.ticks += 4;
+   tick_falls(g);
+   if (!fw_ragdoll_center(r->scene, r->id[0], &moved) || moved.x <= rest.x + .005f)
+      return false;
+
+   // Both a freshly killed robot and the sleeper receive the same blast
+   // in opposite directions.
+   memset(s->impacts, 0, sizeof s->impacts);
+   s->m.ticks = quiet;
+   tick_falls(g);
+   ++s->m.ticks;
+   V origin = add(rest, v(-1.4f, .15f, 0));
+   s->m.enemy[1] = (Robot){.pos = add(origin, v(-1, .7f, 0))};
+   record_fall(g, 1, s->m.enemy[1].pos, ZERO);
+   frag_impulse(g, origin);
+   tick_falls(g);
+   V before, after;
+   if (fw_ragdoll_sleeping(r->scene, r->id[0]) || !fw_ragdoll_center(r->scene, r->id[1], &before))
+      return false;
+   s->m.ticks += 6;
+   tick_falls(g);
+   if (!fw_ragdoll_center(r->scene, r->id[0], &moved) || !fw_ragdoll_center(r->scene, r->id[1], &after) ||
+       moved.x < rest.x + .035f || after.x > before.x - .035f || after.y <= before.y)
+      return false;
+   // Destroy the entire host scene, as on checkpoint restore.
+   clear_falls(g);
+   tick_falls(g);
+   bool match = fw_ragdoll_center(r->scene, r->id[0], &rebuilt) && len(sub(moved, rebuilt)) < .0001f &&
+                fw_ragdoll_center(r->scene, r->id[1], &rebuilt) && len(sub(after, rebuilt)) < .0001f;
+   // The guest sees the blast first, then receives the missing release.
+   clear_falls(g);
+   RobotFall late = s->falls[1];
+   s->falls[1] = (RobotFall){0};
+   s->m.ticks = late.tick;
+   g->guest = true;
+   g->mp.arrived = s->now;
+   tick_falls(g);
+   s->falls[1] = late;
+   tick_falls(g);
+   s->m.ticks += 6;
+   tick_falls(g);
+   g->guest = false;
+   match = match && fw_ragdoll_center(r->scene, r->id[1], &rebuilt) && rebuilt.x < before.x - .035f &&
+           fw_ragdoll_center(r->scene, r->id[0], &rebuilt) && len(sub(moved, rebuilt)) < .0001f;
+   fprintf(stderr, "Robot shot, chair, sleeping and lethal blast, rewind and late guest release %s\n",
+           match ? "passed" : "failed");
+   return match && check_blast_cover(g);
 }
 
 bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
@@ -422,7 +559,7 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
    record_fall(g, 0, ZERO, up(12));
    record_fall(g, 0, ZERO, up(12));
    tick_falls(g);
-   ok = ok && fw_ragdoll_stats(g->fallen.scene).bursts == 2 && check_fall_clock(g);
+   ok = ok && fw_ragdoll_stats(g->fallen.scene).bursts == 2 && check_fall_clock(g) && check_reactions(g);
    clear_falls(g);
    fprintf(stderr, "Robot release, %d + %d batch, steps, rewind, rollover and slot reuse %s\n",
            ENEMIES, FALLS, ok ? "passed" : "failed");

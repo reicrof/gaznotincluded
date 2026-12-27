@@ -98,7 +98,8 @@ static void strike(App *g, Robot *r)
    if (bomb)
    {
       // One core, no player credit and only one explosion.
-      damage_bot(g, r - g->sim->m.enemy, 99, -1);
+      damage_bot_at(g, r - g->sim->m.enemy, 99, -1, origin, ZERO);
+      frag_impulse(g, origin);
    }
    else
    {
@@ -121,6 +122,7 @@ static void volley(App *g, Robot *r, V dir)
    {
       V shot = drone ? spread(dir, 10, (r - g->sim->m.enemy) * 359 + g->sim->m.ticks + t) : dir;
       Hit h = sample(g, r->pos, shot, drone ? 10 : 16, drone ? .012f : .08f, HUMAN, -1);
+      fall_shot(g, r->pos, h.point);
       if (h.what == HUMAN)
          dealt[h.index]++;
       cue(g, r->pos, h.point, drone ? FX_TRACER : FX_LASER, t ? -1 : drone ? S_DRONE : S_LASER);

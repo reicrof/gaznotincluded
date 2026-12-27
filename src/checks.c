@@ -178,6 +178,16 @@ static void sound_checks(App *g)
          unique &= sample.poses[j].id != sample.poses[i].id;
    }
    CHECK(unique && rows == 2 * FALLS && cues >= 64);
+   for (int i = 0; i < FALL_IMPACTS; ++i)
+      host->sim->impacts[i] = (FallImpact){.serial = i + 2, .tick = m->ticks,
+                                           .kind = i < FALL_BLASTS ? FALL_BLAST : FALL_SHOT};
+   sample = (fw_match_sample_t){0};
+   gren_match_sample(&(fw_game_t){.state = host}, &sample);
+   CHECK(sample.count == FW_MATCH_POSES && sample.poses[sample.count - 1].position.x == CUE_HISTORY - 1);
+   cues = 0;
+   for (unsigned i = 0; i < sample.count; ++i)
+      cues += match_effect_pose(sample.poses + i, FX_NONE);
+   CHECK(cues >= 24);
    free(host);
    bool used[SOUNDS] = {0};
    for (int gun = PISTOL; gun <= FIELD; ++gun)

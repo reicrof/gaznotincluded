@@ -26,6 +26,7 @@ typedef fw_entity_id_t Id;
 #define ZERO ((V){0})
 #define PI 3.14159265f
 #define DT FW_TICK_DT
+#define FRAG_RADIUS 4.f
 #define ADS_ALIGNED .84f
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 static inline float len(V a)
@@ -414,7 +415,16 @@ typedef struct
 } Gait;
 
 // Small, seekable presentation records. No solver objects or transient pose pointers.
-enum { FALLS = 128, FALL_TICKS = 210 };
+enum { FALLS = 128, FALL_TICKS = 210, FALL_BLASTS = 16, FALL_IMPACTS = FALL_BLASTS + 32 };
+// The gameplay ragdoll API creates limbs in FW_PHYSICS_CATEGORY_DEFAULT.
+enum { CONTACT_UPRIGHT = 1u << 1, CONTACT_FURNITURE = 1u << 2 };
+enum { FALL_SHOT = 1, FALL_BLAST, FALL_PROP };
+typedef struct
+{
+   unsigned serial, tick, kind;
+   V origin, delta;  // Clipped travel this tick. Blasts use just the origin.
+   float radius;     // Moving prop half-width.
+} FallImpact;
 typedef struct
 {
    unsigned serial, tick, slot, kind;
@@ -426,6 +436,7 @@ typedef struct
    fw_ragdoll_scene_t *scene;
    fw_ragdoll_id_t id[FALLS];
    unsigned serial[FALLS], tick;
+   unsigned applied[FALL_IMPACTS];
 } FallenRobots;
 
 enum
@@ -645,6 +656,8 @@ typedef struct
    unsigned recovery[MAXP];
    RobotFall falls[FALLS];
    unsigned fallSerial;
+   FallImpact impacts[FALL_IMPACTS];
+   unsigned impactSerial;
    ViewMotion view;
    int seenHits, seenKills;
    unsigned seenRun, seenPurchases, seenDeposits, seenRefused;
@@ -993,8 +1006,11 @@ bool refill(Player *p, bool one);
 bool give(Player *p, Gear w);
 bool check_fall_isolation(App *g);
 void record_fall(App *g, int i, V hit, V impulse);
+void fall_shot(App *g, V from, V to);
+void fall_props(App *g);
+void frag_impulse(App *g, V origin);
+bool valid_impact(const FallImpact *impact);
 void tick_falls(App *g);
-void reset_falls(App *g);
 void clear_falls(App *g);
 bool load_survivor_rig(App *g);
 void release_survivor(App *g, int i, V from);

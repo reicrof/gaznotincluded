@@ -16,6 +16,8 @@ int main(void)
    fw_match_version_t version = {1, 1, 1, 1};
    if (game)
       return fw_game_add_gameplay_revision(game, 1) && fw_ragdoll_activate(NULL, NULL, NULL, 0, 0, NULL) &&
+             fw_physics_radial_impulse(NULL, (fw_radial_impulse_t){0}) &&
+             fw_ragdoll_radial_impulse(NULL, (fw_ragdoll_id_t){0}, (fw_radial_impulse_t){0}) &&
              fw_editor_ragdoll_dirty(NULL) && fw_game_press(game, 0) && fw_game_release(game, 0) &&
              fw_game_tap(game, 0) &&
              fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_G}) &&
