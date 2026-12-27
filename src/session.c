@@ -351,8 +351,8 @@ static void visual(Wire *b, Effect *e)
    P(e->b);
    I(e->kind);
    e->sound = (int8_t)number(b, e->sound, 1);
-   VALID(e->sound >= -1 && e->sound < SOUNDS && e->kind <= FX_SMOKE);
-   VALID(e->kind < FX_BULLET || fabsf(dot(e->b, e->b) - 1) < .01f);
+   VALID(e->sound >= -1 && e->sound < SOUNDS && (unsigned)e->kind < FX_COUNT);
+   VALID(e->kind < FX_BULLET || e->kind > FX_SMOKE || fabsf(dot(e->b, e->b) - 1) < .01f);
 }
 void close_net(App *g)
 {

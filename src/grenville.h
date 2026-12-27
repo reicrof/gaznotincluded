@@ -87,7 +87,7 @@ enum
    SHAPES = 16,
    LOCAL_BUS = 3,
    VEHICLE_BUS = 4,
-   AUDIO_HISTORY = 96,
+   CUE_HISTORY = 1024,
    AUDIO_TICKS = 16,
    MOTOR_LAYERS = 5,
    AMBIENCE_BUS = 2,
@@ -310,11 +310,15 @@ typedef struct
 // Surface effects carry the contact point in a and its normal in b.
 enum
 {
-   FX_BULLET = 8,
+   FX_NONE, FX_TRACER, FX_SPARK, FX_DAMAGE, FX_BLAST, FX_MUZZLE, FX_LASER, FX_DEPOSIT,
+   FX_BULLET,
    FX_FRAG,
    FX_MOLOTOV,
-   FX_SMOKE
+   FX_SMOKE, FX_COUNT
 };
+enum { MARK_SECONDS = 90, SOOT_SECONDS = 28, OUTAGE_TICK = 300 };
+#define MUZZLE_LIGHT_TIME .085f
+enum { MUZZLE_SMOKE_MS = 431, MUZZLE_TICKS = (MUZZLE_SMOKE_MS * FW_TICK_RATE + 999) / 1000 };
 typedef struct
 {
    V a, b;
@@ -564,6 +568,29 @@ typedef struct
    bool feeding;
 } WeaponMotion;
 
+typedef struct
+{
+   float drawTime;
+   WeaponMotion weaponMotion;
+   struct
+   {
+      int slot, count;
+      float toss, release, swipe;
+      bool leftPunch;
+   } hands;
+   int shown;
+} ViewMotion;
+
+// The host tracks visible transitions for each selectable camera. Only
+// the resulting poses, never item counts or other private inputs, are saved.
+typedef struct
+{
+   ViewMotion view;
+   unsigned generation;
+   int hits, kills;
+   float ads, hitTime, killTime;
+} CameraMotion;
+
 // Bind directly to the existing simulation records. Components hold local
 // links and gameplay state that cannot be sent as slot numbers.
 enum { ENTITY_FURNITURE = 1, ENTITY_PLAYER, ENTITY_ROBOT, ENTITY_GRID, ENTITY_ATV,
@@ -614,15 +641,8 @@ typedef struct
    unsigned recovery[MAXP];
    RobotFall falls[FALLS];
    unsigned fallSerial;
-   float drawTime;
-   WeaponMotion weaponMotion;
-   struct
-   {
-      int slot, count;
-      float toss, release, swipe;
-      bool leftPunch;
-   } hands;
-   int shown, seenHits, seenKills;
+   ViewMotion view;
+   int seenHits, seenKills;
    unsigned seenRun, seenPurchases, seenDeposits, seenRefused;
    char receipt[96];
    float receiptTime;
@@ -668,10 +688,16 @@ MenuInput menu_state(const Simulation *s);
 
 typedef struct
 {
-   V pos;
+   Effect effect;
    unsigned tick;
-   int id;
-} RecordedSound;
+} RecordedCue;
+
+typedef struct
+{
+   V pos;
+   int type;
+   unsigned ended;
+} FieldTail;
 
 typedef struct
 {
@@ -720,8 +746,12 @@ typedef struct App
    fw_alloc_tmp_t acousticScope, matchScope;
    fw_physics_t *acousticWorld;
    fw_audio_playback_t wind, bed, hearth, generator;
-   RecordedSound audioHistory[AUDIO_HISTORY];
-   unsigned nextSound;
+   RecordedCue cues[CUE_HISTORY];
+   unsigned nextCue;
+   FieldTail tails[FIELDS];
+   CameraMotion cameras[MAXP];
+   bool recordedMotion;
+   uint64_t reviewId, reviewGridTick;
    ReviewAudio reviewAudio;
    fw_audio_playback_t motor[MOTOR_LAYERS], flames[FIELDS];
    bool headphones;
@@ -732,6 +762,7 @@ typedef struct App
    MenuInput pendingMenu;
    uint64_t mapRevision;
    struct App *matchScene;  // Presentation only, outside the saved world.
+   fw_alloc_t *reviewLevel;  // Owned by the match scene, never the live level.
    unsigned teleports;
    bool thirdPerson;
    Multiplayer mp;
@@ -844,6 +875,11 @@ static inline V look(Player *p)
 {
    return fw_camera_forward((fw_camera_t){.yaw = p->yaw, .pitch = p->pitch});
 }
+static inline V shot_origin(Player *p)
+{
+   V at = add(eye(p), mul(look(p), .42f));
+   return p->aim ? at : add(at, add(mul(right(p->yaw), .105f), up(-.1f)));
+}
 static inline fw_body_t *body(App *g, Id id)
 {
    return fw_entity_lookup(g->reg, id).body;
@@ -887,6 +923,7 @@ bool sightline(App *g, V from, V to);
 Hit sample(App *g, V o, V d, float range, float width, int target, int ignore);
 V spread(V d, float angle, unsigned seed);
 V aimed_shot(V forward, int gun, int pellet, unsigned seed);
+float advance_ads(const Player *p, float ads);
 void hands_tick(App *g, bool sameRun);
 Hit cast(App *g, V origin, V dir, float range, int targets, int ignore);
 bool clear(App *g, V a, V b);
@@ -937,6 +974,9 @@ void landscape_sound(App *g, App *scene, V listener);
 void movement_sound(App *g, App *scene);
 void stop_scene_loops(App *g);
 void stop_scene_sound(App *g);
+void reset_cues(App *g);
+bool match_effect_pose(const fw_match_pose_t *p, int kind);
+void record_effect(App *g, Effect e);
 void record_sound(App *g, int id, V at);
 void review_audio(App *g, const fw_match_view_t *viewer);
 int phase_sound(int phase);
@@ -983,5 +1023,11 @@ void playtest(App *g);
 
 void gaits_tick(App *g);
 void visuals_tick(App *g);
+void age_effects(Simulation *s);
+bool create_effects(fw_alloc_t *level, Simulation *s);
+void ambient_tick(App *g, unsigned age);
+V present_effect(App *g, Effect e, unsigned elapsed);
+void combat_overlay(App *g, fw_frame_overlay_t *out);
 void burst_fx(App *g, Effect e);
+void muzzle_burst(fw_alloc_t *level, unsigned tick, V at);
 void surface_mark(App *g, Effect e);

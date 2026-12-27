@@ -51,7 +51,7 @@ void damage_player(App *g, int i, int dmg, V from)
       release_survivor(g, i, from);
       fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48 + i, -5, 0), &ZERO);
    }
-   cue(g, p->pos, p->pos, 3, p->hp ? S_HURT : S_DOWN);
+   cue(g, p->pos, p->pos, FX_DAMAGE, p->hp ? S_HURT : S_DOWN);
 }
 void damage_bot(App *g, int i, int dmg, int owner)
 {
@@ -73,7 +73,7 @@ void damage_bot_at(App *g, int i, int dmg, int owner, V hit, V impulse)
       if (owner >= 0)
          g->sim->m.player[owner].kills++;
       drop_item(g, equip(CORE), r->pos, up(2.7), -1, false);
-      cue(g, r->pos, r->pos, 4, r->kind == BOMB && owner < 0 ? S_FRAG : S_BREAK);
+      cue(g, r->pos, r->pos, FX_BLAST, r->kind == BOMB && owner < 0 ? S_FRAG : S_BREAK);
    }
 }
 Hit sample(App *g, V o, V d, float range, float width, int target, int ignore)
@@ -141,7 +141,7 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee, bool audible)
       damage_bot_at(g, h.index, melee ? melee : h.part ? item[gun].head : item[gun].body, owner,
                     h.point, mul(look(&g->sim->m.player[owner]), melee ? 48 : 29));
       int id = melee ? S_CLASH : h.part ? S_CRITICAL : S_SPARKS;
-      cue(g, h.point, h.point, 2, audible && g->sim->m.enemy[h.index].hp ? id : -1);
+      cue(g, h.point, h.point, FX_SPARK, audible && g->sim->m.enemy[h.index].hp ? id : -1);
    }
    else if (h.what == MAP && !melee)
       cue(g, h.point, h.normal, FX_BULLET, audible ? surface_sound(g, h) : -1);
@@ -150,7 +150,7 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee, bool audible)
       int id = surface_sound(g, h);
       if (melee)
          id = id == S_METAL_HIT ? S_CLASH : S_SMASH;
-      cue(g, h.point, h.point, 2, audible ? id : -1);
+      cue(g, h.point, h.point, FX_SPARK, audible ? id : -1);
    }
    return h.what == BOT;
 }
@@ -223,7 +223,7 @@ static void blast(App *g, Drop *d, const Hit *contact)
    if (surface.what == MAP)
       cue(g, surface.point, surface.normal, t == FIRE ? FX_MOLOTOV : t == FRAG ? FX_FRAG : FX_SMOKE, sound);
    else
-      cue(g, c, c, 4, sound);
+      cue(g, c, c, FX_BLAST, sound);
    set_drop(g, slot, (Drop){0});
 }
 // The sweep ends at the first surface. An unthrown drop at the
@@ -241,7 +241,7 @@ static bool deposit(App *g, Drop *d, V from, V to)
    set_drop(g, d - g->sim->m.loot, (Drop){0});
    g->sim->m.balance++;
    g->sim->m.deposits++;
-   cue(g, point, intake, 7, S_DEPOSIT);
+   cue(g, point, intake, FX_DEPOSIT, S_DEPOSIT);
    return true;
 }
 static void score_hit(App *g, int i)
@@ -322,6 +322,8 @@ void projectiles(App *g)
          continue;
       if ((f->time -= DT) <= 0)
       {
+         // The last smoke and embers outlive their gameplay field.
+         g->tails[i] = (FieldTail){f->pos, f->type, g->sim->m.ticks};
          set_area(g, i, (Field){0});
          continue;
       }
@@ -444,12 +446,10 @@ void weapons(App *g, int i)
    // A shell reload can be interrupted on this tick. Honour ADS on the
    // accepted trigger and keep the whole ray collinear, including at a wall.
    p->aim = c->ads;
-   V muzzle = add(o, mul(d, .42f));
-   if (!p->aim)
-      muzzle = add(muzzle, add(mul(right(p->yaw), .105f), up(-.1f)));
+   V muzzle = shot_origin(p);
    V reach = sub(muzzle, o);
    Hit close = p->aim ? cast(g, o, d, .42f, BOT, -1) : sample(g, o, unit(reach), len(reach), .025f, BOT, -1);
-   Effect flash = {muzzle, muzzle, 5, shot_sound(gun, p->shots), 0};
+   Effect flash = {muzzle, muzzle, FX_MUZZLE, shot_sound(gun, p->shots), 0};
    effect(g, flash);
    emit(g, flash, i);  // The firing guest plays this locally and reconciles the shot count.
    if (close.what)
@@ -473,7 +473,7 @@ void weapons(App *g, int i)
       if (j == 0)
       {
          Hit h = s->speed ? cast(g, muzzle, dir, s->range, BOT, -1) : hits[0];
-         cue(g, muzzle, h.point, 1, -1);
+         cue(g, muzzle, h.point, FX_TRACER, -1);
       }
    }
    if (!s->speed)

@@ -101,7 +101,7 @@ bool arrive(App *g, int i, bool returning)
 }
 void start(App *g)
 {
-   g->nextSound = 0;
+   reset_cues(g);
    Match *m = &g->sim->m;
    Player roster[MAXP];
    memcpy(roster, m->player, sizeof roster);
@@ -792,7 +792,7 @@ void simulate(App *g)
       m->ticks++;
       if (g->map->timers)
          fw_game_interaction_timers(g->game);
-      if (m->power == POWER_MAINS && m->ticks >= 300)
+      if (m->power == POWER_MAINS && m->ticks >= OUTAGE_TICK)
          grid_set_stage(g, POWER_BREAKER);
       for (int i = 0; i < MAXP; i++)
          if (m->player[i].in && m->player[i].hp)

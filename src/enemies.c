@@ -109,7 +109,7 @@ static void strike(App *g, Robot *r)
          fw_body_t *b = body(g, g->sim->furn[h.index].id);
          fw_body_push(b, mul(forward(r->yaw), 2.25f * fw_body_mass(b)), h.point);
       }
-      cue(g, h.what ? h.point : add(flat(end), up(.12f)), origin, 2, S_SLAM);
+      cue(g, h.what ? h.point : add(flat(end), up(.12f)), origin, FX_SPARK, S_SLAM);
    }
 }
 
@@ -123,7 +123,7 @@ static void volley(App *g, Robot *r, V dir)
       Hit h = sample(g, r->pos, shot, drone ? 10 : 16, drone ? .012f : .08f, HUMAN, -1);
       if (h.what == HUMAN)
          dealt[h.index]++;
-      cue(g, r->pos, h.point, drone ? 1 : 6, t ? -1 : drone ? S_DRONE : S_LASER);
+      cue(g, r->pos, h.point, drone ? FX_TRACER : FX_LASER, t ? -1 : drone ? S_DRONE : S_LASER);
    }
    for (int i = 0; i < MAXP; i++)
       if (dealt[i])

@@ -31,24 +31,33 @@ bool media(App *g)
    return true;
 }
 
-void effect(App *g, Effect e)
+// Both live play and review dispatch the original contact, before the
+// surface normal is consumed or a muzzle is moved to the first-person gun.
+V present_effect(App *g, Effect e, unsigned elapsed)
 {
-   // Capture world coordinates before substituting the local viewmodel muzzle.
-   record_sound(g, e.sound, e.a);
-   if (e.kind >= FX_BULLET)
+   if (e.kind >= FX_BULLET && e.kind <= FX_SMOKE)
    {
       surface_mark(g, e);
-      e.kind = e.kind == FX_BULLET ? 2 : 4;
+      e.kind = e.kind == FX_BULLET ? FX_SPARK : FX_BLAST;
       e.b = e.a;
    }
-   e.time = e.kind == 7 ? .38 : e.kind == 4 ? .65 : e.kind == 2 ? .21 : e.kind == 6 ? .12 : .085;
-   if (e.kind == 5)
+   e.time = e.kind == FX_DEPOSIT ? .38f : e.kind == FX_BLAST ? .65f : e.kind == FX_SPARK ? .21f :
+            e.kind == FX_LASER ? .12f : MUZZLE_LIGHT_TIME;
+   e.time -= elapsed * DT;
+   if (e.kind == FX_MUZZLE && !(g->reviewLevel && g->thirdPerson))
       e.a = display_muzzle(g, e.a);
    burst_fx(g, e);
-   if (e.kind)
+   if (e.kind && e.time > 0)
       g->sim->fx[g->sim->nextFx++ % COUNT(g->sim->fx)] = e;
+   return e.a;
+}
+
+void effect(App *g, Effect e)
+{
+   record_effect(g, e);
+   V at = present_effect(g, e, 0);
    if (!g->reviewAudio.active)
-      world_sound(g, e.sound, e.a);
+      world_sound(g, e.sound, at);
 }
 void cue(App *g, V a, V b, int kind, int sound)
 {
@@ -235,16 +244,16 @@ static void particles(Stage *s, const App *g)
       Effect e = g->sim->fx[i];
       if (e.time <= 0)
          continue;
-      if (e.kind == 1)
+      if (e.kind == FX_TRACER)
       {
          float t = clamp(1 - e.time / .085, 0, 1);
          beam(s, fw_lerp(e.a, e.b, fmaxf(0, t - .16)), fw_lerp(e.a, e.b, t), .01, v(2, 1, .4));
       }
-      else if (e.kind == 6)
+      else if (e.kind == FX_LASER)
          beam(s, e.a, e.b, .038, v(.06, 2.3, 4));
-      else if (e.kind == 5)
+      else if (e.kind == FX_MUZZLE)
          lamp(s, e.a, v(1, .62, .21), 1.3, 3);
-      else if (e.kind == 4)
+      else if (e.kind == FX_BLAST)
          lamp(s, e.a, v(1, .32, .04), e.time * 6, 7);
    }
 }
@@ -525,7 +534,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       for (int i = 0; i < COUNT(g->sim->fx); i++)
       {
          Effect e = g->sim->fx[i];
-         if (e.kind == 7 && e.time > 0)
+         if (e.kind == FX_DEPOSIT && e.time > 0)
          {
             float f = clamp(e.time / .38f, 0, 1);
             loose(&models, s, CORE, fw_lerp(e.b, e.a, f * f), g->sim->time * 9, .78f * f);

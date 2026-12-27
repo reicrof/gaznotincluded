@@ -36,7 +36,7 @@ void replay_restored(fw_game_t *game, void *root)
    fw_audio_reset_reverb(g->audio);
    clear_falls(g);
    g->sim = root;
-   g->nextSound = 0;
+   reset_cues(g);
    g->reg = game->entities;
    g->mp = (Multiplayer){0};
    g->ttl = 0;

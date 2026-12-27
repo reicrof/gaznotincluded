@@ -698,6 +698,75 @@ static void threat(App *g, float x, float y)
    rect(g, x - 43, y - 138, 86, 3, 1, TILE);
    rect(g, x - 43, y - 138, 86 * windup(urgent), 3, 1, color);
 }
+static void damage_feedback(App *g, float ratio)
+{
+   const Player *p = self(g);
+   float w = g->ui.width, h = g->ui.height, x = w * .5f, y = h * .5f;
+   if (ratio < .75)
+   {
+      for (int j = 0; j < 15; j++)
+      {
+         Color red = 0x8c101000 | (int)((.75 - ratio) * (15 - j) * 7);
+         rect(g, j * 6, 0, 6, h, 0, red);
+         rect(g, w - j * 6 - 6, 0, 6, h, 0, red);
+         rect(g, 0, j * 6, w, 6, 0, red);
+         rect(g, 0, h - j * 6 - 6, w, 6, 0, red);
+      }
+   }
+   if (p->flash > 0)
+   {
+      float angle = p->hitDir - g->sim->yaw;
+      for (int j = -10; j <= 10; j++)
+      {
+         float t = angle + j * .041;
+         line(
+             g,
+             x + 109 * sinf(t),
+             y - 109 * cosf(t),
+             x + 109 * sinf(t + .041),
+             y - 109 * cosf(t + .041),
+             4,
+             0xff443300 | (int)(p->flash * 370));
+      }
+   }
+}
+
+static void aim_feedback(App *g)
+{
+   const Player *p = self(g);
+   const Match *m = &g->sim->m;
+   float x = g->ui.width * .5f, y = g->ui.height * .5f;
+   if (m->phase == WAVE)
+      threat(g, x, y);
+   if (g->sim->ads < ADS_ALIGNED)
+   {
+      for (int i = 0; i < 4; i++)
+      {
+         float u = cosf(i * PI / 2), b = sinf(i * PI / 2), dist = 4 + p->kick * 42;
+         line(g, x + u * dist, y + b * dist, x + u * (dist + 6), y + b * (dist + 6), 2, PAPER);
+      }
+   }
+   if (g->sim->hitTime > 0 || g->sim->killTime > 0)
+      for (int i = 0; i < 4; i++)
+      {
+         int dx = i & 1 ? 1 : -1, dy = i & 2 ? 1 : -1;
+         float r = g->sim->killTime > 0 ? 11 : 8;
+         line(g, x + 4 * dx, y + 4 * dy, x + r * dx, y + r * dy, 2, g->sim->killTime > 0 ? WARN : PAPER);
+      }
+}
+
+// Only the first-person camera uses combat feedback. Inventory, prompts
+// and menus belong to the live player and stay out of public reviews.
+void combat_overlay(App *g, fw_frame_overlay_t *out)
+{
+   Player *p = self(g);
+   fw_game_ui_begin(g->game, &g->ui);
+   damage_feedback(g, p->hp / maxhp(p));
+   if (p->hp)
+      aim_feedback(g);
+   out->ui = &g->ui;
+}
+
 static void hud(App *g, const fw_view_t *view)
 {
    Match *m = &g->sim->m;
@@ -730,33 +799,7 @@ static void hud(App *g, const fw_view_t *view)
       center(g, x, y - 127, 21, c, "Restore power");
       center(g, x, y - 96, 15, PAPER, "Reset the breaker at the north door");
    }
-   if (ratio < .75)
-   {
-      for (int j = 0; j < 15; j++)
-      {
-         Color red = 0x8c101000 | (int)((.75 - ratio) * (15 - j) * 7);
-         rect(g, j * 6, 0, 6, h, 0, red);
-         rect(g, w - j * 6 - 6, 0, 6, h, 0, red);
-         rect(g, 0, j * 6, w, 6, 0, red);
-         rect(g, 0, h - j * 6 - 6, w, 6, 0, red);
-      }
-   }
-   if (p->flash > 0)
-   {
-      float angle = p->hitDir - g->sim->yaw;
-      for (int j = -10; j <= 10; j++)
-      {
-         float t = angle + j * .041;
-         line(
-             g,
-             x + 109 * sinf(t),
-             y - 109 * cosf(t),
-             x + 109 * sinf(t + .041),
-             y - 109 * cosf(t + .041),
-             4,
-             0xff443300 | (int)(p->flash * 370));
-      }
-   }
+   damage_feedback(g, ratio);
    // A light edge and a dim backing keep the HUD readable against snow.
    rect(g, 24, 22, 242, 61, 3, 0x08151cd9);
    rect(g, 24, 22, 3, 61, 1, c);
@@ -800,23 +843,7 @@ static void hud(App *g, const fw_view_t *view)
    }
    if (g->sim->receiptTime > 0 && g->sim->menu == GAME)
       center(g, x, 96, 16, SEA, "%s", g->sim->receipt);
-   if (m->phase == WAVE)
-      threat(g, x, y);
-   if (g->sim->ads < ADS_ALIGNED)
-   {
-      for (int i = 0; i < 4; i++)
-      {
-         float u = cosf(i * PI / 2), b = sinf(i * PI / 2), dist = 4 + p->kick * 42;
-         line(g, x + u * dist, y + b * dist, x + u * (dist + 6), y + b * (dist + 6), 2, PAPER);
-      }
-   }
-   if (g->sim->hitTime > 0 || g->sim->killTime > 0)
-      for (int i = 0; i < 4; i++)
-      {
-         int dx = i & 1 ? 1 : -1, dy = i & 2 ? 1 : -1;
-         float r = g->sim->killTime > 0 ? 11 : 8;
-         line(g, x + 4 * dx, y + 4 * dy, x + r * dx, y + r * dy, 2, g->sim->killTime > 0 ? WARN : PAPER);
-      }
+   aim_feedback(g);
    if (p->action || p->hold)
    {
       const char *label = p->action == ACT_PROP ? "Grab" : p->action == ACT_EXIT ? "Dismount" : actions[p->action].name;

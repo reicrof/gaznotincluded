@@ -88,8 +88,11 @@ void grid_sync(App *g)
    bool on = supplied(g->sim->m.power);
    if (on == grid->powered)
       return;
+   // State profiles require monotonic commands. In a review only the
+   // sampled scene time rewinds. Each switch is still an immediate edit.
+   uint64_t tick = g->reviewLevel ? ++g->reviewGridTick : g->sim->effectTick;
    fw_state_result_t result = fw_entities_set_state(g->reg, (fw_placement_id_t){1}, grid->tag,
-                                                    on ? "powered" : "blackout", g->sim->effectTick, 0);
+                                                    on ? "powered" : "blackout", tick, 0);
    if (result.matched != LAMP_COUNT + 1 || result.missing || result.rejected)
    {
       fprintf(stderr, "Invalid lodge grid: %u matched, %u missing, %u rejected\n",

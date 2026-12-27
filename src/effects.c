@@ -1,5 +1,23 @@
 #include "grenville.h"
 
+bool create_effects(fw_alloc_t *level, Simulation *s)
+{
+   return fw_particles_create(level, (fw_particle_limits_t){24576, 4096}, &s->effectTick) &&
+          fw_decals_create(level, 768, &s->effectTick);
+}
+
+void age_effects(Simulation *s)
+{
+   for (int i = 0; i < COUNT(s->fx); ++i)
+      if (s->fx[i].time > 0)
+         s->fx[i].time -= DT;
+}
+
+static fw_alloc_t *effect_level(App *g)
+{
+   return g->reviewLevel ? g->reviewLevel : g->game->level;
+}
+
 // The host sends the final contact in the effect packet. Position seeds
 // keep the artwork identical across viewers, independent of arrival time.
 void surface_mark(App *g, Effect e)
@@ -14,7 +32,7 @@ void surface_mark(App *g, Effect e)
        .normal = e.b,
        .rotation = 2 * PI * noise(seed),
        .depth = .055f,
-       .lifetime_ms = 90000,
+       .lifetime_ms = MARK_SECONDS * 1000,
        .fade_ms = 5000};
    switch (e.kind)
    {
@@ -25,7 +43,7 @@ void surface_mark(App *g, Effect e)
       case FX_SMOKE:
          mark.sprite = 4;
          mark.radius = .44f;
-         mark.lifetime_ms = 28000;
+         mark.lifetime_ms = SOOT_SECONDS * 1000;
          break;
       case FX_FRAG:
          mark.sprite = 5 + seed % 2;
@@ -36,7 +54,7 @@ void surface_mark(App *g, Effect e)
          mark.sprite = 7;
          mark.radius = 1.92f;
          mark.grow_ms = 680;
-         fw_decals_emit(g->game->level, mark);
+         fw_decals_emit(effect_level(g), mark);
          mark.sprite = 8;
          mark.blend = FW_DECAL_ADDITIVE;
          mark.lifetime_ms = 9300;
@@ -45,46 +63,41 @@ void surface_mark(App *g, Effect e)
       default:
          return;
    }
-   fw_decals_emit(g->game->level, mark);
+   fw_decals_emit(effect_level(g), mark);
+}
+
+// Live play and match review use the same sprites, timing and seeded motion.
+static unsigned burst_seed(unsigned tick, V at)
+{
+   return tick * 1987u + (unsigned)(int32_t)(at.x * 131 + at.z * 139 + 50000);
+}
+
+void muzzle_burst(fw_alloc_t *level, unsigned tick, V at)
+{
+   unsigned seed = burst_seed(tick, at);
+   fw_particles_emit(level, at, (fw_particle_burst_t){
+       .count = 5, .seed = seed, .lifetime_ms = 57, .radius = .047, .spread = 1.42, .color = {4, 1.65, .21}});
+   fw_particles_emit(level, at, (fw_particle_burst_t){
+       .count = 4, .seed = seed, .sprite = 5, .sprite_count = 2, .spin_variation = 1,
+       .lifetime_ms = MUZZLE_SMOKE_MS, .radius = .03, .end_radius = .19, .spread = .38,
+       .velocity = {0, .28, 0}, .color = {.33, .35, .38}, .opacity = .25, .flags = FW_PARTICLE_ALPHA});
 }
 
 // Emit on simulation ticks only. Additional views and shadow passes sample the same burst history.
 static void emit_at(App *g, V at, fw_particle_burst_t b)
 {
-   b.seed ^= g->sim->now * 1987u + (unsigned)(at.x * 131 + at.z * 139 + 50000);
-   fw_particles_emit(g->game->level, at, b);
+   b.seed ^= burst_seed(g->sim->now, at);
+   fw_particles_emit(effect_level(g), at, b);
 }
 void burst_fx(App *g, Effect e)
 {
    if (!g->game || g->opts.headless)
       return;
-   if (e.kind == 5)
+   if (e.kind == FX_MUZZLE)
+      muzzle_burst(effect_level(g), g->sim->now, e.a);
+   else if (e.kind == FX_SPARK || e.kind == FX_BLAST)
    {
-      emit_at(
-          g,
-          e.a,
-          (fw_particle_burst_t){
-              .count = 5, .lifetime_ms = 57, .radius = .047, .spread = 1.42, .color = {4, 1.65, .21}});
-      emit_at(
-          g,
-          e.a,
-          (fw_particle_burst_t){
-              .count = 4,
-              .sprite = 5,
-              .sprite_count = 2,
-              .spin_variation = 1,
-              .lifetime_ms = 431,
-              .radius = .03,
-              .end_radius = .19,
-              .spread = .38,
-              .velocity = {0, .28, 0},
-              .color = {.33, .35, .38},
-              .opacity = .25,
-              .flags = FW_PARTICLE_ALPHA});
-   }
-   else if (e.kind == 2 || e.kind == 4)
-   {
-      bool big = e.kind == 4;
+      bool big = e.kind == FX_BLAST;
       emit_at(
           g,
           e.a,
@@ -134,7 +147,7 @@ void burst_fx(App *g, Effect e)
                  .flags = FW_PARTICLE_ALPHA});
       }
    }
-   else if (e.kind == 7 || e.sound == S_PICKUP || e.sound == S_BUY || e.sound == S_HEAL ||
+   else if (e.kind == FX_DEPOSIT || e.sound == S_PICKUP || e.sound == S_BUY || e.sound == S_HEAL ||
             e.sound == S_BREAKER || e.sound == S_GENERATOR || e.sound == S_RIDE || e.sound == S_SWITCH)
    {
       emit_at(
@@ -288,6 +301,13 @@ void visuals_tick(App *g)
    g->sim->seenDeposits = m->deposits;
    g->sim->seenRun = g->sim->m.run;
    hands_tick(g, same);
+   ambient_tick(g, 0);
+}
+
+// Emit one fixed tick. On a seek, only include sources already active
+// at that tick, so a fresh smoke grenade never starts fully developed.
+void ambient_tick(App *g, unsigned age)
+{
    if (g->opts.headless)
       return;
    flame(g, v(-5.94, .62, -.35), .94, 0);
@@ -369,11 +389,15 @@ void visuals_tick(App *g)
               .fade_out = .23f,
               .flags = FW_PARTICLE_ALPHA});
    }
-   if (g->sim->now % 12 == 0)
+   const Match *m = &g->sim->m;
+   bool powered = g->sim->grid.powered;
+   if (age && (age > m->ticks || m->ticks - age < OUTAGE_TICK))
+      powered = true;
+   else if (age && m->ticks - age < m->powerTick)
+      powered = !powered;
+   if (powered && g->sim->now % 12 == 0)
       for (int j = -1; j <= 1; j++)
       {
-         if (!g->sim->grid.powered)
-            continue;
          emit_at(
              g,
              v(0, 2.88, j * 8.8),
@@ -392,13 +416,23 @@ void visuals_tick(App *g)
       }
    for (int i = 0; i < FIELDS; i++)
    {
-      Field *f = g->sim->m.area + i;
-      if (f->type == FIRE)
-         flame(g, f->pos, 3, i + 2);
-      if (f->type == SMOKE && g->sim->now % 8 == 0)
+      const Field *f = m->area + i;
+      const FieldTail *tail = g->tails + i;
+      V at = f->pos;
+      int type = f->type;
+      if (age && tail->type && age > m->ticks - tail->ended)
+      {
+         at = tail->pos;
+         type = tail->type;
+      }
+      else if (!type || (age && age >= roundf(((type == FIRE ? 8 : 10) - f->time) * FW_TICK_RATE)))
+         continue;
+      if (type == FIRE)
+         flame(g, at, 3, i + 2);
+      if (type == SMOKE && g->sim->now % 8 == 0)
          emit_at(
              g,
-             add(f->pos, up(.64)),
+             add(at, up(.64)),
              (fw_particle_burst_t){
                  .count = 14,
                  .sprite = 5,

@@ -769,14 +769,14 @@ static void hands_update(fw_game_t *game, bool paused)
       }
       hands_tick(g, false);
       if (p->kick)
-         REQUIRE(g->sim->weaponMotion.offset.z > 0);
+         REQUIRE(g->sim->view.weaponMotion.offset.z > 0);
    }
    p->charge = extra == 1 ? .7f : 0;
    p->swipe = extra == 2 || extra == 11 ? .16f : 0;
    p->cool = extra == 2 ? 1.04f : 0;
-   g->sim->hands.toss = extra == 9 ? .4f : 0;
-   g->sim->hands.release = extra == 12 ? .27f : 0;
-   g->sim->drawTime = extra == 13 ? .14f : 0;
+   g->sim->view.hands.toss = extra == 9 ? .4f : 0;
+   g->sim->view.hands.release = extra == 12 ? .27f : 0;
+   g->sim->view.drawTime = extra == 13 ? .14f : 0;
    g->sim->pitch = extra == 14 ? 1.25f : 0;
 }
 static void hands_overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)

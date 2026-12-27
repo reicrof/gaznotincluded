@@ -359,6 +359,8 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
 }
 
 // Play consecutive rounds on the same display, with and without a listener.
+static void compare_effects(App *g, fw_match_view_t view);
+
 static void match_results(App *g)
 {
    fw_game_t *game = g->game;
@@ -414,6 +416,8 @@ static void match_results(App *g)
       REQUIRE(match->last - match->first == m->ticks + (m->phase == ENDED));
       REQUIRE(match->id != previous);
       previous = match->id;
+      if (solo && m->run == 1)
+         compare_effects(g, vwr);
       REQUIRE(fw_game_match_add_favorite(game, match->first));
       if (m->run == 3)
          key(game, FW_KEY_TAB, true);
@@ -531,6 +535,191 @@ static void interrupted_room(App *g)
    }
 }
 
+static unsigned active_effects(const App *g, int kind)
+{
+   unsigned count = 0;
+   for (int i = 0; i < COUNT(g->sim->fx); ++i)
+      if (g->sim->fx[i].kind == kind && g->sim->fx[i].time > 0)
+         ++count;
+   return count;
+}
+
+// Compare a live effects level with a fresh read-only projection. Include
+// silent cues and an older decal that must survive a seek without bursting.
+static void compare_effects(App *g, fw_match_view_t view)
+{
+   fw_match_view_t original = view;
+   unsigned particles = fw_particles_count(g->game->level), marks = fw_decals_count(g->game->level);
+   App *live = calloc(1, sizeof *live), *scene = g->matchScene;
+   REQUIRE(live);
+   fw_game_t host = {.state = live, .level = fw_world_create(4u << 20)};
+   REQUIRE(host.level);
+   live->game = &host;
+   Simulation *s = live->sim = fw_world_new(host.level, Simulation);
+   REQUIRE(create_effects(host.level, s));
+   s->m = (Match){.phase = WAVE, .count = 1, .wave = 1};
+   s->m.player[0] = (Player){.in = 1, .hp = 1.5f, .generation = 1, .flash = .5f, .hitDir = 1.3f,
+       .charge = .6f, .throwTime = .27f, .cool = 1, .gear = {{.type = AXE}}};
+   s->m.enemy[0] = (Robot){.hp = 3, .kind = LASER, .pos = {1, 2, 3}, .timer = .35f, .rest = .2f, .flash = .08f};
+   s->m.area[0] = (Field){.type = FIRE, .serial = 1, .pos = {4, 0, 4}, .time = 4};
+   s->m.area[1] = (Field){.type = SMOKE, .serial = 2, .pos = {2, 0, 2}, .time = 6};
+   s->grid.powered = true;
+   s->view.hands.release = .21f;
+   s->view.weaponMotion.offset = v(.01f, -.02f, .33f);
+   s->hitTime = .12f;
+   s->killTime = .25f;
+   s->gait[0] = (Gait){.hurt = .3f, .weight = .8f, .stride = 2};
+   V at = v(2, 1, -2), end = v(-2, 1, 2);
+   for (unsigned n = 1; n <= 240; ++n)
+   {
+      s->effectTick = s->now = s->m.ticks = n;
+      s->time = n * DT;
+      if (n == 1)
+         effect(live, (Effect){at, up(1), FX_BULLET, -1, 0});
+      if (n == 220)
+      {
+         live->tails[1] = (FieldTail){s->m.area[1].pos, SMOKE, n};
+         s->m.area[1] = (Field){0};
+      }
+      if (n == 240)
+      {
+         // Every new kind must have a representative case.
+         static const int sounds[] = {S_BUY, -1, -1, S_HURT, S_BREAK, -1, S_LASER, S_DEPOSIT, -1, S_FRAG, S_MOLOTOV, S_SMOKE};
+         _Static_assert(COUNT(sounds) == FX_COUNT, "Add the new visual to the replay parity fixture");
+         for (int kind = 0; kind < FX_COUNT; ++kind)
+            effect(live, (Effect){at, kind >= FX_BULLET ? up(1) : end, kind, sounds[kind], 0});
+      }
+      age_effects(s);
+      ambient_tick(live, 0);
+   }
+   fw_match_sample_t sample = {0};
+   gren_match_sample(&host, &sample);
+   fw_match_frame_t f = {.tick = s->now, .poses = sample.poses, .pose_count = sample.count};
+   fw_match_scene_t out = {0};
+   view.frame = &f;
+   view.mode = FW_MATCH_EYES;
+   view.target = CREW;
+   REQUIRE(view.info->version.release == 7);
+   for (int pass = 0; pass < 2; ++pass)
+   {
+      REQUIRE(match_render().prepare(g->game, &view, &out));
+      REQUIRE(out.state == scene && scene->recordedMotion);
+      REQUIRE(fw_particles_count(host.level) > 1000);
+      REQUIRE(fw_particles_count(scene->reviewLevel) == fw_particles_count(host.level));
+      REQUIRE(fw_decals_count(host.level) == 6 && fw_decals_count(scene->reviewLevel) == 6);
+      for (int kind = 1; kind < FX_COUNT; ++kind)
+         REQUIRE(active_effects(live, kind) == active_effects(scene, kind));
+      REQUIRE(scene->sim->nextFx == FX_COUNT - 1);
+      for (int i = 0; i < scene->sim->nextFx; ++i)
+      {
+         Effect a = s->fx[i+1], b = scene->sim->fx[i];
+         REQUIRE(a.kind == b.kind && a.sound == b.sound && fabsf(a.time - b.time) < .0001f);
+         REQUIRE(len(sub(a.a, b.a)) < .001f && len(sub(a.b, b.b)) < .001f);
+      }
+      const Robot *r = scene->sim->m.enemy;
+      REQUIRE(r->timer == .35f && r->rest == .2f && r->flash == .08f && r->kind == LASER);
+      REQUIRE(scene->sim->gait[0].hurt > .29f && scene->sim->gait[0].stride == 2);
+      REQUIRE(self(scene)->flash > .49f && self(scene)->hp == 1.5f && self(scene)->charge > .59f);
+      REQUIRE(scene->sim->view.hands.release == .21f && scene->sim->view.weaponMotion.offset.z == .33f);
+      REQUIRE(scene->sim->hitTime > .11f && scene->sim->killTime > .24f);
+      fw_frame_overlay_t overlay = {0};
+      combat_overlay(scene, &overlay);
+      REQUIRE(overlay.ui && overlay.ui->count > 90);
+   }
+   // Rewind through a power cut twice. Profile changes require a
+   // monotonic clock even when the replay's particle clock moves back.
+   for (int pass = 0; pass < 4; ++pass)
+   {
+      bool lit = pass % 2;
+      s->m.power = lit ? POWER_MAINS : POWER_BREAKER;
+      s->m.powerTick = lit ? 0 : OUTAGE_TICK;
+      f.tick = s->m.ticks = s->now = lit ? 240 : OUTAGE_TICK + 1;
+      s->time = s->now * DT;
+      sample = (fw_match_sample_t){0};
+      gren_match_sample(&host, &sample);
+      f.pose_count = sample.count;
+      REQUIRE(match_render().prepare(g->game, &view, &out));
+      verify_grid(scene, lit);
+      REQUIRE(scene->sim->effectTick == f.tick);
+   }
+   // Fill all three positions of the packed loot rows, including the
+   // partial last row, and reuse a field while its old smoke still lingers.
+   for (int i = 0; i < DROPS; ++i)
+      s->m.loot[i] = (Drop){.pos = v(i * .25f, .5f, -i * .125f), .gear.type = i % (ITEMS - 1) + 1};
+   s->m.area[1] = (Field){.type = FIRE, .serial = 3, .pos = {5, 0, 1}, .time = 4};
+   sample = (fw_match_sample_t){0};
+   gren_match_sample(&host, &sample);
+   f.pose_count = sample.count;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   for (int i = 0; i < DROPS; ++i)
+   {
+      const Drop *d = scene->sim->m.loot + i;
+      REQUIRE(d->gear.type == s->m.loot[i].gear.type && len(sub(d->pos, s->m.loot[i].pos)) == 0);
+   }
+   REQUIRE(scene->sim->m.area[1].type == FIRE && scene->sim->m.area[1].pos.x == 5);
+   REQUIRE(scene->tails[1].type == SMOKE && scene->tails[1].pos.x == 2 && scene->tails[1].ended == 220);
+   // Silent contacts must also be present when a dedicated host has no renderer.
+   live->opts.headless = true;
+   for (unsigned i = 0; i < CUE_HISTORY + 5; ++i)
+      effect(live, (Effect){at, end, FX_TRACER, -1, 0});
+   sample = (fw_match_sample_t){0};
+   gren_match_sample(&host, &sample);
+   REQUIRE(sample.count == FW_MATCH_POSES && match_effect_pose(sample.poses + sample.count - 1, FX_TRACER));
+   f.pose_count = sample.count;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   REQUIRE(active_effects(scene, FX_TRACER) == COUNT(s->fx));
+   sample.poses[sample.count-1].attributes[1] = FX_COUNT;
+   REQUIRE(!match_render().prepare(g->game, &view, &out));
+   REQUIRE(match_render().prepare(g->game, &original, &out));
+   REQUIRE(fw_particles_count(g->game->level) == particles && fw_decals_count(g->game->level) == marks);
+   fw_alloc_release(host.level);
+   free(live);
+}
+
+// Count the muzzle sprites independently of the lodge, snow and impacts.
+// Render the same sample a second time with just that cue removed.
+static unsigned muzzle_particles(App *g, fw_match_view_t view)
+{
+   fw_match_pose_t poses[FW_MATCH_POSES];
+   fw_match_frame_t f = *view.frame;
+   const fw_match_frame_t *before = view.frame;
+   f.poses = poses;
+   f.pose_count = 0;
+   for (unsigned i = 0; i < before->pose_count; ++i)
+   {
+      const fw_match_pose_t *p = before->poses + i;
+      if (match_effect_pose(p, FX_MUZZLE))
+         continue;
+      poses[f.pose_count++] = *p;
+   }
+   fw_match_scene_t out = {0};
+   unsigned all = fw_particles_count(g->matchScene->reviewLevel);
+   view.frame = &f;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   unsigned other = fw_particles_count(g->matchScene->reviewLevel);
+   view.frame = before;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   REQUIRE(fw_particles_count(g->matchScene->reviewLevel) == all && all >= other);
+   return all - other;
+}
+
+// Inspect what the renderer actually receives for the single-shot match.
+static void review_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *out)
+{
+   const App *scene = ctx->state;
+   match_render().draw(ctx, out);
+   REQUIRE(out->level && out->level != scene->game->level);
+   unsigned lights = 0;
+   for (unsigned i = 0; i < out->light_count; ++i)
+   {
+      const fw_light_t *l = out->lights + i;
+      if (l->type == FW_LIGHT_POINT && l->radius == 3 && l->intensity == 1.3f && l->color.y == .62f)
+         ++lights;
+   }
+   REQUIRE(lights == active_effects(scene, FX_MUZZLE));
+   REQUIRE(!fw_particles_count(scene->game->level));
+}
+
 static void network_frame(fw_game_t *game, fw_frame_info_t info)
 {
    App *g = game->state;
@@ -555,6 +744,10 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(!g->net && !g->sim->world && info.draws);
       App *scene = g->matchScene;
       REQUIRE(scene && scene != g);
+      static uint64_t shot;
+      static V muzzle;
+      unsigned particles = vwr.paused ? muzzle_particles(g, vwr) : 0;
+      unsigned flashes = active_effects(scene, FX_MUZZLE);
       static unsigned beforeShot;
       static fw_audio_playback_t air;
       REQUIRE(g->audio && g->reviewAudio.active);
@@ -563,6 +756,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(scene->sim->m.count == 2 && scene->sim->m.player[1].in);
          REQUIRE(vwr.paused && vwr.mode == FW_MATCH_EYES);
          REQUIRE(!g->reviewAudio.running && !g->wind && !g->bed);
+         REQUIRE(!particles && !flashes);
          REQUIRE(fw_game_match_seek(g->game, match->last));
       }
       if (frame == 2)
@@ -580,12 +774,16 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          while (i < n && markers[i].kind != MARK_SHOT)
             i++;
          REQUIRE(i < n && markers[i].actor == 2 && fw_game_match_seek(g->game, markers[i].tick));
+         shot = markers[i].tick;
          REQUIRE(fw_game_tap_key(game, FW_KEY_TAB));
       }
       if (frame == 4)
       {
          REQUIRE(vwr.target == 2 && scene->sim->me == 1 && self(scene)->kick > .14f);
          REQUIRE(!g->reviewAudio.running && !g->wind);
+         REQUIRE(particles == 9 && flashes == 1);
+         muzzle = scene->sim->fx[0].a;
+         REQUIRE(len(sub(muzzle, vwr.camera.eye)) < 1.5f);
          beforeShot = g->soundSequence;
          REQUIRE(fw_game_tap_key(game, FW_KEY_SPACE));
       }
@@ -605,7 +803,37 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       {
          REQUIRE(vwr.paused && !g->reviewAudio.running && !g->wind && !g->bed);
          REQUIRE(!fw_audio_playing(g->audio, air));
-         puts("Match viewer verified seeks, first-person recoil, positional audio, duplicate suppression and pause");
+         REQUIRE(fw_game_match_seek(game, shot + 6));
+      }
+      if (frame == 7)
+      {
+         REQUIRE(vwr.paused && particles == 4 && !flashes);
+         REQUIRE(fw_game_match_seek(game, shot + MUZZLE_TICKS - 1));
+      }
+      if (frame == 8)
+      {
+         REQUIRE(particles == 4 && !flashes);
+         REQUIRE(fw_game_match_seek(game, shot + MUZZLE_TICKS));
+      }
+      if (frame == 9)
+      {
+         REQUIRE(!particles && !flashes);
+         REQUIRE(fw_game_match_seek(game, shot));
+      }
+      if (frame == 10 || frame == 11)
+      {
+         REQUIRE(vwr.paused && particles == 9 && flashes == 1);
+         REQUIRE(len(sub(muzzle, scene->sim->fx[0].a)) < .001f);
+         if (frame == 11)
+            REQUIRE(fw_game_tap_key(game, FW_KEY_C));
+      }
+      if (frame == 12)
+      {
+         REQUIRE(vwr.mode == FW_MATCH_FREE && particles == 9 && flashes == 1);
+         REQUIRE(len(sub(scene->sim->fx[0].a, scene->sim->fx[0].b)) < .001f);
+         compare_effects(g, vwr);
+         puts("Matched all live effect kinds, ambient particles, decals, robot attacks and camera feedback");
+         puts("Match viewer verified seeks, muzzle flash, smoke, lighting, recoil, positional audio and pause");
          fw_game_exit(game, 0);
       }
       return;
@@ -1126,6 +1354,8 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
    }
    if (!strcmp(mode, "rewind"))
       module->build_scene = timeline_scene;
+   if (!strcmp(mode, "host-verify"))
+      module->match_render.draw = review_draw;
    module->fixed_update = update;
    module->presented = presented;
 }

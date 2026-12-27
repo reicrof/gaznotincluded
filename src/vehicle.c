@@ -155,7 +155,7 @@ static void ram(App *g, Quad *q, V velocity, int driver)
       q->cooldown[i] = .75f;
       damage_bot_at(g, i, damage, driver, sub(r->pos, up(.32f)), add(mul(velocity, 9), up(30)));
       q->speed *= .83f;
-      cue(g, r->pos, r->pos, 2, S_CRASH);
+      cue(g, r->pos, r->pos, FX_SPARK, S_CRASH);
    }
 }
 void drive(App *g)

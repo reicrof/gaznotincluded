@@ -28,7 +28,7 @@ static bool weapon_motion_checks(void)
       return false;
    Player *p = self(app);
    p->hp = 1;
-   WeaponMotion *s = &app->sim->weaponMotion;
+   WeaponMotion *s = &app->sim->view.weaponMotion;
    float lag[FIELD + 1] = {0};
    bool ok = true;
    for (int id = PISTOL; id <= FIELD; id++)
@@ -77,6 +77,33 @@ static void aim(Player *p, V target)
    p->yaw = atan2f(d.x, -d.z);
    p->pitch = asinf(d.y);
 }
+// The normal headless test must catch a missing capture even on machines
+// without a GPU, mixer or multiplayer test setup.
+static bool effect_checks(void)
+{
+   App *host = test_app();
+   if (!host)
+      return false;
+   host->opts.headless = true;
+   fw_game_t game = {.state = host};
+   V at = v(1, 2, 3);
+   for (int kind = 0; kind < FX_COUNT; ++kind)
+      effect(host, (Effect){at, up(1), kind, kind ? -1 : S_PICKUP, 0});
+   fw_match_sample_t sample = {0};
+   gren_match_sample(&game, &sample);
+   unsigned found = 0;
+   for (unsigned i = 0; i < sample.count && found < FX_COUNT; ++i)
+   {
+      const fw_match_pose_t *p = sample.poses + i;
+      if (match_effect_pose(p, found) && p->position.x == at.x && p->pitch == 1)
+         ++found;
+   }
+   reset_cues(host);
+   bool ok = found == FX_COUNT && !host->nextCue;
+   free(host);
+   return ok;
+}
+
 // Walk the gameplay clock, including the non-integral 60 Hz durations.
 // A partial magazine skips the rack. A second shell keeps the hinge open.
 static void sound_checks(App *g)
@@ -92,11 +119,11 @@ static void sound_checks(App *g)
       self(host)->pos = v(0, 1, i < 2 ? 0 : 26);
       *stride = (Gait){.landing = .24f, .weight = 1, .stride = PI};
       movement_sound(host, host);
-      CHECK(host->nextSound == (unsigned)i + 1 && host->audioHistory[i].id == land[i]);
+      CHECK(host->nextCue == (unsigned)i + 1 && host->cues[i].effect.sound == land[i]);
       stride->stride = 0;
       stride->landing -= DT;
       movement_sound(host, host);
-      CHECK(host->nextSound == (unsigned)i + 1);
+      CHECK(host->nextCue == (unsigned)i + 1);
    }
    // Fill every actor, item and fall slot, then wrap the sound ring.
    // The frame must keep both rows of every fall and the newest cues.
@@ -108,23 +135,27 @@ static void sound_checks(App *g)
    for (int i = 0; i < DROPS; ++i)
       m->loot[i].gear.type = PISTOL;
    for (int i = 0; i < FIELDS; ++i)
-      m->area[i].type = 1;
+   {
+      m->area[i].type = FIRE;
+      host->tails[i] = (FieldTail){v(i, 0, 0), SMOKE, m->ticks};
+   }
    for (int i = 0; i < FALLS; ++i)
       host->sim->falls[i] = (RobotFall){.serial = i + 2, .slot = ENEMIES - 1, .kind = DRONE - 1};
-   for (int i = 0; i < AUDIO_HISTORY; ++i)
+   for (int i = 0; i < CUE_HISTORY; ++i)
       record_sound(host, S_M1911, v(i, 0, 0));
    fw_match_sample_t sample = {0};
    gren_match_sample(&(fw_game_t){.state = host}, &sample);
-   CHECK(sample.count == FW_MATCH_POSES && sample.poses[sample.count - 1].position.x == AUDIO_HISTORY - 1);
+   CHECK(sample.count == FW_MATCH_POSES && sample.poses[sample.count - 1].position.x == CUE_HISTORY - 1);
    bool unique = true;
-   unsigned rows = 0;
+   unsigned rows = 0, cues = 0;
    for (unsigned i = 0; i < sample.count; ++i)
    {
       rows += sample.poses[i].generation >= 2;
+      cues += match_effect_pose(sample.poses + i, FX_NONE);
       for (unsigned j = 0; j < i; ++j)
          unique &= sample.poses[j].id != sample.poses[i].id;
    }
-   CHECK(unique && rows == 2 * FALLS);
+   CHECK(unique && rows == 2 * FALLS && cues >= 64);
    free(host);
    bool used[SOUNDS] = {0};
    for (int gun = PISTOL; gun <= FIELD; ++gun)
@@ -734,12 +765,12 @@ static void inventory_checks(App *g)
       c->actions = 0;
    }
    hands_tick(g, false);
-   CHECK(g->sim->hands.toss >= .4f && !g->sim->hands.release);
+   CHECK(g->sim->view.hands.toss >= .4f && !g->sim->view.hands.release);
    c->toss = 0;
    c->actions = DROP;
    interact(g, 0);
    hands_tick(g, true);
-   CHECK(!held(p)->type && g->sim->hands.release > 0);
+   CHECK(!held(p)->type && g->sim->view.hands.release > 0);
    for (int t = 0; t < 10; t++)
       projectiles(g);
    CHECK(m->balance == 11);
@@ -807,7 +838,7 @@ static void inventory_checks(App *g)
    p->sel = 0;
    p->cool = 0;
    hands_tick(g, true);
-   CHECK(!g->sim->hands.release && g->sim->drawTime > 0);
+   CHECK(!g->sim->view.hands.release && g->sim->view.drawTime > 0);
    c->actions = DOWN;
    weapons(g, 0);
    CHECK(p->load == 2);
@@ -815,7 +846,7 @@ static void inventory_checks(App *g)
    for (int t = 0; t < 122; t++)
       weapons(g, 0);
    hands_tick(g, true);
-   CHECK(p->hp == 4.5 && !p->gear[0].type && !g->sim->hands.release);
+   CHECK(p->hp == 4.5 && !p->gear[0].type && !g->sim->view.hands.release);
    V location = m->prop[1].pos;
    fw_body_t *b = body(g, g->sim->furn[1].id);
    CHECK(fw_body_mass(b) > 0 && fw_body_push(b, v(.18, .12, .3), add(location, up(.22))));
@@ -896,7 +927,7 @@ static void inventory_checks(App *g)
    hands_tick(g, false);
    weapons(g, 0);
    hands_tick(g, true);
-   CHECK(held(p)->n == 2 && !g->sim->hands.release);
+   CHECK(held(p)->n == 2 && !g->sim->view.hands.release);
    *held(p) = equip(PISTOL);
    c->ads = 1;
    marks = fw_decals_count(g->game->level);
@@ -909,7 +940,7 @@ static void inventory_checks(App *g)
    hands_tick(g, false);
    weapons(g, 0);
    hands_tick(g, true);
-   CHECK(held(p)->n == 1 && g->sim->hands.release > 0);
+   CHECK(held(p)->n == 1 && g->sim->view.hands.release > 0);
    printf("Host rules, all twelve weapons, axe, grenade fields and recovery passed\n");
 }
 
@@ -1302,6 +1333,7 @@ void test_tick(App *g)
          grid_checks(g);
          CHECK(network_checks(g));
          CHECK(weapon_motion_checks());
+         CHECK(effect_checks());
          sound_checks(g);
          CHECK(check_sights());
          for (int library = 0; library < 2; library++)

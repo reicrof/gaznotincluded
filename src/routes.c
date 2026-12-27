@@ -455,7 +455,7 @@ void pursue(App *g, Robot *r, V target, float speed)
          {
             V contact = sub(r->pos, mul(hit.normal, radius));
             contact.y = center.y;
-            cue(g, contact, contact, 2, S_WOOD_HIT);
+            cue(g, contact, contact, FX_SPARK, S_WOOD_HIT);
          }
          r->stalled = 0;
       }

@@ -81,8 +81,7 @@ static bool init(fw_game_t *game)
    if (!g->opts.headless)
       fw_game_preferences_path("Grenville", "GazNotIncluded", "lighting.txt", lighting_path, sizeof lighting_path);
    lighting_init(&g->lighting, lighting_path);
-   if (!fw_particles_create(game->level, (fw_particle_limits_t){24576, 4096}, &g->sim->effectTick) ||
-       !fw_decals_create(game->level, 768, &g->sim->effectTick))
+   if (!create_effects(game->level, g->sim))
       return false;
    if (!g->opts.headless && !media(g))
       return false;
@@ -359,13 +358,8 @@ static void update(fw_game_t *game, bool paused)
    }
    if (!playing(g))
       transmit(g);
-   for (int i = 0; i < COUNT(g->sim->fx); i++)
-      if (g->sim->fx[i].time > 0)
-         g->sim->fx[i].time -= DT;
-   float response = handling[held(local)->type].aimRate;
-   g->sim->ads += (local->aim - g->sim->ads) * (local->aim ? response : .30f);
-   if (local->aim && local->kick > 0)
-      g->sim->ads = 1;  // An early trigger during raise must still be sighted.
+   age_effects(g->sim);
+   g->sim->ads = advance_ads(local, g->sim->ads);
    tick_falls(g);
    visuals_tick(g);
    // A headless host records footsteps for clients without opening a device.
@@ -415,6 +409,8 @@ static void shutdown_game(fw_game_t *game)
       clear_falls(g->matchScene);
    if (g->matchScene && g->matchScene->reg)
       fw_entity_registry_close(g->matchScene->reg);
+   if (g->matchScene && g->matchScene->reviewLevel)
+      fw_alloc_release(g->matchScene->reviewLevel);
    close_studio(g);
    close_net(g);
    release_world(g);
