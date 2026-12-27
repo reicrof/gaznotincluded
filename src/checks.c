@@ -21,6 +21,28 @@ App *test_app(void)
    return &f->host;
 }
 
+static bool route_clip_checks(void)
+{
+   App *app = test_app();
+   if (!app)
+      return false;
+   // Siege trace with no vertical movement. Expand the wall by the bot's
+   // half extents so the point trace crosses the same face at t = .43983167.
+   V start = v(1.90540123f, .9f, -28.1447182f), step = v(-1.11287606f, 0, 28.7603626f);
+   V half = add(v(4.555f, 2.35f, .155f), v(.34f, .89f, .34f));
+   Lodge *l = &app->sim->lodge;
+   l->solid[l->ns++] = (Wall){.p = {6.105f, 2.35f, -15}, .sz = mul(half, 2)};
+   bool ok = sightline(app, start, add(start, mul(step, .4398f))) &&
+             !sightline(app, start, add(start, mul(step, .4399f))) &&
+             !sightline(app, start, add(start, step));
+   // Escape an initial overlap, but do not move deeper into the box.
+   l->solid[0] = (Wall){.sz = {2, 2, 2}};
+   V inside = v(.9f, 0, 0);
+   ok = ok && sightline(app, inside, v(2, 0, 0)) && !sightline(app, inside, ZERO);
+   free(app);
+   return ok;
+}
+
 static bool weapon_motion_checks(void)
 {
    App *app = test_app();
@@ -1174,6 +1196,7 @@ void test_tick(App *g)
       {
          grid_checks(g);
          CHECK(network_checks(g));
+         CHECK(route_clip_checks());
          CHECK(weapon_motion_checks());
          CHECK(check_sights());
          for (int library = 0; library < 2; library++)

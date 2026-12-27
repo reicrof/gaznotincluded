@@ -220,13 +220,16 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       if (valid_fall(&f))
          s->falls[i] = f;
    }
-   if (rebuild || m->ticks < s->now || m->ticks - s->now > 4)
+   bool seek = m->ticks - s->now > 4;
+   if (rebuild)
       clear_falls(g);
+   else if (seek)
+      reset_falls(g);
    tick_falls(g);
    // Reset movement across seeks beyond the maximum playback speed (4x).
    if (cut || s->now != m->ticks || rebuild)
    {
-      if (cut || rebuild || m->ticks < s->now || m->ticks - s->now > 4)
+      if (cut || rebuild || seek)
          memset(s->gait, 0, sizeof s->gait);
       gaits_tick(g);
       s->now = m->ticks;

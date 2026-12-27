@@ -636,22 +636,13 @@ void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
 }
 // The weapon owns both hand targets, including the moving magazine. The
 // character rig owns limb lengths, skinning and the final world-space sockets.
-static void character(
-    Models *m,
-    int i,
-    V feet,
-    float yaw,
-    float height,
-    const Player *p,
-    int avatar,
-    const Robot *r,
-    RobotPose *mounts)
+static Character prepare_character(Models *equipment, Character actor, V feet, float yaw, float height)
 {
-   const App *g = m->g;
-   float scale = height / 1.8f, t = m->captureGait ? m->captureTime : g->sim->time;
-   Gait gait = m->captureGait ? *m->captureGait : p || r ? g->sim->gait[i] : (Gait){0};
-   float stride = gait.stride, w = gait.weight * (1 - gait.air);
-   float dip = .026 * w * cosf(2 * stride) - .033 * gait.air + .006 * sinf(t * 2.6 + i);
+   const Player *p = actor.player;
+   const Robot *r = actor.robot;
+   float scale = height / 1.8f, t = actor.time;
+   float stride = actor.gait.stride, w = actor.gait.weight * (1 - actor.gait.air);
+   float dip = .026 * w * cosf(2 * stride) - .033 * actor.gait.air + .006 * sinf(t * 2.6 + actor.index);
    bool fallen = p && !p->hp, seated = p && p->seat;
    Pose3 base = uniform(frame(feet, right(yaw), up(1), forward(yaw)), scale);
    Pose3 torso = shift(base, .026 * w * sinf(stride), dip - (seated ? .22 : 0), 0);
@@ -672,26 +663,24 @@ static void character(
    float pitch = p ? p->pitch : .29f * hit;
    int id = p ? p->gear[p->sel].type : 0;
    bool armed = p && id && id <= AXE && !fallen && p->seat != 1 && !p->hold;
-   Character actor = {
-       .index = i,
-       .avatar = avatar,
-       .firstPart = m->n,
-       .body = {.position = feet, .scale = scale, .yaw = -yaw},
-       .player = p,
-       .robot = r,
-       .armed = armed,
-       .reload = armed ? reload_time(p, id) : 0,
-       .hipOffset = r ? mul(sub(torso.origin, feet), 1 / scale) : up(seated ? -.22f : 0)};
+   actor.body = (fw_model_instance_t){.position = feet, .scale = scale, .yaw = -yaw};
+   actor.armed = armed;
+   actor.hipOffset = r ? mul(sub(torso.origin, feet), 1 / scale) : up(seated ? -.22f : 0);
    Aim aim = {0};
    if (armed)
    {
+      actor.reload = reload_time(p, id);
       float k = p->kick / .15, sw = sinf(p->swipe * PI / .32), load = actor.reload;
       Pose3 grip =
           tilt(shift(torso, .155, 1.30 + .14 * p->aim, .308 + .116 * sw), pitch * .68 + handling[id].rise * k * k);
       float gunLength = .91f * (id == AXE ? .745f : item[id].length);
       Pose3 gun = shift(grip, 0, stock[id].drop * gunLength, -stock[id].grip * gunLength);
       Reload reload = reload_pose(&p->gear[p->sel], load, false, false);
-      aim = weapon(m, bank(gun, -.46 * reload.lift), id, .91, reload, k, sw, clamp(p->charge / .7, 0, 1));
+      int first = equipment->n;
+      aim = weapon(equipment, bank(gun, -.46 * reload.lift), id, .91, reload, k, sw, clamp(p->charge / .7, 0, 1));
+      actor.weaponParts = equipment->n - first;
+      if (actor.weaponParts)
+         actor.weapon = equipment->poses + first;
    }
    for (int j = 0; j < 2; j++)
    {
@@ -735,24 +724,39 @@ static void character(
       {
          float eat = id == APPLE ? sinf(PI * reload_time(p, id)) : 0;
          palm = shift(torso, .192 - .116 * eat, 1.13 + .39 * eat, .34 - .193 * eat);
-         handheld(m, id, palm);
+         handheld(equipment, id, palm);
       }
       else
          continue;  // Free hands follow the clip.
       V pole = socket(torso, sign * .39f, .95f, -.12f);
       actor.goals[j] = grasp(palm, sign, pole);
    }
-   skin_character(m, &actor, mounts);
+   return actor;
 }
+
 void survivor(Models *m, int index, V feet, float yaw, float height, const Player *p, int avatar)
 {
-   character(m, index, feet, yaw, height, p, avatar, NULL, NULL);
+   const Simulation *s = m->g->sim;
+   Character c = {.index = index, .avatar = avatar, .player = p, .time = s->time};
+   if (p)
+      c.gait = s->gait[index];
+   c = prepare_character(m, c, feet, yaw, height);
+   skin_character(m, &c, NULL);
 }
-RobotPose automaton(Models *m, int index, const Robot *r)
+
+Character robot_character(int index, const Robot *r, Gait gait, float time)
 {
    float h = botHeight(r->kind);
+   Character c = {.index = index, .avatar = AVATARS, .robot = r, .gait = gait, .time = time};
+   return prepare_character(NULL, c, sub(r->pos, up(h * .5f)), r->yaw, h);
+}
+
+RobotPose automaton(Models *m, int index, const Robot *r)
+{
+   const Simulation *s = m->g->sim;
+   Character c = robot_character(index, r, s->gait[index], s->time);
    RobotPose mounts = {0};
-   character(m, index, sub(r->pos, up(h * .5)), r->yaw, h, NULL, AVATARS, r, &mounts);
+   skin_character(m, &c, &mounts);
    return mounts;
 }
 

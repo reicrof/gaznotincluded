@@ -56,47 +56,54 @@ typedef struct
    V normal;
    int prop;
 } Stop;
+
+typedef struct
+{
+   float near, far;
+   V normal;
+} Interval;
+
+static bool clip_axis(Interval *range, float x, float d, float radius, V axis)
+{
+   if (fabsf(d) < 1e-7f)
+      return fabsf(x) < radius;
+   float side = copysignf(1, d);
+   float enter = (-side * radius - x) / d;
+   if (enter > range->near)
+   {
+      range->near = enter;
+      range->normal = mul(axis, -side);
+   }
+   range->far = fminf(range->far, (side * radius - x) / d);
+   return range->far > range->near && range->far > 0;
+}
+
 static void clip(Stop *hit, V a, V step, V extent, Obstacle box)
 {
    V p = sub(a, box.c), e = add(box.half, extent);
    if (fabsf(p.x) >= e.x + fabsf(step.x) || fabsf(p.y) >= e.y + fabsf(step.y) || fabsf(p.z) >= e.z + fabsf(step.z))
       return;
-   float near = -1e9f, far = hit->fraction;
-   V normal = ZERO;
-   float start[] = {p.x, p.y, p.z}, delta[] = {step.x, step.y, step.z}, half[] = {e.x, e.y, e.z};
-   const V axis[] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-   for (int i = 0; i < 3; i++)
-   {
-      float d = delta[i], x = start[i], radius = half[i];
-      if (fabsf(d) < 1e-7f)
-      {
-         if (fabsf(x) >= radius)
-            return;
-         continue;
-      }
-      float side = copysignf(1, d);
-      float enter = (-side * radius - x) / d;
-      if (enter > near)
-      {
-         near = enter;
-         normal = mul(axis[i], -side);
-      }
-      far = fminf(far, (side * radius - x) / d);
-      if (far <= near || far <= 0)
-         return;
-   }
-   if (near < 0)
+   // Visit X, Y, Z in order so a tie at a corner keeps the first face.
+   const V x = {1, 0, 0}, y = {0, 1, 0}, z = {0, 0, 1};
+   Interval range = {-1e9f, hit->fraction, ZERO};
+   if (!clip_axis(&range, p.x, step.x, e.x, x) ||
+       !clip_axis(&range, p.y, step.y, e.y, y) ||
+       !clip_axis(&range, p.z, step.z, e.z, z))
+      return;
+   if (range.near < 0)
    {
       V depth = sub(e, absolute(p));
       // The least penetration axis is the way back out.
-      int out = depth.x < depth.z ? 0 : 2;
       if (depth.y < fminf(depth.x, depth.z))
-         out = 1;
-      normal = mul(axis[out], copysignf(1, start[out]));
-      if (dot(step, normal) >= 0)
+         range.normal = mul(y, copysignf(1, p.y));
+      else if (depth.x < depth.z)
+         range.normal = mul(x, copysignf(1, p.x));
+      else
+         range.normal = mul(z, copysignf(1, p.z));
+      if (dot(step, range.normal) >= 0)
          return;
    }
-   *hit = (Stop){fmaxf(0, near), normal, box.prop};
+   *hit = (Stop){fmaxf(0, range.near), range.normal, box.prop};
 }
 static Stop trace_boxes(Routes *nav, V a, V step, V extent, int count)
 {

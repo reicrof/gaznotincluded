@@ -12,9 +12,7 @@ typedef struct
    int count[240], offset[240], id[2200];
    int n, capacity;
    const App *g;
-   const Gait *captureGait;
-   float captureTime, alpha;
-   fw_pose_t *captured;
+   float alpha;
    fw_alloc_t *frame;
    fw_scene_draw_t *scene;
    fw_model_batch_t *batches;
@@ -47,7 +45,11 @@ typedef struct
 } RobotPose;
 typedef struct
 {
-   int index, avatar, firstPart;
+   int index, avatar;
+   Gait gait;
+   float time;
+   Pose3 *weapon;
+   int weaponParts;
    fw_model_instance_t body;
    fw_ik_target_t goals[4];  // Right hand, left hand, right foot, left foot.
    const Player *player;
@@ -57,7 +59,9 @@ typedef struct
    bool armed;
 } Character;
 bool draw_fall(Models *m, int i, float alpha, RobotPose *mounts);
-const fw_ragdoll_rig_t *character_rig(const App *g, int avatar);
+Character robot_character(int index, const Robot *robot, Gait gait, float time);
+const fw_ragdoll_rig_t *robot_rig(const App *g);
+fw_pose_t *robot_release_pose(const App *g, const RobotFall *fall, fw_alloc_t *frame);
 void skin_character(Models *m, const Character *actor, RobotPose *mounts);
 void inspect_character(Models *m);
 RobotPose automaton(Models *m, int index, const Robot *r);

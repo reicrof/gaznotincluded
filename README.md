@@ -213,23 +213,41 @@ Co-op still sends each guest a tailored snapshot every three ticks. All peers ne
 
 ## Source checkout
 
-Use **Zig 0.16.0** and a Fieldwork ABI 62 checkout with `fieldwork/players.h` and `FW_GAME_INPUT_INJECTION`. An optional ignored `build/fieldwork` link can point at a local worktree. The default sibling is `../fieldwork` on macOS and `../Fieldwork` on Linux. Set `FIELDWORK` or pass `-Dfieldwork=/path/to/fieldwork` to override either path. Build the SDK once and after any Fieldwork changes. The managed match API requires both match and network support. Only the packet impairment tests use the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching Fieldwork source checkout. The Linux build has been tested with Fieldwork ABI 63. Grenville needs the editor, IK, navigation, managed matches, networking and input injection. Only the packet impairment tests need the optional Fieldwork test tree.
 
-On macOS, install the Xcode Command Line Tools. The build uses Fieldwork’s host shader compiler to convert Grenville’s ground mist to Metal Shading Language with the same resource bindings as the engine. On Linux, install `glslc` on PATH or provide Fieldwork’s `.sdk/bin/glslc`.
+Set `-Dfieldwork=/path/to/Fieldwork` or the `FIELDWORK` environment variable to select a checkout. Otherwise the build tries an ignored `build/fieldwork` link, then the sibling `../Fieldwork` or `../fieldwork`. Linux prefers the uppercase spelling and macOS prefers lowercase.
 
-From Grenville on macOS, build the SDK and the game in order.
+### Linux
+
+Install `glslc` on PATH or provide Fieldwork’s `.sdk/bin/glslc`. Run these commands in Grenville to build the game, run the headless checks and make an optimized package.
+
+```sh
+zig build -j4
+FW_TEST_OFFSCREEN=1 zig build -j4 test
+zig build -j4 -Doptimize=ReleaseFast -p zig-out/release package
+```
+
+Zig builds the Fieldwork SDK from source with the same optimization mode in Grenville’s build cache. This leaves the engine checkout’s installed SDK alone. Fieldwork tracks its own dependencies, so rebuilding picks up source changes. To use an existing installation, pass `-Dfieldwork-sdk=../Fieldwork/zig-out/engine`. Rebuild that installation yourself after engine changes. The Linux archive on x86-64 is `dist/Grenville-linux-x86_64.tar.gz`.
+
+### macOS
+
+Install the Xcode Command Line Tools. Fieldwork’s host shader compiler converts Grenville’s ground mist to Metal Shading Language with the engine’s resource bindings. Build the SDK once and after each engine change.
 
 ```sh
 (cd ../fieldwork && zig build -j4 fieldwork)
 zig build -j4
-zig build solo -- --threaded
 ```
 
-On Linux, use the matching sibling path.
+To package an optimized build using a separate SDK prefix, run the following commands.
 
 ```sh
-(cd ../Fieldwork && zig build -j4 fieldwork)
+(cd ../fieldwork && zig build -j4 -Doptimize=ReleaseFast -p zig-out/release fieldwork)
+zig build -j4 -Doptimize=ReleaseFast -Dfieldwork-sdk=../fieldwork/zig-out/release/engine -p zig-out/release package
 ```
+
+The macOS package is a command-line game folder, for example `dist/Grenville-macos-arm64.tar.gz` on Apple silicon.
+
+### Running and testing
 
 The following targets work on both platforms.
 
@@ -241,27 +259,17 @@ zig build solo
 
 The first command builds `zig-out/bin/grenville`. The second opens the menu. The third starts solo play. Pass game options after `--`, for example `zig build run -- --preview 24`. To launch an existing build, change into `zig-out/bin` and run `./grenville` or `./grenville --solo`.
 
-Grenville links the static libraries in Fieldwork’s `zig-out/engine/lib` and stages the SDK’s shaders and runtime assets. A missing SDK stops the build. After rebuilding Fieldwork, run `zig build`, `zig build run` or `zig build solo` in Grenville to pick up the changes. Running an existing executable directly keeps the engine it was linked with.
-
-Keep the checkout and its SDK together. The lighting panel uses Fieldwork’s public `editor_panel` callback. The lodge reader and publisher use the public `map_file.h` API. Rebuild the SDK with support for typed mesh and parent nodes before building this version. The editor test driver uses only installed Fieldwork and SDL headers. Startup requests the built-in passes used by Grenville and preloads the ground mist volume shader, part libraries and texture atlases. Ground mist includes `shaders/volume_noise.glsl`.
-
-To build an optimized package without replacing the Debug SDK, use a separate prefix. These commands assume the macOS sibling path.
-
-```sh
-(cd ../fieldwork && zig build -j4 -Doptimize=ReleaseFast -p zig-out/release fieldwork)
-zig build -j4 -Doptimize=ReleaseFast -Dfieldwork-sdk=../fieldwork/zig-out/release/engine -p zig-out/release package
-```
-
-The macOS package is a command-line game folder, for example `dist/Grenville-macos-arm64.tar.gz` on Apple silicon. The source build links `zig-out/bin/map-source` to `maps/` for F12 saves. Packages ship a validated copy.
+Grenville links Fieldwork statically and stages its shaders and runtime assets. Keep the checkout and SDK together for the shader includes, analysis tools and license files. Source builds link `zig-out/bin/map-source` to `maps/` and `character-source` to `assets/` for F12 saves. Packages ship validated runtime copies.
 
 Grenville’s scripted players use Fieldwork action IDs. A press, release or tap reaches the next fixed update. Tests wait for the host’s interaction prompt when a button has multiple uses. The editor, binding and viewer tests use Fieldwork’s window input helpers to exercise physical controls. Scripted scenarios still own setup, aiming and unbound lobby or purchase commands.
 
-- In Grenville, `zig build fieldwork` checks for the prebuilt SDK. `zig build assets` stages the shaders and runtime assets.
+- In Grenville, `zig build fieldwork` compiles and links a small client against the required Fieldwork APIs. `zig build assets` stages the shaders and runtime assets.
 - `zig build -j4 analyze` runs Fieldwork’s Clang static analyzer on the game and test drivers. Rebuild the SDK to install `tools/analyze.py` and `fieldwork/nullability.h`. Set `CLANG` to select a Clang executable.
 - `zig build playtest` runs a complete five-wave solo game headlessly.
 - `zig build test-network` runs a host and one guest. Use `zig build test-network -- 2 --continuity --threaded` to exercise reconnects. The co-op and editor scripts use Python 3. The networking tests use OpenSSL to create temporary loopback certificates.
 - `zig build reimport` rebuilds the 3D art from the source project. See [the offline import guide](ASSET_IMPORT.md) for prerequisites, conversion details and the proposed Fieldwork importer.
-- `zig build test` validates every rig, runs deterministic game checks with both physics modes and completes the five-wave defense.
+- `zig build test` validates every rig, checks world ownership, runs deterministic checks with worker physics and completes the five-wave defense. For diagnosing a threading failure, `-Dcompare-physics=true` adds a single-threaded comparison.
+- `zig build -j4 -Doptimize=ReleaseFast -p zig-out/release test-rigs` reports median and p95 CPU time across 150 ticks of 64 simultaneous robot falls. Run this target alone for comparisons. The timer excludes rendering, loading and the second view of each tick.
 - `SDL_AUDIODRIVER=dummy zig-out/bin/grenville --test --threaded` includes the full-pool stress check. It reports median and p95 component read times and the cost of creating and retiring 408 transient entities. Run in ReleaseFast for timings.
 - `zig build test-recording` runs direct loopback recording, offline host verification, guest exclusion, checkpoint rotation with a pending purchase, backward seeking, safe crash recovery and visual match review. Offscreen players switch cameras, fly while paused and seek independently. The test checks results and replay navigation after a win, defeat and manual end, a rematch on the same listener and offline playback after a simulated room failure. It uses OpenSSL 3 for disposable localhost certificates. Set `OPENSSL` to select the executable.
 - `zig build test-replay` runs the console and worker physics offscreen. It checks solo results and reopening the same replay after a manual end, defeat and victory, switching to a teammate, rematches and private playback across results. It exercises remapping, backwards and forwards solo rewind, F12 ruler dragging, stepping and clip playback after resuming. It restores live match records, owner IDs and transient slots across quickload and world relocation. It uses a temporary profile and map, checks playback in a fresh process, rejects damaged or incompatible recordings and recovers an interrupted update after a deliberate abort in a child process.
@@ -277,6 +285,13 @@ Grenville’s scripted players use Fieldwork action IDs. A press, release or tap
 - `zig build package` prepares `dist/Grenville` and its compressed archive. Use `zig build package -Doptimize=ReleaseFast` for an optimized game.
 - `zig build run -- --preview 1` opens a brief hands-off preview of the snowy lodge. Modes 2–8 show the ready room, first person, survivor selection, combat, store, settings and class selection.
 - `zig build run -- --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire. Preview 26 stages the four special attacks with player damage disabled.
+
+## Code organization
+
+- [launch.c](src/launch.c) parses and validates options. [main.c](src/main.c) owns the Fieldwork callbacks and session lifetime.
+- [run.c](src/run.c) advances the match and players. [interactions.c](src/interactions.c) handles target selection, use actions, carried props and contact events.
+- [character_assets.c](src/character_assets.c) decodes and binds rigs. [motion.c](src/motion.c) builds pose inputs. [characters.c](src/characters.c) evaluates full-body motion and [character_arms.c](src/character_arms.c) solves first-person arms.
+- [falls.c](src/falls.c) reconstructs cosmetic robot bodies from release records. Recording and replay store those inputs. The solver and its collision scene stay outside the checkpoint.
 
 ## Motion and effects
 
@@ -299,7 +314,7 @@ Select a tick after release and drag a joint or body slider. The inspector simul
 
 ### Preview robot drops
 
-The inspector uses each character’s soft stops and drives. The preview and gameplay robot drops use four substeps per 60 Hz tick and 19 solver iterations per substep to reduce rebound when a shove folds several limbs against the floor. Survivors use the authoritative gameplay world.
+The inspector uses each character’s soft stops and drives. The preview and gameplay robot drops use three substeps per 60 Hz tick and 20 solver iterations per substep. The rig tests check rebound, penetration, joint separation and settling after releases and shoves. Survivors use the authoritative gameplay world.
 
 - Choose a **Scene** in Physics. **Flat** starts from rest. **Stairs** has five steps and **Slope** curves down to a flat landing. Both raised scenes start the character moving to the right at 2.3 m/s. Set **Speed** to zero for a stationary release. Changing speed recalculates the selected tick.
 - Select **Hips** at the top of **Bodies** to edit the pelvis, or click the pelvis on the robot. The pelvis is the root, so it has no parent joint. Click any section header to expand or collapse it.
