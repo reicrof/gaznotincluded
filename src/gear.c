@@ -185,6 +185,6 @@ bool buy(App *g, Player *p, int t)
    m->purchases++;
    m->lastBuyer = p - m->player;
    m->lastItem = t;
-   cue(g, p->pos, p->pos, 0, 11);
+   cue(g, p->pos, p->pos, 0, S_BUY);
    return true;
 }

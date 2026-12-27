@@ -555,10 +555,14 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(!g->net && !g->sim->world && info.draws);
       App *scene = g->matchScene;
       REQUIRE(scene && scene != g);
+      static unsigned beforeShot;
+      static fw_audio_playback_t air;
+      REQUIRE(g->audio && g->reviewAudio.active);
       if (frame == 1)
       {
          REQUIRE(scene->sim->m.count == 2 && scene->sim->m.player[1].in);
          REQUIRE(vwr.paused && vwr.mode == FW_MATCH_EYES);
+         REQUIRE(!g->reviewAudio.running && !g->wind && !g->bed);
          REQUIRE(fw_game_match_seek(g->game, match->last));
       }
       if (frame == 2)
@@ -581,12 +585,27 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       if (frame == 4)
       {
          REQUIRE(vwr.target == 2 && scene->sim->me == 1 && self(scene)->kick > .14f);
+         REQUIRE(!g->reviewAudio.running && !g->wind);
+         beforeShot = g->soundSequence;
          REQUIRE(fw_game_tap_key(game, FW_KEY_SPACE));
       }
       if (frame == 5)
       {
          REQUIRE(!vwr.paused && self(scene)->kick > 0 && self(scene)->kick < .14f);
-         puts("Match viewer verified first and final frames, backward seek and first-person recoil");
+         REQUIRE(g->reviewAudio.running && g->soundSequence > beforeShot);
+         REQUIRE(fw_audio_playing(g->audio, g->wind) && fw_audio_playing(g->audio, g->bed));
+         REQUIRE(len(sub(g->reviewAudio.listener, vwr.camera.eye)) < .001f);
+         air = g->wind;
+         unsigned played = g->soundSequence;
+         review_audio(g, &vwr);
+         REQUIRE(g->soundSequence == played);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_SPACE));
+      }
+      if (frame == 6)
+      {
+         REQUIRE(vwr.paused && !g->reviewAudio.running && !g->wind && !g->bed);
+         REQUIRE(!fw_audio_playing(g->audio, air));
+         puts("Match viewer verified seeks, first-person recoil, positional audio, duplicate suppression and pause");
          fw_game_exit(game, 0);
       }
       return;

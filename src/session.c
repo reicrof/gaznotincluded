@@ -1356,12 +1356,12 @@ static bool check_wire(App *g)
    Request decoded = {0};
    request(&reader, &decoded);
    VERIFY(fw_net_done(reader.stream) && decoded.cmd.actions == (SHOVE | DROP_WEAPON) && decoded.cmd.toss);
-   Effect mark = {v(-2, 1.3f, -14.84f), v(0, 0, 1), FX_MOLOTOV, 4, 0}, received = {0};
+   Effect mark = {v(-2, 1.3f, -14.84f), v(0, 0, 1), FX_MOLOTOV, S_MOLOTOV, 0}, received = {0};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    visual(&data, &mark);
    reader = (Wire){{input.data, data.stream.pos, 0, false}, true};
    visual(&reader, &received);
-   VERIFY(fw_net_done(reader.stream) && received.kind == FX_MOLOTOV && received.sound == 4);
+   VERIFY(fw_net_done(reader.stream) && received.kind == FX_MOLOTOV && received.sound == S_MOLOTOV);
    VERIFY(received.a.z == mark.a.z && received.b.z == 1);
    Requests *q = &g->sim->host.requests[1];
    Request r = {.id = 1, .run = 7, .cmd = {.buy = FRAG}};

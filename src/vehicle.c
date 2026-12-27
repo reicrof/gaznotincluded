@@ -79,6 +79,8 @@ static void suspension(App *g, Quad *q)
    bool grounded = n >= 2 && q->pos.y < floor + .84f;
    if (grounded)
    {
+      if (!q->grounded && q->vy < -2.4f)
+         cue(g, q->pos, q->pos, 0, S_SUSPENSION);
       float slope = q->speed * tanf(pitch) + q->side * tanf(roll);
       q->vy += DT * (168 * (floor + .60f - q->pos.y) + 21 * (clamp(slope, -5, 5) - q->vy));
    }
@@ -153,7 +155,7 @@ static void ram(App *g, Quad *q, V velocity, int driver)
       q->cooldown[i] = .75f;
       damage_bot_at(g, i, damage, driver, sub(r->pos, up(.32f)), add(mul(velocity, 9), up(30)));
       q->speed *= .83f;
-      cue(g, r->pos, r->pos, 2, 17);
+      cue(g, r->pos, r->pos, 2, S_CRASH);
    }
 }
 void drive(App *g)
@@ -183,7 +185,11 @@ void drive(App *g)
       q->side = q->side * cosf(turn) - old * sinf(turn);
       q->yaw += turn;
       if (brake)
+      {
+         if (hypotf(q->speed, q->side) > 2)
+            cue(g, q->pos, q->pos, 0, S_BRAKE);
          q->speed = q->side = 0;
+      }
    }
    V velocity = add(mul(forward(q->yaw), q->speed), mul(right(q->yaw), q->side));
    if (len(velocity) > .01f)
@@ -192,7 +198,11 @@ void drive(App *g)
       float step = travel(g, q, unit(velocity), ds);
       q->pos = add(q->pos, mul(unit(velocity), step));
       if (step < ds)
+      {
+         if (ds > 3 * DT)
+            cue(g, q->pos, q->pos, 0, S_CRASH);
          q->speed = q->side = 0;
+      }
       velocity = mul(velocity, step / ds);
    }
    suspension(g, q);

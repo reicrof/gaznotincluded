@@ -1,15 +1,5 @@
 #include "poses.h"
 
-bool spatial_mode(App *g, bool headphones)
-{
-   if (!g->audio ||
-       !fw_audio_configure_spatial(
-           g->audio,
-           &(fw_audio_spatial_config_t){.mode = headphones ? FW_AUDIO_HRTF : FW_AUDIO_STEREO, .max_hrtf_voices = 24}))
-      return false;
-   g->headphones = headphones;
-   return true;
-}
 bool media(App *g)
 {
    const fw_part_library_t *lib = fw_renderer_load_parts(g->game->renderer, "assets/grenville.glb");
@@ -40,71 +30,11 @@ bool media(App *g)
       fprintf(stderr, "Audio unavailable or incomplete: %s\n", fw_audio_error());
    return true;
 }
-// The source checkout edits the lodge sidecar. Installed games leave their
-// shipped map intact and keep a local override beside lighting preferences.
-static bool lodge_acoustics(App *g)
-{
-   fw_acoustics_t rooms;
-   char path[4096], local[4096] = {0};
-   bool author = g->lighting.source[0] != 0;
-   if (!fw_game_asset_path(author ? "map-source/grenville.rooms" : "maps/grenville.rooms", path, sizeof path))
-      return false;
-   if (!author && !g->opts.headless)
-      fw_game_preferences_path("Grenville", "GazNotIncluded", "grenville.rooms", local, sizeof local);
-   if ((!local[0] || !fw_acoustics_load(local, &rooms)) && !fw_acoustics_load(path, &rooms))
-      return false;
-   return fw_audio_configure_acoustics(g->audio, &rooms, author ? path : local) &&
-          fw_audio_bus_reverb(g->audio, 0, .50f) &&
-          fw_audio_preview_clip(g->audio, 0, "Footstep", g->sounds[18], 0) &&
-          fw_audio_preview_clip(g->audio, 1, "Pistol", g->sounds[0], 0);
-}
 
-bool open_audio(App *g)
-{
-   // Reserve the wind, ambient bed, hearth, generator and every active
-   // loop without competing with reports, footsteps or menu clicks.
-   unsigned limits[] = {64, 4, [AMBIENCE_BUS] = 4 + MOTOR_LAYERS + FIELDS};
-   g->audio = fw_audio_open(limits, COUNT(limits));
-   if (!g->audio)
-      return false;
-   bool complete = true;
-   if (!spatial_mode(g, g->headphones))
-      spatial_mode(g, false);
-   for (int i = 0; i < COUNT(g->sounds); i++)
-   {
-      char path[80];
-      snprintf(path, sizeof path, "assets/fx/%d.wav", i);
-      g->sounds[i] = fw_audio_load(g->audio, path);
-      if (!g->sounds[i])
-      {
-         fprintf(stderr, "Could not load %s\n", path);
-         complete = false;
-      }
-   }
-   if (!g->opts.characters && !lodge_acoustics(g))
-   {
-      fprintf(stderr, "Cannot load lodge acoustics. Continuing dry. %s\n", fw_audio_error());
-      complete = false;
-   }
-   if (g->sounds[13])
-      g->wind = fw_audio_play(g->audio, AMBIENCE_BUS, g->sounds[13], 0, true);
-   if (g->sounds[9])
-      fw_audio_play(g->audio, AMBIENCE_BUS, g->sounds[9], .16f, true);
-   return complete;
-}
-void sound(App *g)
-{
-   fw_camera_t c = camera(g->game, 1);
-   V f = fw_camera_forward(c);
-   fw_audio_master_gain(g->audio, g->vol);
-   fw_audio_bus_gain(g->audio, 0, g->sfx);
-   fw_audio_bus_gain(g->audio, 1, g->uiVol);
-   fw_audio_bus_gain(g->audio, AMBIENCE_BUS, g->sfx);
-   landscape_sound(g, c.eye);
-   fw_audio_listener(g->audio, c.eye, f, cross(right(c.yaw), f));
-}
 void effect(App *g, Effect e)
 {
+   // Capture world coordinates before substituting the local viewmodel muzzle.
+   record_sound(g, e.sound, e.a);
    if (e.kind >= FX_BULLET)
    {
       surface_mark(g, e);
@@ -117,9 +47,8 @@ void effect(App *g, Effect e)
    burst_fx(g, e);
    if (e.kind)
       g->sim->fx[g->sim->nextFx++ % COUNT(g->sim->fx)] = e;
-   if (g->audio && e.sound >= 0 && e.sound < COUNT(g->sounds) && g->sounds[e.sound])
-      fw_audio_play_at(
-          g->audio, 0, g->sounds[e.sound], (fw_audio_source_t){.position = e.a, .gain = .8, .min_distance = 3});
+   if (!g->reviewAudio.active)
+      world_sound(g, e.sound, e.a);
 }
 void cue(App *g, V a, V b, int kind, int sound)
 {

@@ -101,6 +101,7 @@ bool arrive(App *g, int i, bool returning)
 }
 void start(App *g)
 {
+   g->nextSound = 0;
    Match *m = &g->sim->m;
    Player roster[MAXP];
    memcpy(roster, m->player, sizeof roster);
@@ -175,7 +176,6 @@ void begin_wave(App *g)
           .yaw = -a};
       gren_mark(g, MARK_SPAWN, ROBOTS + i, m->wave + 1, m->enemy[i].pos);
    }
-   cue(g, g->map->controls[CONTROL_BUTTON], g->map->controls[CONTROL_BUTTON], 0, 7);
 }
 
 static bool visible_target(void *context, V origin, V direction, float distance)
@@ -219,6 +219,7 @@ static void carry(App *g, int i, Hit h, bool launch)
          if (g->sim->m.player[j].hold == h.index + 1)
             return;
       p->hold = h.index + 1;
+      cue(g, h.point, h.point, 0, S_GRAB);
       p->throwTime = 0;
       Pose a = g->sim->m.prop[h.index];
       a.q[3] *= -1;
@@ -245,7 +246,10 @@ static void carry(App *g, int i, Hit h, bool launch)
       desired.y += 1;
    if (len(desired) > 6)
       desired = mul(unit(desired), 6);
-   V push = mul(sub(desired, fw_body_velocity_at(b, grip)), large ? .075 : .19);
+   V velocityAtGrip = fw_body_velocity_at(b, grip);
+   if (large && g->sim->m.ticks % 30 == 0 && len(flat(velocityAtGrip)) > .35f)
+      cue(g, grip, grip, 0, S_DRAG);
+   V push = mul(sub(desired, velocityAtGrip), large ? .075 : .19);
    if (large)
       push.y = 0;
    float strength = p->role == ASSAULT ? 2 : 1;
@@ -267,6 +271,7 @@ static void carry(App *g, int i, Hit h, bool launch)
          float cap = f->kind == CHAIR || f->kind == LOG ? 8 : 6;
          push = sub(mul(unit(next), fminf(cap, len(next))), freeFall);
       }
+      cue(g, grip, grip, 0, !large && launch ? S_TOSS : S_LOWER);
       p->hold = 0;
       p->gripTime = p->throwTime = 0;
    }
@@ -328,6 +333,9 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
    if (!p && (event.action == ACT_SHOP || event.action == ACT_GET || event.action == ACT_REVIVE || event.action == ACT_RIDE))
       return;
    int i = p ? (int)(p - m->player) : -1;
+   V at;
+   if (!locate(g, event.target, event.slot, &at))
+      at = p ? eye(p) : fw_entity_position(g->reg, event.target);
    switch (event.action)
    {
       case ACT_SHOP:
@@ -396,8 +404,10 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
       default:
          return;
    }
-   V at = p ? eye(p) : fw_entity_position(g->reg, event.target);
-   cue(g, at, at, 0, 11);
+   static const int sounds[] = {
+       [ACT_SHOP] = S_SWITCH, [ACT_START] = S_SWITCH, [ACT_POWER] = S_BREAKER,
+       [ACT_GEN] = S_GENERATOR, [ACT_GET] = S_PICKUP, [ACT_REVIVE] = S_HEAL, [ACT_RIDE] = S_RIDE};
+   cue(g, at, at, 0, sounds[event.action]);
 }
 
 const fw_interaction_action_t actions[ACT_EXIT + 1] = {
@@ -451,6 +461,7 @@ void interact(App *g, int i)
                q->seats[p->seat - 1] = 0;
                p->seat = 0;
                p->pos = pos;
+               cue(g, pos, pos, 0, S_DISMOUNT);
                g->teleports |= 1u << i;
                fw_entity_teleport(g->reg, g->sim->pawn[i], pos, &ZERO);
                break;
@@ -474,7 +485,7 @@ void interact(App *g, int i)
          p->load = p->charge = p->throwTime = p->kick = 0;
          p->aim = 0;
          p->blocked = c->fire;
-         cue(g, pos, pos, 0, 7);
+         cue(g, pos, pos, 0, S_LOWER);
       }
       return;
    }
@@ -522,7 +533,12 @@ void interact(App *g, int i)
    p->throwTime = button.elapsed;
    p->throwTarget = button.target;
    if (fired == SHOVE)
+   {
+      float before = q->shove;
       shove(q, d);
+      if (q->shove > before)
+         cue(g, q->pos, q->pos, 0, S_SUSPENSION);
+   }
    bool carrying = p->hold != 0;
    carry(g, i, h, fired == THROW);
    if (p->hold || carrying)
@@ -535,8 +551,12 @@ void interact(App *g, int i)
       V velocity = add(mul(d, 4), up(1));
       if (w->type == CORE)
          velocity = add(velocity, mul(flat(d), 20));
-      if (drop_item(g, one, add(o, mul(d, .4)), velocity, i, false) && !--w->n)
-         *w = (Gear){0};
+      if (drop_item(g, one, add(o, mul(d, .4)), velocity, i, false))
+      {
+         cue(g, o, o, 0, S_TOSS);
+         if (!--w->n)
+            *w = (Gear){0};
+      }
    }
    if (c->buy &&
        (c->revision != p->revision || c->wallet != m->balance || c->purchases != m->purchases || !buy(g, p, c->buy)))
@@ -580,7 +600,7 @@ static void player_tick(App *g, int i)
    {
       p->sel = c->slot - 1;
       p->load = p->charge = p->throwTime = 0;
-      cue(g, p->pos, p->pos, 0, 7);
+      cue(g, p->pos, p->pos, 0, held(p)->type && held(p)->type <= AXE ? S_DRAW : S_LOWER);
    }
    if (!c->fire)
       p->blocked = 0;
@@ -606,6 +626,7 @@ static void player_tick(App *g, int i)
    for (unsigned j = 0; j < contacts.count; j++)
       if (contacts.items[j].normal.y > .62f && !p->jump && (c->actions & JUMP))
       {
+         cue(g, p->pos, p->pos, 0, S_JUMP);
          speed.y = sqrtf(-2 * fw_physics_gravity(g->sim->world).y);
          p->jump = .25;
       }

@@ -119,19 +119,9 @@ void guest_acoustics(App *g, bool active)
    fw_audio_configure_occlusion(g->audio, g->acousticWorld, NULL);
 }
 
-static void footfall(App *g, int id, V pos, float gain, float reach)
-{
-   if (g->sounds[id])
-      fw_audio_play_at(
-          g->audio,
-          0,
-          g->sounds[id],
-          (fw_audio_source_t){.position = pos, .gain = gain, .min_distance = reach, .max_distance = 23});
-}
-
 // Keep playback phase through volume and pitch changes. An inactive
 // layer can resume during its release, or acquire a new slot afterwards.
-static void layer(App *g, fw_audio_playback_t *id, int clip, V position, float reach,
+static void layer(App *g, fw_audio_playback_t *id, int bus, int clip, V position, float reach,
                   bool active, float gain, unsigned fade, float pitch)
 {
    if (!active)
@@ -148,7 +138,7 @@ static void layer(App *g, fw_audio_playback_t *id, int clip, V position, float r
    }
    if (g->sounds[clip])
    {
-      *id = fw_audio_play_at(g->audio, AMBIENCE_BUS, g->sounds[clip],
+      *id = fw_audio_play_at(g->audio, bus, g->sounds[clip],
                              (fw_audio_source_t){.position = position, .min_distance = reach, .loop = true, .pitch = pitch});
       if (*id)
          fw_audio_voice_gain(g->audio, *id, gain, fade);
@@ -166,14 +156,14 @@ static int sound_room(V p)
    return 2 + (p.x > 0) * 2 + (p.z > 0);
 }
 
-static void motor_sound(App *g)
+static void motor_sound(App *g, App *scene)
 {
-   const Quad *q = &g->sim->m.bike;
-   bool active = playing(g) && (q->seats[0] || fabsf(q->speed) > .5f);
+   const Quad *q = &scene->sim->m.bike;
+   bool active = playing(scene) && (q->seats[0] || fabsf(q->speed) > .5f);
    float rpm = clamp((fabsf(q->speed) - 1.f) / 10.f, 0, 1);
    float gain = (q->seats[0] ? .29f : .08f) + .27f * rpm;
    float load = q->powering ? 1 : 0;
-   const int clips[] = {10, 31, 32, 33, 34};
+   const int clips[] = {S_MOTOR, S_IDLE, S_REV, S_COAST, S_TIRES};
    const float targets[] = {
        gain * load * (1 - rpm),
        gain * (1 - load) * (1 - rpm),
@@ -185,67 +175,90 @@ static void motor_sound(App *g)
    // independent of engine speed and keeps its recorded pitch.
    float pitch = .85f + rpm * .45f;
    for (int i = 0; i < MOTOR_LAYERS; i++)
-      layer(g, &g->motor[i], clips[i], q->pos, 3, active, targets[i], active ? 110 : 280,
+      layer(g, &g->motor[i], VEHICLE_BUS, clips[i], q->pos, 3, active, targets[i], active ? 110 : 280,
             i == MOTOR_LAYERS - 1 ? 0 : pitch);
 }
 
-void landscape_sound(App *g, V listener)
+void landscape_sound(App *g, App *scene, V listener)
 {
-   motor_sound(g);
+   motor_sound(g, scene);
    int room = sound_room(listener);
-   float wind = (room ? .18f : .49f) * (.59f + gust(g->sim->time) * .41f);
-   fw_audio_voice_gain(g->audio, g->wind, .78f * wind, 420);
-   layer(g, &g->hearth, 12, v(-6, .98f, 0), 1, true, room == 1 ? .47f : .27f, 260, 0);
+   float wind = (room ? .027f : .29f) * (.72f + gust(scene->sim->time) * .28f);
+   fw_audio_voice_gain(g->audio, g->wind, wind, 620);
+   fw_audio_voice_gain(g->audio, g->bed, room ? .15f : .035f, 580);
+   layer(g, &g->hearth, AMBIENCE_BUS, S_FIRE, v(-6, .98f, 0), 1, true, room == 1 ? .26f : .12f, 260, 0);
 
    // The front of the generator is a fixed collider. Emit just in front
    // of it so the casing doesn't occlude the motor from the entrance.
-   bool powered = g->sim->grid.powered;
-   layer(g, &g->generator, 31, add(g->map->controls[CONTROL_GENERATOR], v(0, .25f, .75f)), 4, playing(g),
-         powered ? (room ? .28f : .52f) : 0, powered ? 900 : 850, powered ? 1.f : .5f);
+   bool powered = scene->sim->grid.powered;
+   layer(g, &g->generator, AMBIENCE_BUS, S_IDLE, add(g->map->controls[CONTROL_GENERATOR], v(0, .25f, .75f)), 3, playing(scene),
+         powered ? (room ? .14f : .31f) : 0, powered ? 900 : 850, powered ? 1.f : .5f);
 
    for (int i = 0; i < FIELDS; i++)
    {
-      const Field *fire = &g->sim->m.area[i];
-      bool burning = playing(g) && fire->type == FIRE;
+      const Field *fire = &scene->sim->m.area[i];
+      bool burning = playing(scene) && fire->type == FIRE;
       float level = sound_room(fire->pos) == room ? .5f : .32f;
       // Burn down over the final two seconds. A despawn or state change
       // still gets a short release even when no final timer arrived.
-      layer(g, &g->flames[i], 12, add(fire->pos, up(.3f)), 2, burning,
+      layer(g, &g->flames[i], AMBIENCE_BUS, S_FIRE, add(fire->pos, up(.3f)), 2, burning,
             level * clamp(fire->time * .5f, 0, 1), burning ? 100 : 180, 0);
    }
-   if (!playing(g))
-      return;
+}
+
+static void step_sound(App *g, App *scene, int id, V pos, int player)
+{
+   if (g == scene)
+   {
+      record_sound(g, id, pos);
+      if (g->reviewAudio.active)
+         return;
+   }
+   if (player == scene->sim->me && !scene->thirdPerson)
+      local_sound(g, id);
+   else
+      world_sound(g, id, pos);
+}
+
+void movement_sound(App *g, App *scene)
+{
+   Simulation *s = scene->sim;
    for (int i = 0; i < MAXP + ENEMIES; i++)
    {
-      Gait *stride = g->sim->gait + i;
+      Gait *stride = s->gait + i;
+      if (i < MAXP && stride->landing == .24f)
+      {
+         V pos = s->m.player[i].pos;
+         bool second = scene->landings[i]++ & 1;
+         int id = sound_room(pos) ? (second ? S_LAND_WOOD_B : S_LAND_WOOD)
+                                  : (second ? S_LAND_SNOW_B : S_LAND_SNOW);
+         step_sound(g, scene, id, add(pos, up(-.73f)), i);
+      }
       int phase = stride->stride >= PI;
       if (phase == stride->foot)
          continue;
       stride->foot = phase;
-      if (stride->weight < .23f || stride->air > .3f)
+      // The landing already supplies both foot contacts on touchdown.
+      if (stride->weight < .23f || stride->air > .3f || stride->landing > .12f)
          continue;
       if (i < MAXP)
       {
-         Player *p = g->sim->m.player + i;
+         Player *p = s->m.player + i;
          if (!p->in || !p->hp || p->seat)
             continue;
-         if (i == g->sim->me && g->sounds[18 + phase])
-            fw_audio_play(g->audio, 0, g->sounds[18 + phase], .19f, false);
-         else
-            footfall(g, 18 + phase, add(p->pos, up(-.73f)), .37f, 2.2f);
+         static const int wood[] = {S_WOOD_0, S_WOOD_1, S_WOOD_2, S_WOOD_3};
+         static const int snow[] = {S_SNOW_0, S_SNOW_1, S_SNOW_2, S_SNOW_3};
+         int take = scene->steps[i]++ % 4;
+         int id = sound_room(p->pos) ? wood[take] : snow[take];
+         step_sound(g, scene, id, add(p->pos, up(-.73f)), i);
       }
       else
       {
-         Robot *r = g->sim->m.enemy + i - MAXP;
-         if (!r->hp || r->kind == DRONE || len(sub(r->pos, listener)) > 22)
+         Robot *r = s->m.enemy + i - MAXP;
+         if (!r->hp || r->kind == DRONE)
             continue;
-         bool heavy = r->kind == HEAVY;
-         footfall(
-             g,
-             heavy ? 16 : 14 + phase,
-             add(r->pos, up(.22f - botHeight(r->kind) * .5f)),
-             heavy ? .78f : .32f,
-             heavy ? 4 : 2.3f);
+         int id = r->kind == HEAVY ? S_HEAVY : phase ? S_BOT_RIGHT : S_BOT_LEFT;
+         step_sound(g, scene, id, add(r->pos, up(.22f - botHeight(r->kind) * .5f)), -1);
       }
    }
 }

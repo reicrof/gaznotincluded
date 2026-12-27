@@ -85,11 +85,23 @@ enum
    BULLETS = 256,
    FIELDS = 24,
    SHAPES = 16,
-   SOUNDS = 35,
+   LOCAL_BUS = 3,
+   VEHICLE_BUS = 4,
+   AUDIO_HISTORY = 96,
+   AUDIO_TICKS = 16,
    MOTOR_LAYERS = 5,
    AMBIENCE_BUS = 2,
    GRID = 144
 };
+// Effect packets carry a signed byte, with -1 for a silent visual.
+enum
+{
+#define SOUND(id, file, gain, reach) S_##id,
+#include "sound_bank.def"
+#undef SOUND
+   SOUNDS
+};
+_Static_assert(SOUNDS <= 128, "Effect sound exceeds its wire field");
 enum
 {
    EMPTY,
@@ -654,6 +666,23 @@ typedef struct
 
 MenuInput menu_state(const Simulation *s);
 
+typedef struct
+{
+   V pos;
+   unsigned tick;
+   int id;
+} RecordedSound;
+
+typedef struct
+{
+   bool active, running, anchored, includeStart, ending;
+   unsigned tick;
+   V listener;
+   // Releases 1 and 2 need the previous poses to infer unmarked actions.
+   Player players[MAXP];
+   int phase, power;
+} ReviewAudio;
+
 typedef struct App
 {
    fw_game_t *game;
@@ -681,9 +710,19 @@ typedef struct App
    bool characterSource;
    fw_audio_t *audio;
    const fw_audio_clip_t *sounds[SOUNDS];
+   unsigned soundSequence, steps[MAXP], landings[MAXP];
+   // Presentation only. Hovering must not modify the simulation or replay.
+   unsigned uiItem, hotItem;
+   bool pointerMoved;
+   double nextHighlight;
+   fw_audio_playback_t highlight;
+   bool aimingSound;
    fw_alloc_tmp_t acousticScope, matchScope;
    fw_physics_t *acousticWorld;
-   fw_audio_playback_t wind, hearth, generator;
+   fw_audio_playback_t wind, bed, hearth, generator;
+   RecordedSound audioHistory[AUDIO_HISTORY];
+   unsigned nextSound;
+   ReviewAudio reviewAudio;
    fw_audio_playback_t motor[MOTOR_LAYERS], flames[FIELDS];
    bool headphones;
    fw_net_t *net;
@@ -696,7 +735,7 @@ typedef struct App
    unsigned teleports;
    bool thirdPerson;
    Multiplayer mp;
-   float sfx, uiVol, nameSize;
+   float sfx, uiVol, nameSize, ambience;
    char prefs[1024];
    int checks, coopSteps;
    fw_player_id_t testPlayer;
@@ -885,10 +924,22 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
 bool media(App *g);
 bool open_audio(App *g);
 void sound(App *g);
+void ui_sound(App *g, int id);
+void local_sound(App *g, int id);
+void world_sound(App *g, int id, V at);
+int shot_sound(int gun, unsigned count);
+int load_sound(const Gear *gear, float remaining);
 float gust(float t);
 void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
 void guest_acoustics(App *g, bool active);
-void landscape_sound(App *g, V listener);
+void mix_scene(App *g, App *scene, fw_camera_t camera);
+void landscape_sound(App *g, App *scene, V listener);
+void movement_sound(App *g, App *scene);
+void stop_scene_loops(App *g);
+void stop_scene_sound(App *g);
+void record_sound(App *g, int id, V at);
+void review_audio(App *g, const fw_match_view_t *viewer);
+int phase_sound(int phase);
 bool spatial_mode(App *g, bool headphones);
 void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out);
 void test_tick(App *g);

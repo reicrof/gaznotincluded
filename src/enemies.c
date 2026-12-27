@@ -109,7 +109,7 @@ static void strike(App *g, Robot *r)
          fw_body_t *b = body(g, g->sim->furn[h.index].id);
          fw_body_push(b, mul(forward(r->yaw), 2.25f * fw_body_mass(b)), h.point);
       }
-      cue(g, h.what ? h.point : add(flat(end), up(.12f)), origin, 2, 6);
+      cue(g, h.what ? h.point : add(flat(end), up(.12f)), origin, 2, S_SLAM);
    }
 }
 
@@ -123,7 +123,7 @@ static void volley(App *g, Robot *r, V dir)
       Hit h = sample(g, r->pos, shot, drone ? 10 : 16, drone ? .012f : .08f, HUMAN, -1);
       if (h.what == HUMAN)
          dealt[h.index]++;
-      cue(g, r->pos, h.point, drone ? 1 : 6, t ? -1 : drone ? 2 : 1);
+      cue(g, r->pos, h.point, drone ? 1 : 6, t ? -1 : drone ? S_DRONE : S_LASER);
    }
    for (int i = 0; i < MAXP; i++)
       if (dealt[i])
@@ -197,13 +197,16 @@ static bool think(App *g, Robot *r)
    {
       if (r->kind == WALK)
       {
+         cue(g, r->pos, r->pos, 0, S_SWIPE);
          damage_player(g, who, 1, r->pos);
          r->rest = attack->recovery;
       }
       else
       {
          r->timer = attack->charge;
-         cue(g, r->pos, r->pos, 0, r->kind == HEAVY ? 6 : 3);
+         int id = r->kind == HEAVY ? S_SERVO : r->kind == BOMB ? S_FUSE :
+                  r->kind == DRONE ? S_DRONE_CHARGE : S_LASER_CHARGE;
+         cue(g, r->pos, r->pos, 0, id);
       }
       return false;
    }

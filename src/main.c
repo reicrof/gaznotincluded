@@ -12,7 +12,7 @@ static void preferences(App *g, bool save)
       snprintf(
           data,
           sizeof data,
-          "%d %d %f %f %f %f %f %d",
+          "%d %d %f %f %f %f %f %d %f",
           g->palette,
           g->sim->toggle,
           g->sim->sens,
@@ -20,16 +20,20 @@ static void preferences(App *g, bool save)
           g->sfx,
           g->uiVol,
           g->nameSize,
-          g->headphones);
+          g->headphones,
+          g->ambience);
       if (!fw_game_preferences_write(g->prefs, data))
          message(g, "Could not save settings");
    }
    else
    {
       int palette, toggle, headphones = 0;
-      float sens, vol, sfx, ui, names;
-      if (fw_game_preferences_read(g->prefs, data, sizeof data) &&
-          sscanf(data, "%d %d %f %f %f %f %f %d", &palette, &toggle, &sens, &vol, &sfx, &ui, &names, &headphones) >= 7)
+      float sens, vol, sfx, ui, names, ambience;
+      if (!fw_game_preferences_read(g->prefs, data, sizeof data))
+         return;
+      int fields = sscanf(data, "%d %d %f %f %f %f %f %d %f",
+                          &palette, &toggle, &sens, &vol, &sfx, &ui, &names, &headphones, &ambience);
+      if (fields >= 7)
       {
          set_palette(g, palette);
          g->sim->toggle = !!toggle;
@@ -37,6 +41,7 @@ static void preferences(App *g, bool save)
          g->sim->sens = clamp(sens, .0003, .006);
          g->vol = clamp(vol, 0, 1);
          g->sfx = clamp(sfx, 0, 1);
+         g->ambience = fields >= 9 ? clamp(ambience, 0, 1) : g->ambience * g->sfx;
          g->uiVol = clamp(ui, 0, 1);
          g->nameSize = clamp(names, .5, 2);
       }
@@ -65,6 +70,7 @@ static bool init(fw_game_t *game)
    g->sim->local = (Cmd){.waves = 5, .role = SUPPORT};
    g->sim->sens = .0024;
    g->vol = .7;
+   g->ambience = .4f;
    g->sim->hover = -1;
    g->sfx = g->uiVol = g->nameSize = 1;
    set_palette(g, 0);
@@ -197,6 +203,8 @@ static void update(fw_game_t *game, bool paused)
    recording_tick(g);
    if (g->opts.hostViewer && fw_game_replay_info(game).state != FW_REPLAY_PLAYING)
    {
+      if (g->wind || g->bed)
+         stop_scene_sound(g);
       if (g->ttl)
          --g->ttl;
       return;
@@ -340,6 +348,13 @@ static void update(fw_game_t *game, bool paused)
          fw_particles_clear(game->level);
          go(g, RESULTS);
       }
+      int id = phase_sound(phase);
+      if (id >= 0)
+      {
+         record_sound(g, id, ZERO);
+         if (!g->reviewAudio.active)
+            local_sound(g, id);
+      }
       g->sim->oldphase = phase;
    }
    if (!playing(g))
@@ -353,7 +368,10 @@ static void update(fw_game_t *game, bool paused)
       g->sim->ads = 1;  // An early trigger during raise must still be sighted.
    tick_falls(g);
    visuals_tick(g);
-   if (g->audio)
+   // A headless host records footsteps for clients without opening a device.
+   if (playing(g))
+      movement_sound(g, g);
+   if (g->audio && !g->scrubbing && !g->reviewAudio.active && !fw_game_match_view(game).active)
       sound(g);
    if (g->opts.frames && g->sim->now >= (unsigned)g->opts.frames)
       fw_game_exit(game, 0);
@@ -374,6 +392,12 @@ static void published(fw_game_t *game)
 static void presented(fw_game_t *game, fw_frame_info_t info)
 {
    App *g = game->state;
+   if (g->audio)
+   {
+      fw_match_view_t view = fw_game_match_view(game);
+      if (!view.active || !view.frame || view.quality != FW_MATCH_EXACT_FRAME)
+         review_audio(g, &view);
+   }
    replay_presented(game, info);
    if (g->opts.hostViewer)
       host_playback_status(g);
