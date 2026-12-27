@@ -26,6 +26,14 @@ For a different Blender executable, run `zig build reimport -Dblender=/path/to/b
 - `zig build test-rigs` checks the installed assets with the installed Fieldwork library. It works without the original project, Blender or a GPU.
 - `zig build test-editor` uses offscreen Vulkan rendering, simulated input and temporary settings to exercise the model picker, animation inspector, actual game rendering and lighting workflows.
 
+## Character physics
+
+Each full-body GLB has its own versioned `skins[meshNode.skin].extras.fieldwork.ragdoll` object. Open **F12 → Animation → Physics** in the character inspector. The save button names the active GLB. Save to the source tree before reimporting and check in that GLB. Each body references a bone by name. The offsets, sizes, densities, damping, axes, angular limits, soft stops and drive targets all travel with the model. The separate first-person arms have no ragdoll.
+
+Use `zig build reimport` or `zig build check-import`. The wrapper copies the complete ragdoll object from each existing character into the new skin of the same filename, preserving the new art and its other metadata. It checks referenced bones and validates the staged bindings in Grenville before installing any files. Missing definitions, incompatible bones, unknown versions, invalid settings or a change to a source GLB during validation stop the import. Restore a missing source GLB from version control before retrying. Reopen the inspector after a reimport. An older open draft cannot overwrite a changed file.
+
+The Blender script generates intermediate art. Always send its output to a staging directory. The wrapper performs the merge. `zig build test-rigs` validates the installed characters, then measures robot drops on a temporary copy with [fixed test settings](tests/robot_ragdoll.json). Changing an actor in F12 leaves the regression baseline intact. To measure a particular authored drop against those same thresholds, run `./zig-out/bin/grenville --check-assets assets`.
+
 ## What gets converted
 
 | Game output | Source and processing |
@@ -55,7 +63,7 @@ For each gun, `src/motion.c` defines grip and sight offsets as fractions of the 
 
 ## Inspect the result
 
-Run `zig build run -- --characters`. Use **A** and **D** to choose a model. Press **F12** and select **Animation** in the bottom bar or click the character. The arrows step through clips. Play, scrub, change the rate, turn the model and select a joint to see its axes. Orange bars show the upper-body mask. The solved preview layers finger grips on firearm clips. Use **Show base** to inspect the original baked motion. F12 returns to the viewer and Escape exits it.
+Run `zig build run -- --characters`. Use **A** and **D** to choose a model. Press **F12** and select **Animation** in the bottom bar or click the character. Use **Ctrl+Left/Right** (**Cmd+Left/Right** on macOS) to switch clips. Plain **Left/Right** steps through frames. Play, scrub, change the rate, turn the model and select a joint to see its axes. Orange bars show the upper-body mask. The solved preview layers finger grips on firearm clips. Use **Show base** to inspect the original baked motion. F12 returns to the viewer and Escape exits it.
 
 Use `zig build run -- --preview 9` to check two moving teammates with actual weapon grips, and `zig build run -- --preview 26` for robot attachments. The normal F12 lighting editor stays available in the game. Fieldwork restricts its animation workspace to offline sessions.
 

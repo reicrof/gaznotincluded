@@ -368,6 +368,10 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
          V spot = r->pos;
          if (!standing_space(g, &spot, j))
             return;
+         if (r->hp)
+            return;
+         if (g->sim->downed[j].count)
+            g->sim->recovery[j] = RECOVERY_TICKS;
          r->pos = spot;
          r->hp = (maxhp(r) + 1) / 2;
          r->shield = 2;

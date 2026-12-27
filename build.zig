@@ -19,6 +19,8 @@ fn fieldwork(b: *Build, repo: []const u8) Engine {
         "lib/libfieldwork_tls.a",
         "lib/libSDL3.a",
         "include/fieldwork/game.h",
+        "include/fieldwork/ragdoll.h",
+        "include/fieldwork/editor_ragdoll.h",
         "include/fieldwork/interaction.h",
         "include/fieldwork/features.h",
         "include/fieldwork/map_file.h",
@@ -141,6 +143,8 @@ fn gameCode(b: *Build, engine: Engine, optimize: Optimize, testing: bool) []cons
         if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".c"))
             sources.append(b.allocator, b.fmt("src/{s}", .{entry.name})) catch @panic("OOM");
     }
+    // The headless --test and --check-assets commands exercise the production rig.
+    sources.append(b.allocator, "tests/ragdoll.c") catch @panic("OOM");
     std.mem.sort([]const u8, sources.items, {}, struct {
         fn less(_: void, a: []const u8, c: []const u8) bool {
             return std.mem.lessThan(u8, a, c);
@@ -250,11 +254,12 @@ pub fn build(b: *Build) void {
     const assets = installTree(b, b.path("assets"), "assets");
     assets.dependOn(engine.check);
     data.dependOn(assets);
-    // F12 authoring is available only in the source build. Link the directory
-    // so an atomic save replaces the tracked map file.
-    const maps = b.addSystemCommand(&.{ "ln", if (b.graph.host.result.os.tag == .macos) "-sfn" else "-sfnT", b.pathFromRoot("maps"), b.getInstallPath(.bin, "map-source") });
-    maps.step.dependOn(&installed.step);
-    install.dependOn(&maps.step);
+    // Link source directories so an atomic F12 save replaces the tracked file.
+    inline for (.{ "maps", "assets" }, .{ "map-source", "character-source" }) |dir, source_link| {
+        const source = b.addSystemCommand(&.{ "ln", if (b.graph.host.result.os.tag == .macos) "-sfn" else "-sfnT", b.pathFromRoot(dir), b.getInstallPath(.bin, source_link) });
+        source.step.dependOn(&installed.step);
+        install.dependOn(&source.step);
+    }
     install.dependOn(data);
     const run = launch(b, &.{});
     const solo = launch(b, &.{"--solo"});
@@ -267,7 +272,9 @@ pub fn build(b: *Build) void {
     b.step("playtest", "Play through five waves headlessly").dependOn(&launch(b, &.{"--playtest"}).step);
 
     const rigs = b.step("test-rigs", "Validate the converted models and animations");
-    rigs.dependOn(&launch(b, &.{ "--check-assets", "assets" }).step);
+    const check_rigs = b.addSystemCommand(&.{ "python3", "-B", "tests/rigs.py", b.getInstallPath(.bin, "grenville") });
+    check_rigs.step.dependOn(install);
+    rigs.dependOn(&check_rigs.step);
     const tests = b.step("test", "Check assets, both physics modes and the five-wave defense");
     tests.dependOn(rigs);
     tests.dependOn(&sdk.step);

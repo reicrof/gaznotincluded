@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     log = pair(exe + serve + ["--ticks", "180", "--record"], host, exe + join + ["--ticks", "81"])
     assert "automatic=1 manual=1 limit=134217728" in log
     folder = preferences(root / "server")
-    recording = folder / "host-v3.replay"
+    recording = folder / "host-v5.replay"
     assert recording.stat().st_size
     run(exe + ["--host-replay", recording], environment(root / "viewer"))
     bad = root / "truncated.replay"
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     assert "phase=4" in run(driver + ["--host-replay", recording], offline)
     clip = run(driver + ["--host-replay", "clip"], offline)
     assert "Offline host verified" in clip and "Restored pending purchase" in clip
-    match, = folder.glob("host-v3-*.fwm")
+    match, = folder.glob("host-v5-*.fwm")
     assert "Match viewer verified" in run(driver + ["--review", match], offline)
     run(exe + ["--review", "latest"], host)
     damaged = root / "bad.fwm"
@@ -95,13 +95,13 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     (guest_folder / "settings.txt").write_text("2 0 0.0024 0.7 1 1 1 0")
     shared = dict(graphics, GREN_REVIEW_DONE=str(root / "reviewed"))
     pair(driver + serve + ["--record"], shared, driver + join, True)
-    assert len(list(folder.glob("host-v3-*.fwm"))) == 2
+    assert len(list(folder.glob("host-v5-*.fwm"))) == 2
     assert "Offline host verified" in run(driver + ["--host-replay", recording], offline)
     print("PASS shared review from results, independent cameras, seek and private verification")
     results = dict(host, GREN_REPLAY_TEST="host-results")
     for extra in ([], ["--no-history"]):
         assert "Verified manual end" in run(driver + serve + extra, results)
-    assert len(list(folder.glob("host-v3-*.fwm"))) == 6
+    assert len(list(folder.glob("host-v5-*.fwm"))) == 6
     run(exe + ["--review", "latest"], host)
     interrupted = dict(host, GREN_REPLAY_TEST="host-interrupted", FW_REPLAY_MIB="0")
     assert "Verified offline review" in run(driver + serve, interrupted)

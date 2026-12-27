@@ -125,6 +125,7 @@ bool bind_player(App *g, int slot, Id id)
 
 void retire_player(App *g, int slot)
 {
+   remove_survivor(g, slot);
    Id id = g->sim->pawn[slot];
    g->sim->pawn[slot] = (Id){0};
    if (id.value)
@@ -316,7 +317,7 @@ static const char *timeline_name(uint16_t kind)
    static const char *const names[ENTITY_KINDS] = {
        [ENTITY_PLAYER] = "Player", [ENTITY_ROBOT] = "Robot", [ENTITY_FURNITURE] = "Furniture",
        [ENTITY_CONTROL] = "Control", [ENTITY_GRID] = "Lighting", [ENTITY_ATV] = "ATV", [ENTITY_SHOT] = "Projectile",
-       [ENTITY_LOOT] = "Loot", [ENTITY_AREA] = "Area effect"};
+       [ENTITY_LOOT] = "Loot", [ENTITY_AREA] = "Area effect", [ENTITY_LIMB] = "Limb"};
    return kind < ENTITY_KINDS ? names[kind] : NULL;
 }
 

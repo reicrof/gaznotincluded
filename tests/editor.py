@@ -4,10 +4,16 @@ import os
 import struct
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 from offscreen import environment, preferences
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from character_glb import read_glb, write_glb
+from reimport import install_assets
+from rigs import reference_robot
 
 build = Path(os.environ.get("GRENVILLE_BIN", "zig-out/bin")).resolve()
 
@@ -35,6 +41,54 @@ def modify(data, name, fn):
     return encode(doc, tail)
 
 
+def reimport_test(root, edited):
+    # Simulate fresh Blender output without requiring source art or writing
+    # to the checkout. Run the real merge, native validation and installer.
+    destination = root / "installed"
+    stage = root / "stage"
+    destination.mkdir()
+    stage.mkdir()
+    for asset in (root / "assets").glob("*.glb"):
+        if asset.name == "equipment.glb":
+            continue
+        shutil.copy2(asset, destination)
+        shutil.copy2(asset, stage)
+    robot = destination / edited.name
+    shutil.copy2(edited, robot)
+    _, old, _ = read_glb(robot)
+    settings = old["extras"]["fieldwork"]["ragdoll"]
+    for actor in stage.glob("actor??.glb"):
+        doc, skin, tail = read_glb(actor)
+        del skin["extras"]
+        if actor.name == robot.name:
+            skin["extras"] = {"fieldwork": {"artRevision": 2}}
+            doc["materials"][0]["name"] = "Updated art"
+        write_glb(actor, doc, tail)
+    binary = build / "grenville"
+    install_assets(stage, destination, binary, check=False)
+    doc, skin, tail = read_glb(robot)
+    assert doc["materials"][0]["name"] == "Updated art"
+    assert skin["extras"]["fieldwork"] == {"artRevision": 2, "ragdoll": settings}
+    for actor in destination.glob("actor0?.glb"):
+        assert actor.read_bytes() == (root / "assets" / actor.name).read_bytes()
+    saved = robot.read_bytes()
+    del skin["extras"]["fieldwork"]["ragdoll"]
+    write_glb(stage / robot.name, doc, tail)
+    install_assets(stage, destination, binary, check=True)
+    assert robot.read_bytes() == saved
+    head, = [node for node in doc["nodes"] if node.get("name") == "Head"]
+    head["name"] = "RenamedHead"
+    write_glb(stage / robot.name, doc, tail)
+    try:
+        install_assets(stage, destination, binary, check=False)
+    except ValueError as error:
+        assert "Head" in str(error)
+    else:
+        raise AssertionError("Reimport accepted a missing physical bone")
+    assert robot.read_bytes() == saved
+    print("Saved GLB survived new art, repeat import and a rejected skeleton change")
+
+
 with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     root = Path(tmp).resolve()
     checkout, package = root / "build", root / "Grenville"
@@ -46,6 +100,11 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         shutil.copy2(build / "editor_test", app / "editor_test")
         for folder in ("assets", "shaders"):
             (app / folder).symlink_to(root / folder, target_is_directory=True)
+    actors = root / "actors"
+    actors.mkdir()
+    for actor in (root / "assets").glob("actor??.glb"):
+        shutil.copy2(actor, actors)
+    (checkout / "character-source").symlink_to("../actors", target_is_directory=True)
     (root / "maps").mkdir()
     (checkout / "map-source").symlink_to("../maps", target_is_directory=True)
     source = root / "maps/grenville.glb"
@@ -54,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
 
     def run(mode, app=checkout, profile=home):
         env = dict(environment(profile), GREN_EDITOR_TEST=mode, GREN_EDITOR_ROOT=str(root))
-        args = {"characters": ["--characters"], "survivors": ["--preview", "9"],
+        args = {"characters": ["--characters"], "characters-reload": ["--characters"], "survivors": ["--preview", "9"],
                 "robots": ["--preview", "26"]}.get(mode, ["--solo"])
         subprocess.run([app / "editor_test", *args, "--threaded"],
                        env=env, timeout=45, check=True)
@@ -118,7 +177,40 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     source.write_bytes(original)
     run("entities")
     run("hands")
+    survivor = actors / "actor00.glb"
+    doc, skin, tail = read_glb(survivor)
+    skin["extras"]["fieldwork"]["ragdoll"]["parts"][12]["density"] = 525
+    write_glb(survivor, doc, tail)
+    originals = {a: a.read_bytes() for a in actors.glob("actor0?.glb")}
+    robot = actors / "actor10.glb"
+    original_actor = robot.read_bytes()
+    doc, tail = decode(original_actor)
+    skin = doc["skins"][0]["extras"]["fieldwork"]
+    skin["ragdoll"] = reference_robot()
+    skin["testMetadata"] = {"values": [77, 5.125]}
+    skin["ragdoll"]["futureProperty"] = [52, "preserve"]
+    robot.write_bytes(encode(doc, tail))
     run("characters")
+    saved_actor = robot.read_bytes()
+    saved_doc, saved_tail = decode(saved_actor)
+    assert saved_tail == tail
+    parts = skin["ragdoll"]["parts"]
+    saved_parts = saved_doc["skins"][0]["extras"]["fieldwork"]["ragdoll"]["parts"]
+    assert saved_parts[4]["joint"]["softZone"] > .5 and saved_parts[4]["joint"]["drive"]["stiffness"] > 1
+    assert saved_parts[4]["joint"]["drive"]["maxTorque"] > parts[4]["joint"]["drive"]["maxTorque"]
+    assert saved_parts[12]["density"] > 1000
+    parts[4]["joint"]["softZone"] = saved_parts[4]["joint"]["softZone"]
+    parts[4]["joint"]["drive"]["stiffness"] = saved_parts[4]["joint"]["drive"]["stiffness"]
+    parts[4]["joint"]["drive"]["maxTorque"] = saved_parts[4]["joint"]["drive"]["maxTorque"]
+    parts[12]["density"] = saved_parts[12]["density"]
+    assert doc == saved_doc
+    run("characters-reload")
+    assert robot.read_bytes() == saved_actor
+    reimport_test(root, robot)
+    assert (root / "assets" / robot.name).read_bytes() == original_actor
+    for actor, data in originals.items():
+        assert actor.read_bytes() == data
+    assert not (preferences(home) / "ragdoll-soft-v1.txt").exists()
     run("survivors")
     run("robots")
     run("edit")

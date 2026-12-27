@@ -1,61 +1,38 @@
-#include "poses.h"
+#include "character_internal.h"
+#include <sys/stat.h>
 
-// The game owns action timing. Import order is irrelevant, including for
-// weapons whose clips have different durations from a gameplay reload.
-enum Clip
-{
-   Idle,
-   Walk,
-   Back,
-   Left,
-   Right,
-   Run,
-   RunBack,
-   RunLeft,
-   RunRight,
-   Jump,
-   Fall,
-   Land,
-   Down,
-   HitReact,
-   Punch,
-   Swing,
-   Throw,
-   Fist,
-   Grip,
-   AxeGrip,
-   AutoGrip,
-   LongGrip,
-   PistolAim,
-   PistolShoot,
-   PistolReload,
-   AutoAim,
-   AutoShoot,
-   AutoReload,
-   LongAim,
-   LongShoot,
-   LongReload,
-   ClipCount
-};
 static const char *const names[ClipCount] = {
     "Idle",         "Walk",    "Back",      "Left",       "Right",    "Run",       "RunBack",   "RunLeft",
     "RunRight",     "Jump",    "Fall",      "Land",       "Down",     "Hit",       "Punch",     "Swing",
     "Throw",        "Fist",    "Grip",      "AxeGrip",    "AutoGrip", "LongGrip",  "PistolAim", "PistolShoot",
     "PistolReload", "AutoAim", "AutoShoot", "AutoReload", "LongAim",  "LongShoot", "LongReload"};
 
-typedef struct CharacterRig
+const fw_ragdoll_rig_t *character_rig(const App *g, int avatar)
 {
-   fw_model_request_t *request;
-   fw_animated_model_t *model;
-   const fw_rig_t *rig;
-   const fw_motion_t *motion;
-   const fw_pick_skin_t *pick;
-   const fw_animation_clip_t *clip[ClipCount];
-   fw_mask_t *upper, *fingers, *support, *thumb[2];
-   int digit[2][4][3];
-   fw_ik_binding_t chain[4];
-   int hips, chest, head, root;
-} CharacterRig;
+   return avatar < g->charactersReady ? g->actors[avatar].physics : NULL;
+}
+
+static bool decode_physics(CharacterRig *a, const void *data, size_t size, fw_alloc_t *frame, const char *path)
+{
+   const char *error = fw_ragdoll_asset_decode(data, size, a->rig, frame, &a->definition);
+   const fw_ragdoll_part_t *parts = a->definition.parts;
+   // Replication and hit reactions address these parts by index.
+   if (!error && (a->definition.count != LIMBS || strcmp(parts[0].bone, "Hips") ||
+                  strcmp(parts[SPINE_PART].bone, "Spine_03") || strcmp(parts[HEAD_PART].bone, "Head")))
+      error = "Incompatible Grenville ragdoll layout";
+   if (error)
+      fprintf(stderr, "%s: %s\n", path, error);
+   return !error;
+}
+
+static bool bind_physics(CharacterRig *a, fw_alloc_t *arena)
+{
+   fw_ragdoll_desc_t desc = {a->definition.parts, a->definition.count};
+   const char *error = fw_ragdoll_bind(a->rig, &desc, arena, &a->physics);
+   if (error)
+      fprintf(stderr, "Character physics binding failed: %s\n", error);
+   return !error;
+}
 
 static bool bind_actor(fw_alloc_t *arena, CharacterRig *a, const char *path, bool arms)
 {
@@ -65,6 +42,8 @@ static bool bind_actor(fw_alloc_t *arena, CharacterRig *a, const char *path, boo
          fprintf(stderr, "%s lacks %s\n", path, names[i]);
          return false;
       }
+   if (!arms && !bind_physics(a, arena))
+      return false;
    a->root = fw_rig_joint(a->rig, "Root");
    a->hips = fw_rig_joint(a->rig, "Hips");
    a->head = fw_rig_joint(a->rig, "Head");
@@ -104,12 +83,67 @@ static bool bind_actor(fw_alloc_t *arena, CharacterRig *a, const char *path, boo
           !fw_ik_bind_two_bone(a->rig, "UpperLeg_L", "LowerLeg_L", "Ankle_L", &a->chain[3]);
 }
 
-static void actor_path(int index, char path[64])
+static bool character_source(void)
+{
+   char dir[4096];
+   struct stat info;
+   return fw_game_asset_path("character-source", dir, sizeof dir) && !stat(dir, &info) && S_ISDIR(info.st_mode);
+}
+
+static void actor_path(const App *g, int index, char path[64])
 {
    if (index == ACTORS)
       strcpy(path, "assets/arms.glb");
    else
-      snprintf(path, 64, "assets/actor%02d.glb", index);
+      snprintf(path, 64, "%s/actor%02d.glb", g->characterSource ? "character-source" : "assets", index);
+}
+
+static bool read_character(App *g, CharacterRig *a, const char *path)
+{
+   char absolute[4096];
+   if (!fw_game_asset_path(path, absolute, sizeof absolute))
+      return false;
+   FILE *file = fopen(absolute, "rb");
+   if (!file)
+      return false;
+   fw_alloc_t *frame = g->game->frame;
+   fw_alloc_tmp_t tmp = fw_alloc_tmp_begin(frame);
+   long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+   void *data = size > 0 && size <= (16 << 20) ? fw_alloc_push_uninit(frame, size) : NULL;
+   bool ok = data && !fseek(file, 0, SEEK_SET) && fread(data, 1, size, file) == (size_t)size;
+   fclose(file);
+   if (ok && !a->rig)
+      ok = !fw_rig_decode(data, size, g->game->engine, frame, &a->rig);
+   ok = ok && decode_physics(a, data, size, frame, path);
+   fw_alloc_tmp_end(&tmp);
+   return ok;
+}
+
+// The authority shares a skeleton and locomotion across the avatars, but
+// binds each GLB's own physical bodies and constraints, even when headless.
+bool load_survivor_rig(App *g)
+{
+   fw_alloc_t *assets = g->game->engine;
+   g->characterSource = character_source();
+   g->authorityRig = fw_alloc_push_struct_array(assets, CharacterRig, AVATARS);
+   for (int i = 0; i < AVATARS; ++i)
+   {
+      CharacterRig *a = g->authorityRig + i;
+      char path[64];
+      actor_path(g, i, path);
+      a->rig = g->authorityRig->rig;
+      if (!read_character(g, a, path) || !fw_game_add_gameplay_revision(g->game, a->definition.revision))
+         return false;
+      if (i == 0)
+      {
+         a->motion = fw_motion_create(a->rig, assets);
+         if (!a->motion || !bind_actor(assets, a, path, false))
+            return false;
+      }
+      else if (!bind_physics(a, assets))
+         return false;
+   }
+   return true;
 }
 
 // Keep a bounded number of decoded models alive. The renderer owns outstanding
@@ -125,7 +159,7 @@ bool load_characters(App *g, bool wait)
       while (g->charactersQueued < CHARACTER_COUNT && g->charactersQueued - g->charactersReady < 3)
       {
          int i = g->charactersQueued;
-         actor_path(i, path);
+         actor_path(g, i, path);
          g->actors[i].request = fw_renderer_request_rigged_model(g->game->renderer, path);
          if (!g->actors[i].request)
          {
@@ -139,14 +173,24 @@ bool load_characters(App *g, bool wait)
       // Refill the queue immediately, but upload at most one model per menu frame.
       if (i == limit || (!wait && !fw_model_request_ready(a->request)))
          break;
-      actor_path(i, path);
+      actor_path(g, i, path);
       a->model = fw_renderer_finish_rigged_model(a->request, &a->rig, &a->pick);
       a->request = NULL;
+      if (i < AVATARS)
+         a->definition = g->authorityRig[i].definition;
       if (!a->model || !a->pick || !(a->motion = fw_model_motion(a->model)) ||
+          (i == AVATARS && !read_character(g, a, path)) ||
           !bind_actor(g->game->engine, a, path, i == ACTORS))
       {
          fprintf(stderr, "Cannot bind character %s\n", path);
          return false;
+      }
+      if (g->opts.characters && g->characterSource && i < ACTORS)
+      {
+         char absolute[4096];
+         if (!fw_game_asset_path(path, absolute, sizeof absolute))
+            return false;
+         a->source_path = strcpy(fw_alloc_push_uninit(g->game->engine, strlen(absolute) + 1), absolute);
       }
       g->charactersReady++;
    }
@@ -162,13 +206,13 @@ typedef struct ActorBatch
    const fw_skin_pose_t **solved;
 } ActorBatch;
 
-static void submit(Models *m, int avatar, fw_model_instance_t body, fw_pose_t *pose)
+void submit_character(Models *m, int avatar, fw_model_instance_t body, fw_pose_t *pose)
 {
    ActorBatch *batch = m->actors[avatar];
    if (!batch)
    {
       const CharacterRig *a = m->g->actors + avatar;
-      int capacity = avatar == AVATARS ? ENEMIES : MAXP;
+      int capacity = avatar == AVATARS ? ENEMIES + FALLS : MAXP;
       batch = m->actors[avatar] = fw_alloc_push_struct(m->frame, ActorBatch);
       batch->instances = fw_alloc_push_struct_array(m->frame, fw_model_instance_t, capacity);
       batch->owners = fw_alloc_push_struct_array(m->frame, Id, capacity);
@@ -187,7 +231,7 @@ static void submit(Models *m, int avatar, fw_model_instance_t body, fw_pose_t *p
    assert(batch->solved[slot]);
 }
 
-static fw_clip_sample_t phase(const CharacterRig *a, enum Clip clip, float t, float weight)
+fw_clip_sample_t character_phase(const CharacterRig *a, enum Clip clip, float t, float weight)
 {
    return (fw_clip_sample_t){a->clip[clip], clamp(t, 0, 1) * a->clip[clip]->duration, weight, false};
 }
@@ -204,19 +248,19 @@ static fw_layers_t *locomotion(const CharacterRig *a, const Character *c, const 
    if (move > 0)
    {
       float straight = move * fabsf(f) / norm, side = move * fabsf(s) / norm;
-      blend[n++] = phase(a, f < 0 ? Back : Walk, progress, straight * (1 - speed));
-      blend[n++] = phase(a, s < 0 ? Left : Right, progress, side * (1 - speed));
-      blend[n++] = phase(a, f < 0 ? RunBack : Run, progress, straight * speed);
-      blend[n++] = phase(a, s < 0 ? RunLeft : RunRight, progress, side * speed);
+      blend[n++] = character_phase(a, f < 0 ? Back : Walk, progress, straight * (1 - speed));
+      blend[n++] = character_phase(a, s < 0 ? Left : Right, progress, side * (1 - speed));
+      blend[n++] = character_phase(a, f < 0 ? RunBack : Run, progress, straight * speed);
+      blend[n++] = character_phase(a, s < 0 ? RunLeft : RunRight, progress, side * speed);
    }
    fw_layers_t *layers = fw_layers_sample(a->motion, blend, n, frame);
    if (c->player && g->airborne > 0)
    {
-      fw_layers_override(layers, phase(a, Jump, g->airborne / .52f, g->air), NULL);
-      fw_layers_override(layers, phase(a, Fall, g->airborne - .3f, clamp((g->airborne - .25f) * 6, 0, 1)), NULL);
+      fw_layers_override(layers, character_phase(a, Jump, g->airborne / .52f, g->air), NULL);
+      fw_layers_override(layers, character_phase(a, Fall, g->airborne - .3f, clamp((g->airborne - .25f) * 6, 0, 1)), NULL);
    }
    if (c->player && g->landing > 0)
-      fw_layers_override(layers, phase(a, Land, 1 - g->landing / .24f, g->landing / .24f), NULL);
+      fw_layers_override(layers, character_phase(a, Land, 1 - g->landing / .24f, g->landing / .24f), NULL);
    return layers;
 }
 
@@ -226,12 +270,12 @@ static void action(const CharacterRig *a, fw_layers_t *layers, const Character *
    if (!p)
    {
       if (c->robot)
-         fw_layers_override(layers, phase(a, Fist, 1, 1), a->fingers);
+         fw_layers_override(layers, character_phase(a, Fist, 1, 1), a->fingers);
       return;
    }
    if (!p->hp)
    {
-      fw_layers_override(layers, phase(a, Down, g->down / a->clip[Down]->duration, clamp(g->down * 9, 0, 1)), NULL);
+      fw_layers_override(layers, character_phase(a, Down, g->down / a->clip[Down]->duration, clamp(g->down * 9, 0, 1)), NULL);
       return;
    }
    int id = p->gear[p->sel].type;
@@ -240,19 +284,19 @@ static void action(const CharacterRig *a, fw_layers_t *layers, const Character *
       enum Clip aim = id <= SNUB ? PistolAim : id <= SAW ? AutoAim : LongAim;
       fw_layers_override(layers, (fw_clip_sample_t){a->clip[aim], time, 1, true}, a->upper);
       if (p->load > 0)
-         fw_layers_override(layers, phase(a, aim + 2, c->reload, clamp(sinf(PI * c->reload) * 6, 0, 1)), a->upper);
+         fw_layers_override(layers, character_phase(a, aim + 2, c->reload, clamp(sinf(PI * c->reload) * 6, 0, 1)), a->upper);
       else if (p->kick > 0)
-         fw_layers_override(layers, phase(a, aim + 1, 1 - p->kick / .15f, clamp(p->kick * 15, 0, 1)), a->upper);
+         fw_layers_override(layers, character_phase(a, aim + 1, 1 - p->kick / .15f, clamp(p->kick * 15, 0, 1)), a->upper);
    }
    if (p->swipe > 0)
    {
       float t = 1 - p->swipe / .32f;
-      fw_layers_override(layers, phase(a, id == AXE ? Swing : Punch, t, clamp(sinf(PI * t) * 4, 0, 1)), a->upper);
+      fw_layers_override(layers, character_phase(a, id == AXE ? Swing : Punch, t, clamp(sinf(PI * t) * 4, 0, 1)), a->upper);
    }
    if (p->throwTime > 0)
-      fw_layers_override(layers, phase(a, Throw, p->throwTime / .7f, clamp(p->throwTime * 7, 0, 1)), a->upper);
+      fw_layers_override(layers, character_phase(a, Throw, p->throwTime / .7f, clamp(p->throwTime * 7, 0, 1)), a->upper);
    if (g->hurt > 0)
-      fw_layers_override(layers, phase(a, HitReact, 1 - g->hurt / .42f, g->hurt), a->upper);
+      fw_layers_override(layers, character_phase(a, HitReact, 1 - g->hurt / .42f, g->hurt), a->upper);
    if (c->armed || p->hold || id || p->swipe)
    {
       enum Clip grip = !id                      ? Fist
@@ -260,7 +304,7 @@ static void action(const CharacterRig *a, fw_layers_t *layers, const Character *
                        : id <= SNUB || id > AXE ? Grip
                        : id <= SAW              ? AutoGrip
                                                 : LongGrip;
-      fw_layers_override(layers, phase(a, grip, 1, 1), a->fingers);
+      fw_layers_override(layers, character_phase(a, grip, 1, 1), a->fingers);
    }
 }
 
@@ -286,12 +330,75 @@ static V fit_grips(Models *m, const Character *c, const CharacterRig *a, const f
    return offset;
 }
 
+// The sleeping player has no active upright collider. Limbs collide with
+// the lodge and each other on layer 2, outside the active player/prop layer.
+// The existing downed-player position is the replicated revive target.
+void remove_survivor(App *g, int i)
+{
+   fw_ragdoll_release(g->sim->downed + i, g->reg);
+   g->sim->recovery[i] = 0;
+}
+
+void release_survivor(App *g, int i, V from)
+{
+   if (g->guest || !g->authorityRig || !g->sim->world)
+      return;
+   Simulation *s = g->sim;
+   const Player *p = s->m.player + i;
+   const CharacterRig *a = g->authorityRig;
+   if ((unsigned)p->avatar >= AVATARS)
+      return;
+   fw_ragdoll_actor_t *actor = s->downed + i;
+   if (actor->count)
+   {
+      remove_survivor(g, i);
+      drain_removals(g);
+   }
+   fw_alloc_tmp_t tmp = fw_alloc_tmp_begin(g->game->frame);
+   Character c = {.index = i, .body = {.scale = 1, .yaw = -p->yaw, .position = sub(p->pos, up(.9f))}};
+   fw_layers_t *layers = locomotion(a, &c, s->gait + i, s->time, g->game->frame);
+   fw_pose_t *pose = fw_layers_evaluate(layers, c.body, g->game->frame);
+   fw_ragdoll_spawn_t spawn = {.rig = a[p->avatar].physics, .pose = pose,
+                              .fallback_velocity = flat(fw_entity_velocity(g->reg, s->pawn[i]))};
+   if (fw_ragdoll_activate(actor, s->world, g->reg, ENTITY_LIMB, 2, &spawn))
+   {
+      V push = add(mul(unit(flat(sub(p->pos, from))), 22), up(4));
+      fw_body_push(body(g, actor->bodies[1]), push, add(p->pos, up(.35f)));
+   }
+   fw_alloc_tmp_end(&tmp);
+}
+
+void sync_survivors(App *g)
+{
+   Simulation *s = g->sim;
+   for (int i = 0; i < MAXP; ++i)
+   {
+      const fw_ragdoll_actor_t *actor = s->downed + i;
+      if (!actor->count)
+         continue;
+      Player *p = s->m.player + i;
+      if (!p->in || p->hp)
+      {
+         if (!p->in || !s->recovery[i] || !--s->recovery[i])
+            remove_survivor(g, i);
+         continue;
+      }
+      V hips = fw_entity_position(g->reg, actor->bodies[0]);
+      Hit floor = cast(g, add(hips, up(.2f)), up(-1), 2, 0, -1);
+      if (floor.what == MAP)
+         p->pos = add(floor.point, up(.92f));
+   }
+}
+
+static void robot_mounts(const CharacterRig *a, const fw_pose_t *pose, RobotPose *mounts);
+
 void skin_character(Models *m, const Character *c, RobotPose *mounts)
 {
    const CharacterRig *a = m->g->actors + c->avatar;
-   Gait gait = c->player || c->robot ? m->g->sim->gait[c->index] : (Gait){0};
-   fw_layers_t *layers = locomotion(a, c, &gait, m->g->sim->time, m->frame);
-   action(a, layers, c, &gait, m->g->sim->time);
+   float time = m->captureGait ? m->captureTime : m->g->sim->time;
+   Gait gait = m->captureGait ? *m->captureGait : c->player || c->robot ? m->g->sim->gait[c->index] : (Gait){0};
+   fw_layers_t *layers = locomotion(a, c, &gait, time, m->frame);
+   action(a, layers, c, &gait, time);
    fw_joint_pose_t hips;
    if (dot(c->hipOffset, c->hipOffset) > 0 && fw_layers_joint(layers, a->hips, &hips))
    {
@@ -324,17 +431,57 @@ void skin_character(Models *m, const Character *c, RobotPose *mounts)
       if (goal.weight > 0)
          fw_pose_solve_two_bone(pose, a->chain[i], goal);
    }
-   if (mounts)
+   if (m->captureGait)
    {
-      fw_pose_point_world(pose, a->head, v(0, .065f, -.142f), &mounts->visor);
-      fw_pose_point_world(pose, a->chest, v(0, -.03f, -.15f), &mounts->chest);
-      for (int i = 0; i < 2; i++)
+      m->captured = pose;
+      return;
+   }
+   if (c->player && m->g->sim->downed[c->index].count)
+   {
+      const Simulation *s = m->g->sim;
+      fw_model_instance_t body;
+      fw_pose_t *physical = fw_ragdoll_actor_pose(s->downed + c->index, a->physics, m->g->reg,
+                                                  m->alpha, m->frame, &body);
+      if (physical)
       {
-         fw_pose_point_world(pose, a->chain[i].tip, ZERO, &mounts->wrist[i]);
-         fw_pose_point_world(pose, a->chain[i].middle, ZERO, &mounts->elbow[i]);
+         if (c->player->hp)
+            fw_ragdoll_recover(physical, pose, 1 - (float)s->recovery[c->index] / RECOVERY_TICKS);
+         submit_character(m, c->avatar, body, physical);
+         return;
       }
    }
-   submit(m, c->avatar, c->body, pose);
+   if (mounts)
+      robot_mounts(a, pose, mounts);
+   submit_character(m, c->avatar, c->body, pose);
+}
+
+static void robot_mounts(const CharacterRig *a, const fw_pose_t *pose, RobotPose *mounts)
+{
+   fw_pose_point_world(pose, a->head, v(0, .065f, -.142f), &mounts->visor);
+   fw_pose_point_world(pose, a->chest, v(0, -.03f, -.15f), &mounts->chest);
+   for (int i = 0; i < 2; i++)
+   {
+      fw_pose_point_world(pose, a->chain[i].tip, ZERO, &mounts->wrist[i]);
+      fw_pose_point_world(pose, a->chain[i].middle, ZERO, &mounts->elbow[i]);
+   }
+   fw_pose_point_world(pose, a->head, v(.115f, .065f, -.142f), &mounts->edge);
+   fw_pose_point_world(pose, a->chest, v(.29f, .12f, -.15f), &mounts->gun);
+   fw_pose_point_world(pose, a->chest, v(.29f, .12f, -.43f), &mounts->lens);
+   fw_pose_point_world(pose, a->chest, v(.204f, -.03f, -.15f), &mounts->plate);
+}
+
+bool draw_fall(Models *m, int i, float alpha, RobotPose *mounts)
+{
+   const FallenRobots *r = &m->g->fallen;
+   if (!r->id[i].value)
+      return false;
+   fw_model_instance_t body;
+   fw_pose_t *pose = fw_ragdoll_pose(r->scene, r->id[i], alpha, m->frame, &body);
+   if (!pose)
+      return false;
+   robot_mounts(m->g->actors + AVATARS, pose, mounts);
+   submit_character(m, AVATARS, body, pose);
+   return true;
 }
 
 // The overlay uses camera-relative targets but the engine solves and renders
@@ -388,9 +535,9 @@ static void gun_fingers(fw_layers_t *layers, const CharacterRig *a, const HandPo
    float press = clamp(h->kick * 1.8f, 0, 1);
    V trigger = fw_lerp(v(.47f, .79f, .44f), v(.69f, 1.03f, .7f), press);
    curl(layers, a, 0, 0, fw_lerp(trigger, v(.02f, .12f, .09f), freeIndex), -.062f * freeIndex);
-   fw_layers_override(layers, phase(a, Idle, 0, .76f * freeIndex), a->thumb[0]);
-   fw_layers_override(layers, phase(a, Grip, 1, h->reach), a->thumb[1]);
-   fw_layers_override(layers, phase(a, Idle, 0, uncurl(h, 0)), a->thumb[1]);
+   fw_layers_override(layers, character_phase(a, Idle, 0, .76f * freeIndex), a->thumb[0]);
+   fw_layers_override(layers, character_phase(a, Grip, 1, h->reach), a->thumb[1]);
+   fw_layers_override(layers, character_phase(a, Idle, 0, uncurl(h, 0)), a->thumb[1]);
 
    for (int d = 0; d < 4; d++)
    {
@@ -427,9 +574,9 @@ void skin_arms(App *g, const fw_view_t *view, const HandPose *h, fw_frame_overla
       grip = id <= SNUB ? Grip : id <= SAW ? AutoGrip : LongGrip;
       fw_layers_override(layers, (fw_clip_sample_t){a->clip[aim], g->sim->time, .45f, true}, a->upper);
       if (h->reload > 0)
-         fw_layers_override(layers, phase(a, aim + 2, h->reload, .58f * sinf(PI * h->reload)), a->upper);
+         fw_layers_override(layers, character_phase(a, aim + 2, h->reload, .58f * sinf(PI * h->reload)), a->upper);
       else if (h->kick > 0)
-         fw_layers_override(layers, phase(a, aim + 1, 1 - h->kick, .6f * h->kick), a->upper);
+         fw_layers_override(layers, character_phase(a, aim + 1, 1 - h->kick, .6f * h->kick), a->upper);
    }
    if (id == AXE)
       grip = AxeGrip;
@@ -440,18 +587,18 @@ void skin_arms(App *g, const fw_view_t *view, const HandPose *h, fw_frame_overla
       // Both hands stay on the gun during a bash. Limit shoulder travel
       // so the punching shoulder cannot run into the fixed rear grip.
       float drive = (gun ? .2f : .6f) * sinf(PI * h->swing);
-      fw_layers_override(layers, phase(a, id == AXE ? Swing : Punch, h->swing, drive), a->upper);
+      fw_layers_override(layers, character_phase(a, id == AXE ? Swing : Punch, h->swing, drive), a->upper);
    }
    if (h->release > 0)
-      fw_layers_override(layers, phase(a, Throw, 1 - .5f * h->release, .6f * h->release), a->upper);
+      fw_layers_override(layers, character_phase(a, Throw, 1 - .5f * h->release, .6f * h->release), a->upper);
 
-   fw_layers_override(layers, phase(a, grip, 1, 1), a->fingers);
+   fw_layers_override(layers, character_phase(a, grip, 1, 1), a->fingers);
    if (gun)
       gun_fingers(layers, a, h);
    else if (h->release > 0)
-      fw_layers_override(layers, phase(a, Throw, .62f, h->release), a->fingers);
+      fw_layers_override(layers, character_phase(a, Throw, .62f, h->release), a->fingers);
    else if (id > AXE)
-      fw_layers_override(layers, phase(a, Fist, 1, 1), a->support);
+      fw_layers_override(layers, character_phase(a, Fist, 1, 1), a->support);
 
    // The prototype uses oversized hands. Shrink the hand subtrees only,
    // keeping the authored shoulder-to-wrist reach for the longest guns.
@@ -486,67 +633,10 @@ void skin_arms(App *g, const fw_view_t *view, const HandPose *h, fw_frame_overla
    out->model_batch_count = 1;
 }
 
-// Fieldwork's animation inspector runs in an offline workspace. Preview
-// transforms and the bone overlay sample the same clock, even while paused.
-static fw_model_instance_t studio(const App *g)
-{
-   return (fw_model_instance_t){.scale = 1, .yaw = PI + g->previewAngle * PI / 180};
-}
-static fw_pose_t *preview_pose(const App *g, fw_alloc_t *frame)
-{
-   const CharacterRig *a = g->actors + g->inspected;
-   const fw_editor_animation_t *edit = &g->preview;
-   fw_clip_sample_t sample = {a->clip[Idle], g->sim->time, 1, true};
-   if (edit->active)
-      sample = (fw_clip_sample_t){fw_rig_clip_at(a->rig, edit->clip), edit->time, 1, false};
-   fw_layers_t *layers = fw_layers_sample(a->motion, &sample, 1, frame);
-   if (!edit->base)
-      for (int i = PistolAim; i <= LongReload; i++)
-         if (sample.clip == a->clip[i])
-         {
-            enum Clip grip = i < AutoAim ? Grip : i < LongAim ? AutoGrip : LongGrip;
-            fw_layers_override(layers, phase(a, grip, 1, 1), a->fingers);
-         }
-   return fw_layers_evaluate(layers, studio(g), frame);
-}
-
-void inspect_character(Models *m)
-{
-   submit(m, m->g->inspected, studio(m->g), preview_pose(m->g, m->frame));
-}
-bool select_character(fw_game_t *game, const fw_scene_hit_t *hit)
-{
-   App *g = game->state;
-   return hit->kind == FW_SCENE_SKIN && hit->skin == g->actors[g->inspected].pick;
-}
-void character_tool(fw_game_t *game, fw_editor_tool_t *tool)
-{
-   App *g = game->state;
-   const CharacterRig *a = g->actors + g->inspected;
-   if (!fw_editor_animation(tool, a->rig, &g->preview))
-      return;
-   fw_editor_skeleton(tool, preview_pose(g, game->frame), a->upper, NULL, 0);
-   char label[64];
-   snprintf(label, sizeof label, "Next model  (%d/%d)", g->inspected + 1, ACTORS);
-   if (fw_editor_button(tool, label))
-      g->inspected = (g->inspected + 1) % ACTORS;
-   snprintf(
-       label,
-       sizeof label,
-       "%s    /    %u joints",
-       g->inspected < AVATARS ? faces[g->inspected] : "Robot",
-       fw_rig_joint_count(a->rig));
-   fw_editor_note(tool, label);
-   fw_editor_slider(tool, "Turn (deg)", &g->previewAngle, -180, 180);
-   if (fw_editor_button(tool, "Face camera"))
-      g->previewAngle = 0;
-   fw_editor_note(tool, "Orange marks the upper body");
-   fw_editor_note(tool, "used for weapon actions.");
-}
-
 // Exercise the production joint bindings before installing a conversion.
 // Test scale as well as validity. Centimetre-scale keys can be valid glTF.
-bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path, bool arms)
+bool check_character(
+    const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path, bool arms, bool test_drop)
 {
    CharacterRig a = {0};
    const char *error = fw_rig_decode(bytes, size, arena, frame, &a.rig);
@@ -556,11 +646,12 @@ bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc
       return false;
    }
    a.motion = fw_motion_create(a.rig, arena);
-   if (!a.motion || !bind_actor(arena, &a, path, arms))
+   if (!a.motion || (!arms && !decode_physics(&a, bytes, size, frame, path)) ||
+       !bind_actor(arena, &a, path, arms))
       return false;
    for (int i = 0; i < ClipCount; i++)
    {
-      fw_clip_sample_t clip = phase(&a, i, .5f, 1);
+      fw_clip_sample_t clip = character_phase(&a, i, .5f, 1);
       fw_layers_t *layer = fw_layers_sample(a.motion, &clip, 1, frame);
       fw_pose_t *pose = fw_layers_evaluate(layer, (fw_model_instance_t){.scale = 1}, frame);
       V head;
@@ -581,6 +672,9 @@ bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc
       if (!fw_pose_finish(pose, frame))
          return false;
    }
+   // Reimport validates the edited rig independently of the reference drop metrics.
+   if (test_drop && !check_falls(&a, frame))
+      return false;
    printf(
        "%s passed %u joints, %u clips and four limb chains\n",
        path,

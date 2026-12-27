@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "parts": [
+    {
+      "bone": "Hips", "density": 800, "damping": 2,
+      "shape": {"type": "box", "center": [0, 0, 0], "size": [0.3, 0.2, 0.21]}
+    },
+    {
+      "bone": "Spine_03", "density": 800, "damping": 2, "parent": "Hips", "pivot": "Spine_01",
+      "shape": {"type": "box", "center": [0, -0.1, 0], "size": [0.34, 0.39, 0.21]},
+      "joint": {
+        "type": "ball", "axis": [0, 1, 0], "twist": [-0.75, 0.75], "softZone": 0.26, "stopStiffness": 64, "stopDamping": 6.0, "swing": 0.65,
+        "drive": {"target": 0, "stiffness": 2.8, "damping": 2.0, "maxTorque": 6.0, "swing": [0, 0]}
+      }
+    },
+    {
+      "bone": "Head", "density": 800, "damping": 2, "parent": "Spine_03",
+      "shape": {"type": "sphere", "center": [0, 0.09, 0], "radius": 0.115},
+      "joint": {
+        "type": "ball", "axis": [0, 1, 0], "twist": [-0.52, 0.52], "softZone": 0.26, "stopStiffness": 32, "stopDamping": 3.0, "swing": 0.44,
+        "drive": {"target": 0, "stiffness": 1.4, "damping": 1.0, "maxTorque": 3.0, "swing": [0, 0]}
+      }
+    },
+    {
+      "bone": "Shoulder_R", "density": 800, "damping": 2, "parent": "Spine_03",
+      "shape": {"type": "capsule", "end": "Elbow_R", "radius": 0.064},
+      "joint": {
+        "type": "ball", "axis": [1, 0, 0], "twist": [-1.85, 1.85], "softZone": 0.26, "stopStiffness": 16, "stopDamping": 1.5, "swing": 2.42,
+        "drive": {"target": 0, "stiffness": 0.7, "damping": 0.5, "maxTorque": 1.5, "swing": [-1.25, 0]}
+      }
+    },
+    {
+      "bone": "Elbow_R", "density": 800, "damping": 2, "parent": "Shoulder_R",
+      "shape": {"type": "capsule", "end": "Hand_R", "radius": 0.055},
+      "joint": {
+        "type": "hinge", "axis": [0, 1, 0], "twist": [-0.06, 2.55], "softZone": 0.26, "stopStiffness": 16, "stopDamping": 1.5,
+        "drive": {"target": 0.44, "stiffness": 0.7, "damping": 0.5, "maxTorque": 1.5}
+      }
+    },
+    {
+      "bone": "Shoulder_L", "density": 800, "damping": 2, "parent": "Spine_03",
+      "shape": {"type": "capsule", "end": "Elbow_L", "radius": 0.064},
+      "joint": {
+        "type": "ball", "axis": [-1, 0, 0], "twist": [-1.85, 1.85], "softZone": 0.26, "stopStiffness": 16, "stopDamping": 1.5, "swing": 2.42,
+        "drive": {"target": 0, "stiffness": 0.7, "damping": 0.5, "maxTorque": 1.5, "swing": [-1.25, 0]}
+      }
+    },
+    {
+      "bone": "Elbow_L", "density": 800, "damping": 2, "parent": "Shoulder_L",
+      "shape": {"type": "capsule", "end": "Hand_L", "radius": 0.055},
+      "joint": {
+        "type": "hinge", "axis": [0, -1, 0], "twist": [-0.06, 2.55], "softZone": 0.26, "stopStiffness": 16, "stopDamping": 1.5,
+        "drive": {"target": 0.44, "stiffness": 0.7, "damping": 0.5, "maxTorque": 1.5}
+      }
+    },
+    {
+      "bone": "UpperLeg_R", "density": 800, "damping": 2, "parent": "Hips",
+      "shape": {"type": "capsule", "end": "LowerLeg_R", "radius": 0.085},
+      "joint": {
+        "type": "ball", "axis": [0, -1, 0], "twist": [-0.75, 0.75], "softZone": 0.26, "stopStiffness": 40.0, "stopDamping": 3.75, "swing": 1.54,
+        "drive": {"target": 0, "stiffness": 1.75, "damping": 1.25, "maxTorque": 3.75, "swing": [0, 0]}
+      }
+    },
+    {
+      "bone": "LowerLeg_R", "density": 800, "damping": 2, "parent": "UpperLeg_R",
+      "shape": {"type": "capsule", "end": "Ankle_R", "radius": 0.068},
+      "joint": {
+        "type": "hinge", "axis": [-1, 0, 0], "twist": [-0.06, 2.4], "softZone": 0.26, "stopStiffness": 40.0, "stopDamping": 3.75,
+        "drive": {"target": 0.21, "stiffness": 1.75, "damping": 1.25, "maxTorque": 3.75}
+      }
+    },
+    {
+      "bone": "UpperLeg_L", "density": 800, "damping": 2, "parent": "Hips",
+      "shape": {"type": "capsule", "end": "LowerLeg_L", "radius": 0.085},
+      "joint": {
+        "type": "ball", "axis": [0, -1, 0], "twist": [-0.75, 0.75], "softZone": 0.26, "stopStiffness": 40.0, "stopDamping": 3.75, "swing": 1.54,
+        "drive": {"target": 0, "stiffness": 1.75, "damping": 1.25, "maxTorque": 3.75, "swing": [0, 0]}
+      }
+    },
+    {
+      "bone": "LowerLeg_L", "density": 800, "damping": 2, "parent": "UpperLeg_L",
+      "shape": {"type": "capsule", "end": "Ankle_L", "radius": 0.068},
+      "joint": {
+        "type": "hinge", "axis": [-1, 0, 0], "twist": [-0.06, 2.4], "softZone": 0.26, "stopStiffness": 40.0, "stopDamping": 3.75,
+        "drive": {"target": 0.21, "stiffness": 1.75, "damping": 1.25, "maxTorque": 3.75}
+      }
+    },
+    {
+      "bone": "Ankle_R", "density": 800, "damping": 4, "parent": "LowerLeg_R",
+      "shape": {"type": "box", "center": [0, -0.021, -0.061], "size": [0.118, 0.082, 0.248]},
+      "joint": {
+        "type": "hinge", "axis": [1, 0, 0], "twist": [-1, 1], "softZone": 0.12, "stopStiffness": 16, "stopDamping": 1.5,
+        "drive": {"target": 0, "stiffness": 0.7, "damping": 0.5, "maxTorque": 1.5}
+      }
+    },
+    {
+      "bone": "Ankle_L", "density": 800, "damping": 4, "parent": "LowerLeg_L",
+      "shape": {"type": "box", "center": [0, -0.021, -0.061], "size": [0.118, 0.082, 0.248]},
+      "joint": {
+        "type": "hinge", "axis": [1, 0, 0], "twist": [-1, 1], "softZone": 0.12, "stopStiffness": 16, "stopDamping": 1.5,
+        "drive": {"target": 0, "stiffness": 0.7, "damping": 0.5, "maxTorque": 1.5}
+      }
+    }
+  ]
+}

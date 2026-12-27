@@ -1,5 +1,8 @@
 #pragma once
 #include "grenville.h"
+
+fw_ragdoll_config_t character_physics(void);
+
 typedef fw_part_pose_t Pose3;
 typedef struct
 {
@@ -9,6 +12,9 @@ typedef struct
    int count[240], offset[240], id[2200];
    int n, capacity;
    const App *g;
+   const Gait *captureGait;
+   float captureTime, alpha;
+   fw_pose_t *captured;
    fw_alloc_t *frame;
    fw_scene_draw_t *scene;
    fw_model_batch_t *batches;
@@ -37,7 +43,7 @@ fw_parts_t grouped(Models *m);
 void survivor(Models *m, int index, V feet, float yaw, float height, const Player *p, int avatar);
 typedef struct
 {
-   V visor, chest, wrist[2], elbow[2];
+   V visor, edge, gun, lens, chest, plate, wrist[2], elbow[2];
 } RobotPose;
 typedef struct
 {
@@ -50,6 +56,8 @@ typedef struct
    float reload;
    bool armed;
 } Character;
+bool draw_fall(Models *m, int i, float alpha, RobotPose *mounts);
+const fw_ragdoll_rig_t *character_rig(const App *g, int avatar);
 void skin_character(Models *m, const Character *actor, RobotPose *mounts);
 void inspect_character(Models *m);
 RobotPose automaton(Models *m, int index, const Robot *r);

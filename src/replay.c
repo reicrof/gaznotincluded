@@ -33,6 +33,7 @@ void replay_restored(fw_game_t *game, void *root)
    // Even the old root's address can be unmapped by this point.
    cancel_edit(g);
    g->scrubbing = fw_game_rewind_info(game).active;
+   clear_falls(g);
    g->sim = root;
    g->reg = game->entities;
    g->mp = (Multiplayer){0};
@@ -46,6 +47,7 @@ void replay_restored(fw_game_t *game, void *root)
       fw_game_exit(game, 1);
       return;
    }
+   tick_falls(g);
    if (!g->watching && !g->scrubbing)
    {
       clear_controls(g, true);
@@ -289,6 +291,19 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    {
       const Player *p = &m->player[i];
       h = command_hash(h, &s->cmd[i]);
+      // Only gameplay bodies contribute to verification. Robot falls and
+      // their presentation clock can be absent on a headless verifier.
+      MIX(s->recovery[i]);
+      MIX(s->downed[i].count);
+      for (unsigned j = 0; j < s->downed[i].count; j++)
+      {
+         Id limb = s->downed[i].bodies[j];
+         fw_body_pose_t pose = fw_entity_pose(game->entities, limb, 1);
+         V velocity = fw_entity_velocity(game->entities, limb);
+         MIX(pose.position);
+         MIX(pose.rotation);
+         MIX(velocity);
+      }
       MIX(p->pos);
       MIX(p->hp);
       MIX(p->jump);

@@ -48,15 +48,23 @@ void damage_player(App *g, int i, int dmg, V from)
             p->pos = add(ground.point, up(.92f));
       }
       p->seat = 0;
+      release_survivor(g, i, from);
       fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48 + i, -5, 0), &ZERO);
    }
    cue(g, p->pos, p->pos, 3, 6);
 }
 void damage_bot(App *g, int i, int dmg, int owner)
 {
+   damage_bot_at(g, i, dmg, owner, g->sim->m.enemy[i].pos, up(12));
+}
+
+void damage_bot_at(App *g, int i, int dmg, int owner, V hit, V impulse)
+{
    Robot *r = &g->sim->m.enemy[i];
    if (r->hp <= 0)
       return;
+   if (dmg >= r->hp && r->kind != DRONE)
+      record_fall(g, i, hit, impulse);
    r->hp = fmaxf(0, r->hp - dmg);
    r->flash = .12;
    if (!r->hp)
@@ -117,7 +125,8 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee)
    }
    if (h.what == BOT)
    {
-      damage_bot(g, h.index, melee ? melee : h.part ? item[gun].head : item[gun].body, owner);
+      damage_bot_at(g, h.index, melee ? melee : h.part ? item[gun].head : item[gun].body, owner,
+                    h.point, mul(look(&g->sim->m.player[owner]), melee ? 48 : 29));
       cue(g, h.point, h.point, 2, g->sim->m.enemy[h.index].hp ? 17 : -1);
    }
    else if (h.what == MAP && !melee)
@@ -171,7 +180,7 @@ static void blast(App *g, Drop *d, const Hit *contact)
       {
          Robot *r = &g->sim->m.enemy[j];
          if (r->hp && len(sub(c, r->pos)) < 4 && clear(g, c, r->pos))
-            damage_bot(g, j, 3, owner);
+            damage_bot_at(g, j, 3, owner, r->pos, add(mul(unit(sub(r->pos, c)), 72), up(40)));
       }
       for (int i = 0; i < PROPS; i++)
       {

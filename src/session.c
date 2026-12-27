@@ -417,6 +417,7 @@ bool network(App *g)
 enum
 {
    EFFECT_PACKET = SCENE_PAGES,
+   FALL_PACKET,
    SEND_INTERVAL = 3
 };
 void emit(App *g, Effect e, int except)
@@ -432,8 +433,49 @@ void emit(App *g, Effect e, int except)
    fw_players_broadcast_datagram(g->net, &g->sim->players, except, data, w.stream.pos);
 }
 
+// Redundant datagrams allow for loss and reordering without putting any
+// presentation work on the reliable gameplay channel.
+static void fall_event(Wire *b, unsigned *index, RobotFall *f)
+{
+   VALID(number(b, 1, 1) == 1);
+   I(*index);
+   f->serial = number(b, f->serial, 4);
+   f->tick = number(b, f->tick, 4);
+   I(f->slot);
+   I(f->kind);
+   P(f->pos);
+   P(f->hit);
+   P(f->impulse);
+   P(f->travel);
+   F(f->yaw);
+   F(f->timer);
+   F(f->rest);
+   F(f->flash);
+   F(f->time);
+   F(f->stride);
+   F(f->weight);
+   F(f->air);
+   F(f->speed);
+   VALID(*index < FALLS && valid_fall(f));
+}
+
 static void send_objects(App *g)
 {
+   for (unsigned i = 0; i < FALLS; i++)
+   {
+      RobotFall f = g->sim->falls[i];
+      if (!f.serial || g->sim->m.ticks - f.tick >= 4 * SEND_INTERVAL)
+         continue;
+      uint8_t data[128];
+      Wire w = {{data, sizeof data, 0, false}, false};
+      number(&w, FALL_PACKET, 1);
+      number(&w, g->sim->m.run, 4);
+      number(&w, g->sim->now, 4);
+      unsigned index = i;
+      fall_event(&w, &index, &f);
+      if (!w.stream.bad)
+         fw_players_broadcast_datagram(g->net, &g->sim->players, -1, data, w.stream.pos);
+   }
    for (int page = 0; page < SCENE_PAGES; page++)
    {
       uint8_t data[FW_NET_PAYLOAD];
@@ -468,6 +510,16 @@ static void receive_objects(App *g, fw_net_message_t *e)
    unsigned run = number(&w, 0, 4), stamp = number(&w, 0, 4);
    if (w.stream.bad || !g->connected || !playing(g) || run != g->sim->m.run || stamp < g->mp.sceneSince)
       return;
+   if (page == FALL_PACKET)
+   {
+      unsigned index = 0;
+      RobotFall f = {0};
+      fall_event(&w, &index, &f);
+      if (fw_net_done(w.stream) && stamp + 30 >= g->mp.lastFrame &&
+          f.tick <= g->sim->m.ticks + 30 && f.serial > g->sim->falls[index].serial)
+         g->sim->falls[index] = f;
+      return;
+   }
    if (page == EFFECT_PACKET)
    {
       Effect fx = {0};
@@ -1178,8 +1230,24 @@ static bool check_wire(App *g)
       VERIFY(g->mp.pages[i].tick == 101);
    }
    VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
-   // Guests only receive prompts. Control bodies belong to the authority.
-   VERIFY(fw_entity_registry_available(g->reg) == CONTROL_COUNT);
+   // The authority owns control bodies and physical survivor limbs.
+   VERIFY(fw_entity_registry_available(g->reg) == CONTROL_COUNT + LIMB_CAPACITY);
+   for (unsigned j = 0; j < 4; j++)
+   {
+      unsigned slot = FALLS - 1;
+      RobotFall f = {.tick = m.ticks, .serial = j == 2 ? 6 : 7, .slot = 9, .kind = HEAVY,
+                     .pos = {1, 1, 1}, .hit = {1, 2, 1}, .impulse = {0, 0, 32}, .yaw = (float)j};
+      Wire w = {{msg.data, sizeof msg.data, 0, false}, false};
+      number(&w, FALL_PACKET, 1);
+      number(&w, m.run, 4);
+      number(&w, 101, 4);
+      fall_event(&w, &slot, &f);
+      VERIFY(!w.stream.bad);
+      msg.size = w.stream.pos - (j == 3);
+      receive_objects(g, &msg);
+      VERIFY(g->sim->falls[slot].serial == 7 && !g->sim->falls[slot].yaw &&
+             g->sim->falls[slot].impulse.z == 32);
+   }
    VERIFY(attack_owner(g, g->sim->pool.shots[255], ENTITY_SHOT) == 1);
    VERIFY(!fw_entity_lookup(g->reg, g->sim->botId[0]).navigation);
    VERIFY(!fw_entity_lookup(g->reg, g->sim->pawn[0]).body);
@@ -1347,7 +1415,7 @@ static bool check_wire(App *g)
    VERIFY(!self(g)->kills && !self(g)->hits && !self(g)->shots);
    VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->sim->m.loot[1].gear.type);
    VERIFY(!fw_entity_lookup(g->reg, stable).object && !fw_entity_lookup(g->reg, bike).object);
-   VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS + CONTROL_COUNT);
+   VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS + CONTROL_COUNT + LIMB_CAPACITY);
 
    // A reservation from the lobby is not a participant in a finished
    // round. Its guest can see results without getting a synthetic pawn.

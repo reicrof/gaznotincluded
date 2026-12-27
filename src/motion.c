@@ -648,8 +648,8 @@ static void character(
     RobotPose *mounts)
 {
    const App *g = m->g;
-   float scale = height / 1.8f, t = g->sim->time;
-   Gait gait = p || r ? g->sim->gait[i] : (Gait){0};
+   float scale = height / 1.8f, t = m->captureGait ? m->captureTime : g->sim->time;
+   Gait gait = m->captureGait ? *m->captureGait : p || r ? g->sim->gait[i] : (Gait){0};
    float stride = gait.stride, w = gait.weight * (1 - gait.air);
    float dip = .026 * w * cosf(2 * stride) - .033 * gait.air + .006 * sinf(t * 2.6 + i);
    bool fallen = p && !p->hp, seated = p && p->seat;
@@ -751,7 +751,7 @@ void survivor(Models *m, int index, V feet, float yaw, float height, const Playe
 RobotPose automaton(Models *m, int index, const Robot *r)
 {
    float h = botHeight(r->kind);
-   RobotPose mounts;
+   RobotPose mounts = {0};
    character(m, index, sub(r->pos, up(h * .5)), r->yaw, h, NULL, AVATARS, r, &mounts);
    return mounts;
 }

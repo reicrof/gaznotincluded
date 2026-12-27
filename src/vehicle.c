@@ -151,7 +151,7 @@ static void ram(App *g, Quad *q, V velocity, int driver)
       if (!damage || !clear(g, q->pos, r->pos))
          continue;
       q->cooldown[i] = .75f;
-      damage_bot(g, i, damage, driver);
+      damage_bot_at(g, i, damage, driver, sub(r->pos, up(.32f)), add(mul(velocity, 9), up(30)));
       q->speed *= .83f;
       cue(g, r->pos, r->pos, 2, 17);
    }

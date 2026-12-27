@@ -33,12 +33,12 @@ Open **Settings → Controls and key bindings** to change keyboard and mouse con
 Use `./grenville --solo --rewind` to enable rewind for a solo run. Live rooms never enable rewind.
 
 - Hold **Backspace** to go back. Hold **Tab** at the same time to move forward through retained ticks. Release Backspace to continue from that moment and discard the later ticks.
-- Open **F12**, then press **Tab** to enter the timeline. Drag the ruler, scroll to zoom, use **Left** and **Right** to step, or press **K** to play and pause. At the newest tick, stepping forward advances the simulation. **Tab** returns to inspection. **F12** resumes at the selected tick. Moving a physical body also discards later ticks.
+- Open **F12**, then press **Tab** to enter the timeline. Drag the ruler, scroll to zoom, use **Left** and **Right** to step, or press **Space** or **K** to play and pause. At the newest tick, stepping forward advances the simulation. **Tab** returns to inspection. **F12** resumes at the selected tick. Moving a physical body also discards later ticks.
 - Rewind and F12 end the current manual recording. Automatic history starts a new segment when play resumes. Rewind uses 36 MiB. Fieldwork shares the remaining 108 MiB between the visual recording and private history. Busy scenes can retain fewer ticks.
 
 ## Tune the lodge lighting
 
-Start a solo game and press **F12**. Solo play pauses while you edit. In multiplayer the room stays live and other players keep their own lighting. Hold the right mouse button to look around, use WASD to fly, and use Space and Q to move up and down.
+Start a solo game and press **F12**. Solo play pauses while you edit. In multiplayer the room stays live and other players keep their own lighting. Hold the right mouse button to look around, use WASD to fly, and use Q to descend. Space raises the camera when the timeline is hidden and toggles playback when it is visible.
 
 1. Open **Lighting → Room** in the right dock. Drag **Powered** or **Blackout** to adjust the ambient brightness. The preview switches to the state you edit. **Game** follows the match, and **On** and **Off** let you compare the two states without changing electricity or spending cores.
 2. Tune **Moonlight** and **Fog density** for both states. The fog color sliders apply to the state shown in the preview. Scroll over a slider for fine adjustments.
@@ -182,11 +182,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v6.bin` | F5 and F6 solo save slot |
-| `solo-v6.replay`, `host-v3.replay` | Last completed manual recordings |
+| `quicksave-v8.bin` | F5 and F6 solo save slot |
+| `solo-v8.replay`, `host-v5.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v6-*.fwm`, `host-v3-*.fwm` | Match poses and events, including the final result for a completed match |
+| `solo-v8-*.fwm`, `host-v5-*.fwm` | Match poses and events, including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
@@ -199,10 +199,10 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v3.replay
+./grenville --headless --host-replay /path/to/host-v5.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v6-000.fwm
-./grenville --review /path/to/host-v3-000.fwm
+./grenville --review /path/to/solo-v8-000.fwm
+./grenville --review /path/to/host-v5-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
@@ -281,6 +281,45 @@ Grenville’s scripted players use Fieldwork action IDs. A press, release or tap
 ## Motion and effects
 
 Run `zig build run -- --characters` to inspect the ten survivors and ground robot. Use **A** and **D** to switch models. Press **F12**, then select **Animation** or click the character. Step through 31 clips, scrub the timeline, turn the model and select individual bones. Press F12 again to return, then Escape to quit.
+
+In **Animation**, use the tabs at the top right.
+
+- **Animation** lets you switch models, scrub or play a clip, and turn the model. From the first survivor choose **Previous model** to reach the robot.
+- **Physics** pauses the clip and captures that pose. With **Select limb** active, click a white pivot or the mesh to inspect a body and its parent joint. Picking the mesh also works with shapes hidden. Switch back to **Animation** to resume editing at the release frame.
+
+### Use the animation timeline
+
+**Animation** and **Physics** share the F12 timeline below the character. In Animation, select the exact pose you want to release. In Physics, that pose becomes tick zero of the fall. The ruler initially covers five seconds and extends during playback. Returning to Animation takes you back to the chosen pose.
+
+Press **Space** or **K** to play or pause at the current frame. Click the speed beside the step buttons to cycle through **1×**, **1.25×**, **1.5×** and **2×**. Switching tabs or clips keeps the chosen speed. In Animation, press **Ctrl+Left/Right** (**Cmd+Left/Right** on macOS) to switch clips. Use **Left** and **Right** or the timeline step buttons to move one 60 Hz tick at a time. Drag the ruler to pause and seek, scroll over it to zoom, and drag the overview to pan. The gameplay clock stays paused.
+
+Select a tick after release and drag a joint or body slider. The inspector simulates again from the original clip pose to the selected tick. The previous pose stays visible while **Updating** shows progress. Resetting the selected limb uses the same tick, so you can compare it with the last save. At tick zero the body is still in the release pose.
+
+**Push limb** records each impulse at its tick and at the same spot on the struck limb. Rewinding and playing forward repeats the pushes. A new push after rewinding replaces later pushes. A drop can record up to 256 pushes. **Reset pose**, changing the scene, or leaving Physics clears the drop and its pushes while keeping your edits.
+
+### Preview robot drops
+
+The inspector uses each character’s soft stops and drives. The preview and gameplay robot drops use four substeps per 60 Hz tick and 19 solver iterations per substep to reduce rebound when a shove folds several limbs against the floor. Survivors use the authoritative gameplay world.
+
+- Choose a **Scene** in Physics. **Flat** starts from rest. **Stairs** has five steps and **Slope** curves down to a flat landing. Both raised scenes start the character moving to the right at 2.3 m/s. Set **Speed** to zero for a stationary release. Changing speed recalculates the selected tick.
+- Select **Hips** at the top of **Bodies** to edit the pelvis, or click the pelvis on the robot. The pelvis is the root, so it has no parent joint. Click any section header to expand or collapse it.
+- **Motion** sets the bend of a hinge or the twist and tilt of a ball joint. The robot starts with about 30° of neck turn in each direction and 25° of tilt. On the angle meter, red marks the resistance zones, mint marks the neutral target and white shows the current angle.
+- In **Resistance**, **Stiffness** pulls a joint toward its rest pose, **Damping** resists motion and **Strength** limits how much torque they can apply. Zero Strength turns off the return drive. For a heavy impact, pause after the push and try raising Strength. Its range includes the attached limbs in the release pose, so the shoulder accounts for the whole arm. The range stays fixed throughout the fall.
+- **Physical properties** controls density. **Collision shape** shows the collider type and dimensions.
+- Turn on **Advanced** to edit the rotation axis, angles in radians, soft stops, rest targets, torque limit, angular drag and collider dimensions. The switch applies to every section and character. It preserves the current frame and draft.
+- **Undo** and **Redo** work per character. A slider drag counts as one edit. Use **Cmd+Z** or **Cmd+Shift+Z** on macOS and **Ctrl+Z** or **Ctrl+Y** elsewhere. The selected tick stays in place.
+- **Reset to saved** restores the selected body and its parent joint together. Undo reverses the entire reset. If a joint prevents the preview from starting, use **Reset [joint] and retry**.
+- **Save GLB** writes the robot’s changes to the tracked [character file](assets/actor10.glb). The toolbar shows the active filename and marks unsaved changes with a dot. Use **Cmd+S** or **Ctrl+S** to save the selected character. Drafts survive model changes and closing F12. Quitting warns about unsaved changes, including other characters. The scene and release speed stay local to the preview.
+- Startup registers all ten survivor GLB revisions with Fieldwork. A changed survivor file invalidates older private replays and checkpoints. Cosmetic robot edits leave them compatible.
+- Source builds read the character files in `assets/` directly. Restart gameplay to pick up saved edits. Packaged copies are read-only in the inspector. The old global `ragdoll-soft-v1.txt` and `ragdoll-v1.txt` preferences are left alone and no longer override a character. See [reimporting art](ASSET_IMPORT.md#character-physics) for preservation rules.
+
+Each foot has a flat collider from heel to toe and a hinge that lets the ankle flex forward and back. Click a foot in **Select limb** mode to adjust its ankle. The inspector, fallen robots and downed survivors share the same thirteen bodies, six ball joints and six hinges.
+
+[falls.c](src/falls.c) manages up to 64 simultaneous falls for 3.5 seconds each, independent of the 40 live enemy slots. It gives expired slots priority, then reuses the oldest sleeping body. When all slots are busy, the kill still grants its score and core. A corpse has no gameplay ID and cannot affect navigation, shots or the player's collision body. Drones keep their flight behavior.
+
+Guests receive redundant, versioned release events. Match release 4 stores two exact rows per fall so even a full crowd fits alongside all actors and items. Match review still reads releases 1–3. On seek Grenville reconstructs the fall from the release pose and impact. Collisions between limbs can differ from live play. A private replay additionally verifies the authoritative survivor bodies.
+
+Downed survivors use the host's physics world, even on a headless host. All avatars use the skeleton in `assets/actor00.glb` for authoritative motion. Keep all ten survivor GLBs with the server. Each avatar uses the physical settings in its own file. Limbs share a collision layer with each other and the lodge. They cannot push upright players or furniture and cannot receive additional hits. The projected pelvis sets the downed camera and revive location. Guests and match review use this position with the downed animation. A successful revive requires standing room, restores the upright controller once and blends the physical pose into animation over 24 ticks.
 
 Fieldwork solves the 50-joint full-body rigs and a separate 62-joint first-person arm rig. Grenville blends motion by movement direction and speed, then layers upper-body actions and finger grips. Robot gear follows the solved skeleton. The first-person rig also handles the axe, punches, frag and smoke grenades, Molotovs, apples and cores.
 

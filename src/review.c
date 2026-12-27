@@ -4,14 +4,17 @@
 // command queues, wallets, private inventory or network traffic.
 enum {
    BIKE = ROBOTS + ENEMIES, PROPS_BASE = BIKE + 1,
-   ITEMS_BASE = PROPS_BASE + PROPS, AREAS = ITEMS_BASE + DROPS, END_ID = AREAS + FIELDS
+   ITEMS_BASE = PROPS_BASE + PROPS, AREAS = ITEMS_BASE + DROPS, END_ID = AREAS + FIELDS,
+   // Reserve the eight three-row releases written by the previous recorder.
+   FALL_BASE = END_ID + 8 * 3, FALL_END = FALL_BASE + 2 * FALLS * ENEMIES * DRONE
 };
-_Static_assert(END_ID - 1 <= FW_MATCH_POSES, "Match samples must fit without dropping actors");
+_Static_assert(END_ID - 1 + 2 * FALLS <= FW_MATCH_POSES, "Match samples must fit without dropping actors");
+_Static_assert(sizeof(V) == sizeof(((fw_match_pose_t *)0)->attributes), "One vector per attribute block");
 enum { HEALTH, WEAPON, ACTION }; // Original three FWMATCH1 words, in file order.
 
 fw_match_version_t match_version(const App *g)
 {
-   return (fw_match_version_t){.game = 0x4752454e, .release = 2, .map = g->mapRevision, .schema = 1};
+   return (fw_match_version_t){.game = 0x4752454e, .release = 4, .map = g->mapRevision, .schema = 1};
 }
 
 fw_match_version_t match_resume(const fw_game_t *game)
@@ -87,6 +90,25 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
          out->poses[out->count++] = (fw_match_pose_t){.id = AREAS+i, .generation = f->serial,
              .position = f->pos, .attributes[WEAPON] = f->type, .eye_height = f->time};
    }
+   // Exact rows preserve the vector bits in the attribute words. Put the
+   // robot identity in the pair's ID so 64 releases fit alongside all actors.
+   for (unsigned i = 0; i < FALLS; i++)
+   {
+      const RobotFall *f = g->sim->falls + i;
+      if (!f->serial || m->ticks - f->tick >= FALL_TICKS)
+         continue;
+      unsigned id = FALL_BASE + 2 * (i + FALLS * (f->slot + ENEMIES * f->kind));
+      fw_match_pose_t *pair = out->poses + out->count;
+      out->count += 2;
+      pair[0] = (fw_match_pose_t){.id = id, .generation = f->serial, .flags = FW_MATCH_EXACT,
+          .position = f->pos, .yaw = f->yaw, .pitch = f->timer, .roll = f->rest, .eye_height = f->flash,
+          .score = f->tick};
+      pair[1] = (fw_match_pose_t){.id = id + 1, .generation = f->serial, .flags = FW_MATCH_EXACT,
+          .position = f->hit, .yaw = f->speed, .pitch = f->stride, .roll = f->weight, .eye_height = f->air};
+      memcpy(pair[0].attributes, &f->impulse, sizeof(V));
+      memcpy(pair[1].attributes, &f->travel, sizeof(V));
+      memcpy(&pair[1].score, &f->time, sizeof(float));
+   }
 }
 
 static const fw_match_pose_t *vehicle(const fw_match_frame_t *frame)
@@ -99,7 +121,7 @@ static const fw_match_pose_t *vehicle(const fw_match_frame_t *frame)
 }
 
 // Reconstruct only render inputs, from scratch on every seek. No host
-// update, speculative guest movement or physics step runs in this session.
+// update or gameplay physics step runs in this session.
 static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_t *scene)
 {
    const fw_match_frame_t *frame = viewer->frame;
@@ -119,12 +141,23 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       build_lodge(g, count);
    grid_sync(g);
    s->time = m->ticks * DT;
+   const fw_match_pose_t *rows[FALLS][3] = {0};
    bool cut = false;
    for (unsigned j = 0; j < frame->pose_count; j++)
    {
       const fw_match_pose_t *p = frame->poses + j;
       unsigned id = p->id;
       cut |= (p->flags & FW_MATCH_CUT) != 0;
+      if (id >= FALL_BASE && id < FALL_END)
+      {
+         rows[(id - FALL_BASE) / 2 % FALLS][(id - FALL_BASE) % 2] = p;
+         continue;
+      }
+      if (id >= END_ID && id < FALL_BASE)
+      {
+         rows[(id - END_ID) / 3][(id - END_ID) % 3] = p;
+         continue;
+      }
       if (!id || id >= END_ID || p->attributes[WEAPON] >= ITEMS)
          return false;
       if (id < ROBOTS)
@@ -154,6 +187,42 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       else if (id >= PROPS_BASE)
          m->prop[id-PROPS_BASE] = (Pose){p->position, {p->yaw, p->pitch, p->roll, p->eye_height}};
    }
+   memset(s->falls, 0, sizeof s->falls);
+   for (int i = 0; i < FALLS; i++)
+   {
+      const fw_match_pose_t *a = rows[i][0], *b = rows[i][1], *c = rows[i][2];
+      if (!a || !b || a->generation != b->generation || b->id != a->id + 1)
+         continue;
+      RobotFall f = {.serial = a->generation, .tick = a->score,
+          .pos = a->position, .yaw = a->yaw, .timer = a->pitch, .rest = a->roll, .flash = a->eye_height,
+          .hit = b->position, .stride = b->pitch, .weight = b->roll, .air = b->eye_height};
+      if (a->id >= FALL_BASE)
+      {
+         unsigned robot = (a->id - FALL_BASE) / (2 * FALLS);
+         f.slot = robot % ENEMIES;
+         f.kind = robot / ENEMIES;
+         f.speed = b->yaw;
+         memcpy(&f.impulse, a->attributes, sizeof(V));
+         memcpy(&f.travel, b->attributes, sizeof(V));
+         memcpy(&f.time, &b->score, sizeof(float));
+      }
+      else
+      {
+         if (!c || c->generation != a->generation)
+            continue;
+         f.slot = a->attributes[0];
+         f.kind = a->attributes[1];
+         f.time = b->yaw;
+         f.impulse = c->position;
+         f.travel = v(c->yaw, c->pitch, c->roll);
+         f.speed = c->eye_height;
+      }
+      if (valid_fall(&f))
+         s->falls[i] = f;
+   }
+   if (rebuild || m->ticks < s->now || m->ticks - s->now > 4)
+      clear_falls(g);
+   tick_falls(g);
    // Reset movement across seeks beyond the maximum playback speed (4x).
    if (cut || s->now != m->ticks || rebuild)
    {
@@ -198,7 +267,7 @@ bool review_file(App *g)
    else if (!strcmp(request, "latest"))
       request = NULL;
    // Release 1 leaves the weapon animation bits at zero.
-   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1}, 1);
+   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1, 2, 3}, 3);
 }
 
 static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, fw_match_scene_t *out)

@@ -2,10 +2,15 @@
 
 void release_world(App *g)
 {
+   clear_falls(g);
+   if (g->sim)
+      memset(g->sim->falls, 0, sizeof g->sim->falls);
    if (!g->sim || (!g->sim->group.value && !g->matchScope.alloc))
       return;
    if (g->audio && g->sim->world)
       fw_audio_configure_occlusion(g->audio, NULL, NULL);
+   for (int i = 0; i < MAXP; i++)
+      remove_survivor(g, i);
    // On shutdown the host already drained the registry. Between matches
    // retire just this group before releasing its colliders and nav meshes.
    if (fw_entity_group_request_destroy(g->reg, g->sim->group))
@@ -112,7 +117,7 @@ bool reset_world(App *g)
               .object = f,
               .kind = ENTITY_FURNITURE,
               .world = g->sim->world,
-              .collider = {.dynamic = true, .center = f->pos, .rigid = &rigid}});
+              .collider = {.dynamic = true, .center = f->pos, .rigid = &rigid, .collision_layers = 1}});
       if (!f->id.value || !lodge_bind_prop(g, i, f->id))
          goto failed;
       for (int k = 0; k < 2; k++)
@@ -278,6 +283,6 @@ bool place_pawn(App *g, int i)
            .kind = ENTITY_PLAYER,
            .world = g->sim->world,
            .collider = {
-               .center = pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .normal_mask = ~0u}});
+               .center = pos, .dimensions = {.64, 1.8, .64}, .type = FW_COLLIDER_CHARACTER, .collision_layers = 1, .normal_mask = ~0u}});
    return bind_player(g, i, id);
 }

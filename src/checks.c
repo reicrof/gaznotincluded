@@ -289,12 +289,14 @@ static void pool_checks(App *g)
 
          // Occupy even the spare player slots. A failed late join must
          // leave no pawn, scoreboard entry, or input behind.
-         Id spare[MAXP];
+         Id spare[MAXP + LIMB_CAPACITY];
          unsigned n = fw_entity_registry_available(g->reg);
-         CHECK(n && n < MAXP && !s->m.player[1].joined);
+         CHECK(n > LIMB_CAPACITY && n < COUNT(spare) && !s->m.player[1].joined);
          for (unsigned i = 0; i < n; ++i)
          {
-            spare[i] = fw_entity_register_in(g->reg, s->group, s->m.player + i + 1, ENTITY_PLAYER);
+            spare[i] = i < LIMB_CAPACITY ?
+                fw_entity_register_in(g->reg, s->group, s->downed[i / LIMBS].bodies + i % LIMBS, ENTITY_LIMB) :
+                fw_entity_register_in(g->reg, s->group, s->m.player + (i - LIMB_CAPACITY) + 1, ENTITY_PLAYER);
             CHECK(spare[i].value);
          }
          CHECK(!arrive(g, 1, false));
@@ -481,7 +483,7 @@ static void vehicle_checks(App *g)
    sync_props(g);
    mate->pos = add(p->pos, v(0, 0, 1.25));
    interact(g, 1);
-   CHECK(!p->hp);
+   CHECK(!p->hp && !g->sim->recovery[0] && g->sim->downed[0].count == LIMBS);
    fw_entity_teleport(g->reg, g->sim->furn[35].id, g->sim->furn[35].pos, &ZERO);
    sync_props(g);
    mate->pos = add(p->pos, v(0, 0, 1.25));
@@ -498,6 +500,7 @@ static void vehicle_checks(App *g)
    q->seats[0] = 1;
    p->pos = seat_pos(q, 0);
    damage_player(g, 0, 10, q->pos);
+   CHECK(g->sim->downed[0].count == LIMBS);
    CHECK(!p->hp && p->pos.y < 1 && p->pos.z < 10 && standing_space(g, &p->pos, 0));
    g->sim->cmd[1] = (Cmd){0};
    *m = original;
@@ -621,6 +624,11 @@ static void inventory_checks(App *g)
    c->actions = USE;
    interact(g, 0);
    CHECK(mate->hp == 3 && mate->shield == 2);
+   CHECK(g->sim->recovery[1] == RECOVERY_TICKS && g->sim->downed[1].count == LIMBS);
+   for (int t = 0; t < RECOVERY_TICKS; t++)
+      sync_survivors(g);
+   drain_removals(g);
+   CHECK(!g->sim->recovery[1] && !g->sim->downed[1].count);
    damage_player(g, 1, 5, p->pos);
    CHECK(mate->hp == 3);
    V pos = v(-.5, .27, 1.38);
@@ -983,6 +991,32 @@ static void enemy_checks(App *g)
       pursue(g, r, goal, 1);
    }
    CHECK(r->pos.z < 14);
+   // Exhaust presentation slots, including two lethal reports for the
+   // same target. Every real death must still grant exactly one core.
+   unsigned kills = p->kills, cores = 0;
+   for (int i = 0; i < DROPS; i++)
+      cores += m->loot[i].gear.type == CORE;
+   memset(g->sim->falls, 0, sizeof g->sim->falls);
+   unsigned serial = g->sim->fallSerial;
+   // Older deaths can outlive the enemy slots that produced them.
+   for (int i = 0; i < FALLS - ENEMIES; i++)
+   {
+      m->enemy[0] = (Robot){.kind = WALK, .hp = 1, .pos = {i % 8 - 4, 1, 22 + i / 8}};
+      record_fall(g, 0, m->enemy[0].pos, ZERO);
+   }
+   for (int i = 0; i < ENEMIES; i++)
+   {
+      m->enemy[i] = (Robot){.kind = i % DRONE, .hp = 2, .pos = {i % 8 - 4, 1, 20 - i / 8}};
+      damage_bot(g, i, 2, 0);
+      damage_bot(g, i, 2, 0);
+   }
+   record_fall(g, 0, m->enemy[0].pos, ZERO);
+   CHECK(p->kills == kills + ENEMIES && g->sim->fallSerial == serial + FALLS);
+   unsigned after = 0;
+   for (int i = 0; i < DROPS; i++)
+      after += m->loot[i].gear.type == CORE;
+   CHECK(after == cores + ENEMIES);
+   CHECK(check_fall_isolation(g));
    *m = original;
    CHECK(reset_world(g));
    printf("Enemy target selection, cover, attack timing, flight and barricades passed\n");
@@ -1907,7 +1941,13 @@ void coop_check(App *g)
 }
 
 // Validate the staged libraries without opening a window or touching installed assets.
-static bool validate_file(fw_game_t *game, int i, const char *path)
+typedef struct
+{
+   const char *directory;
+   bool test_drops;
+} AssetCheck;
+
+static bool validate_file(fw_game_t *game, int i, const char *path, bool test_drops)
 {
    size_t size;
    void *data = read_asset(game, path, &size);
@@ -1923,7 +1963,7 @@ static bool validate_file(fw_game_t *game, int i, const char *path)
       return !error && count == (i == -2 ? 5 : 59);
    }
    fw_alloc_tmp_t rig = fw_alloc_tmp_begin(game->engine);
-   bool ok = check_character(data, size, game->engine, game->frame, path, i == ACTORS);
+   bool ok = check_character(data, size, game->engine, game->frame, path, i == ACTORS, test_drops && i == AVATARS);
    fw_alloc_tmp_end(&rig);
    return ok;
 }
@@ -1932,7 +1972,7 @@ static bool validate_file(fw_game_t *game, int i, const char *path)
 static void validate_asset(fw_game_t *game, bool paused)
 {
    (void)paused;
-   const char *directory = game->launch;
+   const AssetCheck *check = game->launch;
    int i = (int)fw_game_completed_ticks(game) - 2;
    char name[32] = "grenville.glb", path[4096];
    if (i == -2)
@@ -1941,17 +1981,17 @@ static void validate_asset(fw_game_t *game, bool paused)
       strcpy(name, "arms.glb");
    else if (i >= 0)
       snprintf(name, sizeof name, "actor%02d.glb", i);
-   int n = snprintf(path, sizeof path, "%s/%s", directory, name);
-   bool ok = n > 0 && n < (int)sizeof path && validate_file(game, i, path);
+   int n = snprintf(path, sizeof path, "%s/%s", check->directory, name);
+   bool ok = n > 0 && n < (int)sizeof path && validate_file(game, i, path, check->test_drops);
    if (!ok)
       fprintf(stderr, "Invalid Grenville asset %s\n", path);
    if (!ok || i == ACTORS)
       fw_game_exit(game, ok ? 0 : 1);
 }
 
-bool check_assets(const char *directory)
+bool check_assets(const char *directory, bool test_drops)
 {
    fw_game_config_t config = {.frame_bytes = 128u << 20, .fixed_frame = true, .worker_threads = -1};
    fw_game_module_t module = {.state_size = 1, .fixed_update = validate_asset};
-   return fw_game_run_headless(&config, &module, directory) == 0;
+   return fw_game_run_headless(&config, &module, &(AssetCheck){directory, test_drops}) == 0;
 }

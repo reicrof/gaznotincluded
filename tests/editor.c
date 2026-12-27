@@ -2,6 +2,7 @@
 // input through Fieldwork and inspect what the game actually hands to the renderer.
 #include <SDL3/SDL.h>
 #include "poses.h"
+#include <fieldwork/editor_ragdoll.h>
 
 #define REQUIRE(cond)                                                   \
    do                                                                   \
@@ -43,7 +44,7 @@ static bool observe_panel(fw_game_t *game, fw_editor_panel_t *e)
 static float ambient, density, intensity;
 
 static void presented(fw_game_t *game, fw_frame_info_t info);
-static void preview_editor(fw_game_t *game);
+static void preview_editor(fw_game_t *game, const fw_view_t *view);
 // Collect identities from the submitted batches after sorting by mesh.
 // Unowned scenery and purely visual effects deliberately carry zero.
 static void check_owners(const App *g, const fw_scene_draw_t *scene)
@@ -149,6 +150,29 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          REQUIRE(batch->solved[j]);
       actors += batch->count;
    }
+   if (g->opts.characters && g->preview.active)
+   {
+      fw_editor_ragdoll_terrain_t terrain = g->preview.physics && g->studio ? g->studio->terrain : FW_EDITOR_RAGDOLL_FLAT;
+      REQUIRE(scene->rigid_count == 1 && scene->rigid->flags == FW_RIGID_DRAW);
+      const fw_instance_t *floor = scene->rigid->poses;
+      bool flat = terrain == FW_EDITOR_RAGDOLL_FLAT;
+      REQUIRE(fabsf(floor->center.y + .5f * floor->size.y - (flat ? 0 : -.5f)) < .0001f);
+      if (flat)
+         REQUIRE(scene->rigid->count == 1);
+      else if (terrain == FW_EDITOR_RAGDOLL_SLOPE)
+         REQUIRE(scene->rigid->count > 6 && floor[2].tilt > 0);
+      else
+      {
+         REQUIRE(scene->rigid->count == 6);
+         for (unsigned i = 1; i <= 5; ++i)
+         {
+            float top = floor[i].center.y + .5f * floor[i].size.y;
+            REQUIRE(fabsf(top - (.4f - .18f * (i - 1))) < .0001f);
+            if (i > 1)
+               REQUIRE(floor[i].center.x > floor[i - 1].center.x);
+         }
+      }
+   }
    // Offline F12 suspends the game's presented callback. Dispatch controls
    // between builds so the editor has one full frame to apply each click.
    if (!g->opts.characters && g->sim->menu != WARDROBE)
@@ -189,7 +213,7 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       REQUIRE(scene->rigid && (scene->rigid[0].flags & FW_RIGID_STATIC));
    }
    if (g->opts.characters && panel.open && ++tick % 2 == 0)
-      preview_editor(g->game);
+      preview_editor(g->game, ctx->view);
    ambient = scene->environment->ambient.x;
    density = scene->environment->fog_strength;
    if (g->opts.offline && panel.open && panel.scale > 0 && ++editorFrames % 2 == 0)
@@ -201,9 +225,22 @@ static void click(fw_game_t *game, float x, float y)
    REQUIRE(fw_game_click(game, (panel.width - 288 + x) * panel.scale, y * panel.scale));
 }
 
-static void preview_editor(fw_game_t *game)
+static void click_world(fw_game_t *game, const fw_view_t *view, V point)
+{
+   V pixel;
+   REQUIRE(fw_view_project(view, point, &pixel));
+   REQUIRE(fw_game_click(game, pixel.x, pixel.y));
+}
+
+static void preview_editor(fw_game_t *game, const fw_view_t *view)
 {
    App *g = game->state;
+   fw_editor_ragdoll_state_t *p = g->studio;
+   static float released;
+   fw_joint_state_t joint;
+   fw_debris_shape_t shapes[LIMBS];
+   float left = 288 - panel.width;
+   float bar = panel.height - 26 - FW_UI_TIME_HEIGHT;
    switch (step++ - ACTORS)
    {
       case 1:
@@ -216,25 +253,423 @@ static void preview_editor(fw_game_t *game)
          break;
       case 3:
          REQUIRE(g->preview.clip == 1);
-         click(game, 288 - panel.width + 505, 16);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_SPACE));
          break;
       case 4:
          REQUIRE(g->preview.playing);
-         click(game, 140, 55);
+         click(game, 140, 168);
          break;
       case 5:
          REQUIRE(g->inspected == 1);
-         click(game, 205, 110);
+         click(game, 205, 252);
          break;
       case 6:
          REQUIRE(g->previewAngle > 0);
-         click(game, 140, 140);
+         click(game, 140, 280);
          break;
       case 7:
          REQUIRE(g->previewAngle == 0);
+         click(game, 140, 196);  // Previous model.
+         break;
+      case 8:
+         REQUIRE(!g->inspected);
+         click(game, 140, 196);
+         break;
+      case 9:
+      {
+         static bool sought;
+         REQUIRE(g->inspected == AVATARS);
+         if (!sought)
+         {
+            REQUIRE(g->preview.playing);
+            click(game, left + 256 + (panel.width - 552) * .25f, bar + 38);  // Walk, tick 12.
+            sought = true;
+            --step;
+            break;
+         }
+         REQUIRE(!g->preview.playing && fabsf(g->preview.time - .2f) < .00001f);
+         click(game, 212, 16);  // Physics tab.
+         break;
+      }
+      case 10:
+         REQUIRE(g->preview.physics && !g->preview.playing && p && p->scene && !p->ticks);
+         REQUIRE(!g->preview.advanced_physics && fabsf(g->preview.time - .2f) < .00001f);
+         if (!strcmp(mode, "characters-reload"))
+         {
+            REQUIRE(p->parts[4].joint.limits.soft_zone > .5f && p->parts[4].joint.drive.stiffness > 1);
+            REQUIRE(p->parts[4].joint.drive.max_torque > 1.5f);
+            REQUIRE(p->parts[12].density > 1000);
+         }
+         released = g->preview.time;
+         if (!p->view.show_all)
+         {
+            REQUIRE(!p->view.hide_shapes);
+            click(game, -30, 56);  // All overlays for pivot picking.
+            --step;
+            break;
+         }
+         click(game, left + 232 + 120, bar + 73);  // Single step.
+         break;
+      case 11:
+         REQUIRE(p->ticks == 1 && !p->view.running);
+         REQUIRE(p->view.pick_pivots && fw_ragdoll_joint(p->scene, p->id, 4, &joint));
+         click_world(game, view, joint.b);  // Right elbow marker.
          break;
       case 12:
-         REQUIRE(g->preview.time > 0);
+         REQUIRE(p->view.part == 4 && p->ticks == 1);
+         click(game, -174, 56);  // Clean view.
+         break;
+      case 13:
+         REQUIRE(p->view.hide_shapes);
+         click(game, left + 232 + 76, bar + 73);  // Run.
+         break;
+      case 14:
+         REQUIRE(p->view.running && g->preview.time == released);
+         if (p->ticks < 3)
+         {
+            --step;
+            break;
+         }
+         click(game, left + 232 + 76, bar + 73);  // Pause.
+         break;
+      case 15:
+      {
+         // Exercise the shared F12 ruler, transport buttons, keys and paused
+         // edits through real input. The animation release must never drift.
+         static unsigned phase;
+         static V before, locked;
+         static fw_joint_desc_t edited;
+         REQUIRE(g->preview.time == released && p->scene);
+         if (p->replay.scene || p->ticks != p->target)
+         {
+            --step;
+            break;
+         }
+         REQUIRE(fw_ragdoll_shapes(p->scene, p->id, shapes, LIMBS) == LIMBS);
+         switch (phase++)
+         {
+            case 0:
+               REQUIRE(!p->view.running && p->ticks >= 3);
+               click(game, left + 256 + (panel.width - 552) * 24 / 300, bar + 38);
+               break;
+            case 1:
+               REQUIRE(p->ticks == 24 && !p->view.running);
+               before = shapes[4].shape.center;
+               click(game, left + 232 + 32, bar + 73);  // Previous tick.
+               break;
+            case 2:
+               REQUIRE(p->ticks == 23);
+               click(game, left + 232 + 120, bar + 73);  // Next tick.
+               break;
+            case 3:
+               REQUIRE(p->ticks == 24 && len(sub(before, shapes[4].shape.center)) < .00001f);
+               REQUIRE(fw_game_tap_key(game, FW_KEY_LEFT));
+               break;
+            case 4:
+               REQUIRE(p->ticks == 23);
+               REQUIRE(fw_game_tap_key(game, FW_KEY_RIGHT));
+               break;
+            case 5:
+               REQUIRE(p->ticks == 24 && p->view.part == 4);
+               REQUIRE(!g->preview.advanced_physics);
+               click(game, 224, 308);  // Lock the elbow at maximum bend in degrees.
+               break;
+            case 6:
+               REQUIRE(p->ticks == 24 && !p->view.running && !p->status);
+               REQUIRE(len(sub(before, shapes[4].shape.center)) > .005f);
+               memcpy(&edited, &p->parts[4].joint, sizeof edited);
+               REQUIRE(edited.limits.lower == edited.limits.upper);
+               locked = shapes[4].shape.center;
+               click(game, 60, 196);  // Advanced edits the same draft.
+               break;
+            case 7:
+               REQUIRE(g->preview.advanced_physics && p->ticks == 24 && !p->view.running);
+               REQUIRE(!memcmp(&edited, &p->parts[4].joint, sizeof edited));
+               REQUIRE(!len(sub(locked, shapes[4].shape.center)));
+               REQUIRE(character_dirty(game));
+               click(game, left + 190, 16);  // Undo the edit, skipping the mode switch.
+               break;
+            case 8:
+               REQUIRE(!character_dirty(game) && p->ticks == 24 && g->preview.advanced_physics);
+               REQUIRE(len(sub(before, shapes[4].shape.center)) < .00001f);
+               click(game, left + 300, 16);  // Redo at the same frame.
+               break;
+            case 9:
+               REQUIRE(character_dirty(game) && !p->view.running && p->ticks == 24);
+               REQUIRE(len(sub(locked, shapes[4].shape.center)) < .00001f);
+               click(game, 208, 196);  // Reset the elbow at this exact frame.
+               break;
+            case 10:
+               REQUIRE(p->ticks == 24 && len(sub(before, shapes[4].shape.center)) < .00001f);
+               click(game, left + 232 + 76, bar + 73);  // Play.
+               break;
+            case 11:
+               REQUIRE(p->view.running && p->ticks > 24);
+               REQUIRE(fw_game_tap_key(game, FW_KEY_SPACE));
+               break;
+            case 12:
+               REQUIRE(!p->view.running && p->ticks > 24);
+               click(game, left + 414, 16);  // Reset to the captured pose.
+               break;
+         }
+         if (phase < 13)
+            --step;
+         break;
+      }
+      case 16:
+         REQUIRE(!p->ticks && p->scene && !p->view.running && p->view.part == 4);
+         REQUIRE(p->terrain == FW_EDITOR_RAGDOLL_FLAT && fw_ragdoll_joint(p->scene, p->id, 4, &joint));
+         REQUIRE(joint.limits.soft_zone > 0 && joint.drive.max_torque > 0);
+         click(game, 200, 84);  // Open Scene.
+         break;
+      case 17:
+         REQUIRE(!p->ticks && p->terrain == FW_EDITOR_RAGDOLL_FLAT);
+         click(game, 200, 153);  // Stairs.
+         break;
+      case 18:
+         REQUIRE(p->terrain == FW_EDITOR_RAGDOLL_STAIRS && fw_ragdoll_stats(p->scene).statics == 6 && p->release_speed > 0);
+         click(game, left + 232 + 76, bar + 73);  // Run from the landing.
+         break;
+      case 19:
+         REQUIRE(p->view.running && p->terrain == FW_EDITOR_RAGDOLL_STAIRS);
+         click(game, 200, 84);  // Change scene while playing.
+         break;
+      case 20:
+         click(game, 200, 185);  // Slope.
+         break;
+      case 21:
+         REQUIRE(p->terrain == FW_EDITOR_RAGDOLL_SLOPE && p->view.running && p->view.part == 4);
+         REQUIRE(g->preview.time == released && fw_ragdoll_stats(p->scene).statics > 6);
+         REQUIRE(fw_ragdoll_joint(p->scene, p->id, 4, &joint) && joint.limits.soft_zone > 0 && joint.drive.max_torque > 0);
+         click(game, left + 414, 16);
+         break;
+      case 22:
+      {
+         static unsigned phase;
+         REQUIRE(!p->view.running && !p->ticks && p->terrain == FW_EDITOR_RAGDOLL_SLOPE);
+         if (phase == 0)
+            click(game, 180, 112);  // Change release speed without advancing the clip.
+         else
+         {
+            REQUIRE(p->release_speed != 2.3f);
+            click(game, 200, phase == 1 ? 84 : 121);  // Open Scene and choose Flat.
+         }
+         if (++phase < 3)
+            --step;
+         break;
+      }
+      case 23:
+         REQUIRE(p->terrain == FW_EDITOR_RAGDOLL_FLAT && fw_ragdoll_stats(p->scene).statics == 1);
+         click(game, 148, 476);  // Right elbow soft zone with shapes hidden.
+         break;
+      case 24:
+         REQUIRE(fw_ragdoll_joint(p->scene, p->id, 4, &joint) && joint.limits.soft_zone > .5f);
+         if (g->preview.advanced_physics)
+         {
+            click(game, 60, 196);  // Keep the Advanced stop setting.
+            --step;
+            break;
+         }
+         click(game, 180, 392);  // Edit return stiffness with Advanced off before saving.
+         break;
+      case 25:
+      {
+         static bool strength;
+         REQUIRE(fw_ragdoll_joint(p->scene, p->id, 4, &joint) && joint.drive.stiffness > 1);
+         if (!strength)
+         {
+            strength = true;
+            click(game, 224, 448);  // Strength edits the elbow's existing torque cap.
+            --step;
+            break;
+         }
+         REQUIRE(joint.drive.max_torque > 1.5f);
+         click(game, -60, 16);  // Save only this actor to its isolated source GLB.
+         break;
+      }
+      case 26:
+         REQUIRE(p->status && !strcmp(p->status, "Saved to character GLB"));
+         click(game, 80, 16);  // Animation tab.
+         break;
+      case 27:
+         REQUIRE(!g->preview.physics && !p->scene && !g->preview.playing);
+         REQUIRE(g->preview.clip == 1 && g->preview.time == released && released > 0);
+         click(game, 212, 16);
+         break;
+      case 28:
+         REQUIRE(p->scene && !p->ticks);
+         REQUIRE(fw_ragdoll_joint(p->scene, p->id, 4, &joint) && joint.limits.soft_zone > .5f &&
+                 joint.drive.stiffness > 1 && joint.drive.max_torque > 1.5f);
+         REQUIRE(p->view.hide_shapes && p->view.pick_pivots && fw_ragdoll_shapes(p->scene, p->id, shapes, LIMBS) == LIMBS);
+         if (p->view.part == 4)
+         {
+            click_world(game, view, shapes[0].shape.center);  // Pick the pelvis through the mesh alone.
+            --step;
+            break;
+         }
+         REQUIRE(p->view.part == 0 && !strcmp(p->parts[0].bone, "Hips"));
+         click_world(game, view, shapes[2].shape.center);
+         break;
+      case 29:
+         REQUIRE(p->view.part == 2 && !p->ticks && !p->view.running);
+         // Check the head's tilt in degrees, including an exact upper limit
+         // and a round trip through Advanced with no implicit edits.
+         {
+            static unsigned phase;
+            switch (phase++)
+            {
+               case 0:
+                  REQUIRE(!g->preview.advanced_physics);
+                  click(game, 208, 196);  // Restore the saved head with Advanced off.
+                  break;
+               case 1:
+                  REQUIRE(!g->preview.advanced_physics && p->parts[2].joint.limits.cone == .44f);
+                  click(game, 224, 364);
+                  break;
+               case 2:
+                  REQUIRE(!p->status && p->parts[2].joint.limits.cone == PI);
+                  click(game, 60, 196);
+                  break;
+               case 3:
+                  REQUIRE(g->preview.advanced_physics && p->parts[2].joint.limits.cone == PI);
+                  click(game, 208, 196);
+                  break;
+            }
+            if (phase < 4)
+               --step;
+         }
+         break;
+      case 30:
+         REQUIRE(p->parts[2].joint.limits.lower == -.52f && p->parts[2].joint.limits.cone == .44f);
+         click(game, 224, 308);  // Max out Min against the original upper bound.
+         break;
+      case 31:
+         REQUIRE(!p->status && fw_ragdoll_joint(p->scene, p->id, 2, &joint) &&
+                 joint.limits.lower == .52f && joint.limits.upper == .52f);
+         click(game, 208, 196);
+         break;
+      case 32:
+      {
+         // Max and Rest first, with the negative lower bound that previously rounded past pi.
+         // Collapse Motion after setting the limits to expose all Resistance sliders.
+         static const int rows[] = {336, 588, 308, 364, 224, 280, 308, 336, 392, 420, 448, 476, 504};
+         static unsigned row;
+         REQUIRE(p->scene && !p->status);
+         if (row < sizeof rows / sizeof rows[0])
+         {
+            click(game, 224, rows[row++]);
+            --step;
+         }
+         else
+            click(game, left + 414, 16);  // Restart with all sliders at their limits.
+         break;
+      }
+      case 33:
+         REQUIRE(p->scene && !p->status && fw_ragdoll_joint(p->scene, p->id, 2, &joint));
+         REQUIRE(joint.limits.lower == PI && joint.limits.upper == PI && joint.limits.cone == PI &&
+                 joint.limits.soft_zone == PI && joint.limits.stop_stiffness > p->source->parts[2].joint.limits.stop_stiffness &&
+                 joint.limits.stop_damping > p->source->parts[2].joint.limits.stop_damping);
+         REQUIRE(joint.drive.target == PI && joint.drive.swing_y > 0 && joint.drive.swing_z > 0 &&
+                 joint.drive.stiffness > p->source->parts[2].joint.drive.stiffness &&
+                 joint.drive.damping > p->source->parts[2].joint.drive.damping &&
+                 joint.drive.max_torque > p->source->parts[2].joint.drive.max_torque);
+         click(game, 208, 196);  // Reset selected joint.
+         break;
+      case 34:
+         REQUIRE(fw_ragdoll_joint(p->scene, p->id, 2, &joint) && joint.limits.upper == .52f &&
+                 joint.limits.lower == -.52f && joint.limits.cone == .44f &&
+                 joint.drive.max_torque == 3 && joint.drive.damping == 1);
+         // Inject invalid tuning on a different joint to exercise the no-scene recovery path.
+         p->parts[3].joint.drive.max_torque = -1;
+         click(game, left + 414, 16);
+         break;
+      case 35:
+         REQUIRE(!p->scene && !p->view.running && p->invalid_part == 3);
+         click(game, 140, 140);  // Reset Shoulder_R and retry.
+         break;
+      case 36:
+         REQUIRE(p->scene && !p->invalid_part && !p->status && p->view.part == 2);
+         REQUIRE(fw_ragdoll_joint(p->scene, p->id, 3, &joint) && joint.drive.max_torque == 1.5f);
+         REQUIRE(fw_ragdoll_joint(p->scene, p->id, 4, &joint) && joint.limits.soft_zone > .5f &&
+                 joint.drive.stiffness > 1);
+         click(game, left + 392, 56);  // Opt in to pushing.
+         break;
+      case 37:
+         REQUIRE(!p->view.pick_pivots && p->view.hide_shapes && fw_ragdoll_shapes(p->scene, p->id, shapes, LIMBS) == LIMBS);
+         click_world(game, view, shapes[1].shape.center);
+         break;
+      case 38:
+         REQUIRE(p->view.part == 2 && !p->view.pick_pivots && p->push_count == 1);
+         click(game, left + 292, 56);
+         break;
+      case 39:
+         REQUIRE(p->view.pick_pivots && !p->view.hide_shapes && !p->view.show_all &&
+                 fw_ragdoll_shapes(p->scene, p->id, shapes, LIMBS) == LIMBS);
+         if (p->view.part == 2)
+         {
+            click(game, left + 80, 173);  // First row of the body hierarchy.
+            --step;
+            break;
+         }
+         REQUIRE(!p->view.part && !p->expanded.motion && p->next_push == 1);
+         click_world(game, view, shapes[12].shape.center);  // Select the left foot through the mesh.
+         break;
+      case 40:
+         REQUIRE(p->view.part == 12 && !strcmp(p->parts[p->view.part].bone, "Ankle_L"));
+         click(game, 80, 252);  // Collapse Resistance.
+         break;
+      case 41:
+         REQUIRE(!p->expanded.motion && !p->expanded.resistance && p->expanded.properties);
+         click(game, 180, 308);  // Density. Rebind the collision bodies.
+         break;
+      case 42:
+         REQUIRE(p->scene && p->parts[12].density > 1000 && !p->ticks && p->next_push == 1);
+         click(game, -60, 16);
+         break;
+      case 43:
+         REQUIRE(p->status && !strcmp(p->status, "Saved to character GLB"));
+         REQUIRE(p->source->parts[12].density == p->parts[12].density);
+         if (!p->expanded.shape)
+         {
+            click(game, 80, 364);  // Expand Collision shape.
+            --step;
+            break;
+         }
+         click(game, 150, 392);  // Unsaved change to the foot width.
+         break;
+      case 44:
+         REQUIRE(p->scene && p->parts[12].shape.size.x != p->source->parts[12].shape.size.x);
+         click(game, 80, 16);  // Animation.
+         break;
+      case 45:
+         REQUIRE(!g->preview.physics && !p->scene);
+         click(game, 140, 168);  // Wrap around to the first survivor.
+         break;
+      case 46:
+         REQUIRE(!g->inspected);
+         click(game, 212, 16);
+         break;
+      case 47:
+         REQUIRE(p && p->scene && !p->expanded.shape && p->parts[12].density == 525);
+         REQUIRE(p->parts[4].joint.limits.soft_zone == p->source->parts[4].joint.limits.soft_zone);
+         REQUIRE(character_dirty(game) && !fw_editor_ragdoll_dirty(p) && g->preview.advanced_physics);
+         click(game, 80, 16);
+         break;
+      case 48:
+         click(game, 140, 196);  // Back to the robot.
+         break;
+      case 49:
+         REQUIRE(g->inspected == AVATARS);
+         click(game, 212, 16);
+         break;
+      case 50:
+         REQUIRE(p && p->scene && p->expanded.shape && p->view.part == 12);
+         REQUIRE(p->parts[12].shape.size.x != p->source->parts[12].shape.size.x);
+         click(game, 208, 196);  // Reset the foot to the last save.
+         break;
+      case 51:
+         REQUIRE(p->scene && p->parts[12].shape.size.x == p->source->parts[12].shape.size.x);
+         REQUIRE(p->parts[12].density > 1000 && !character_dirty(game));
          REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
          break;
    }
@@ -429,9 +864,9 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(g->inspected == 0);
             REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
             break;
-         case 13:
-            REQUIRE(!g->preview.active && !panel.open);
-            puts("Eleven rigs, F12 animation selection, playback and model switching passed");
+         case 52:
+            REQUIRE(!g->preview.active && !g->preview.physics && !g->studio->scene && !panel.open);
+            puts("Eleven rigs, shared timeline, unified limb inspector, pelvis picking, paused edits, pushes, scene dropdown, GLB saves and recovery passed");
             fw_game_exit(game, 0);
             break;
       }

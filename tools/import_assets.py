@@ -16,6 +16,8 @@ from mathutils import Matrix, Quaternion, Vector
 from PIL import Image
 
 source, output = [Path(arg).resolve() for arg in sys.argv[sys.argv.index("--") + 1 :]]
+if output == Path(__file__).resolve().parents[1] / "assets":
+    raise ValueError("Use tools/reimport.py to preserve the character ragdolls when updating source assets")
 files = {}
 for filename in source.rglob("*"):
     if filename.suffix.lower() in {".obj", ".fbx", ".png"}:

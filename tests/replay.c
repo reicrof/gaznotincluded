@@ -182,6 +182,7 @@ static void fixture_restore(fw_game_t *game, void *root)
       Requests *q = &g->sim->host.requests[1];
       REQUIRE(q->count == 1 && q->items[q->head].cmd.buy == GAS);
       REQUIRE(fw_player_connected(&g->sim->players, 1) && g->sim->host.input[1]);
+      REQUIRE(g->sim->downed[0].count == LIMBS);
       puts("Restored pending purchase and guest input");
    }
 }
@@ -200,6 +201,11 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
    {
       Requests *q = &g->sim->host.requests[1];
       REQUIRE(!q->count);
+      // Include a live articulated island in the rotating checkpoint. The
+      // headless verifier must restore it before the next worker tick.
+      m->player[0].shield = 0;
+      damage_player(g, 0, 99, m->player[1].pos);
+      REQUIRE(g->sim->downed[0].count == LIMBS);
       m->debug = true;  // Permit a remote order away from the counter.
       q->head = REQUESTS - 1;
       q->count = 2;
@@ -208,8 +214,24 @@ static void fixture_event(fw_game_t *game, uint16_t type, const void *bytes, siz
          .cmd = {.buy = GAS, .revision = m->player[1].revision, .wallet = m->balance}};
    }
    else if (type == 101)
+   {
       for (int i = 0; i < ENEMIES; ++i)
-         m->enemy[i].hp = 0;
+         damage_bot(g, i, 99, -1);
+      if (g->opts.offline && m->run == 3)
+      {
+         // Fill the remainder with previous waves. Exercise both ends of
+         // the slot range and nonzero bits in both exact attribute blocks.
+         for (int i = 0; i < FALLS && !g->sim->falls[FALLS - 1].serial; i++)
+         {
+            int slot = ENEMIES - 1 - i % ENEMIES;
+            Robot saved = m->enemy[slot];
+            V at = v(i % 8 - 4, 1.2f, 18 + i / 8);
+            m->enemy[slot] = (Robot){.pos = at, .kind = i % DRONE, .yaw = i * .4f};
+            record_fall(g, slot, add(at, up(.3f)), v(-2.5f, 4, 7.75f));
+            m->enemy[slot] = saved;
+         }
+      }
+   }
    else
       replay_menu_event(game, type, bytes, size);
 }
@@ -403,6 +425,12 @@ static void match_results(App *g)
       REQUIRE(scene->sim->m.ticks == m->ticks);
       if (m->run == 3)
       {
+         REQUIRE(scene->sim->falls[0].serial && scene->fallen.id[0].value);
+         if (solo)
+         {
+            REQUIRE(fw_ragdoll_stats(scene->fallen.scene).bursts == FALLS);
+            REQUIRE(!memcmp(scene->sim->falls, g->sim->falls, sizeof g->sim->falls));
+         }
          key(game, FW_KEY_TAB, false);
          REQUIRE(fw_game_match_view(g->game).target == 2 && scene->sim->me == 1);
          initial = fw_game_match_view(g->game).camera.eye;

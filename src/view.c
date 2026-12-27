@@ -115,7 +115,7 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
    App *g = game->state;
    Player *p = self(g);
    if (g->opts.characters)
-      return (fw_camera_t){.eye = {0, 1.15, 3.1}, .pitch = -.08, .vertical_fov = .84};
+      return (fw_camera_t){.eye = {0, 1.15, 3.4}, .pitch = -.14, .vertical_fov = .88};
    if (g->sim->menu == WARDROBE && !g->lighting.open)
    {
       float aspect = fw_game_viewport(game).aspect;
@@ -315,7 +315,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    fw_alloc_t *f = ctx->frame;
    const Lodge *l = &g->sim->lodge;
    Models models = {
-       .g = g, .scene = scene, .frame = f, .capacity = 2200, .poses = fw_alloc_push_struct_array(f, Pose3, 2200)};
+       .g = g, .scene = scene, .frame = f, .alpha = ctx->alpha, .capacity = 2200, .poses = fw_alloc_push_struct_array(f, Pose3, 2200)};
    Stage stage = {
        .box = fw_alloc_push_struct_array(f, fw_instance_t, 3800),
        .owners = fw_alloc_push_struct_array(f, Id, 3800),
@@ -337,6 +337,12 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       env->sun.cast_shadows = false;
       if (g->opts.characters)
       {
+         if (g->preview.active)
+         {
+            env->sun = (fw_light_t){.type = FW_LIGHT_SUN, .direction = unit(v(.45f, -1, -.4f)),
+                .color = {1, .97f, .92f}, .intensity = .85f, .cast_shadows = true};
+            scene->shadow_distance = 10;
+         }
          inspect_character(&models);
          return;
       }
@@ -544,6 +550,25 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          own_boxes(s, first, models.owner);
       }
       models.owner = (Id){0};
+      for (int i = 0; i < FALLS; i++)
+      {
+         RobotPose mount;
+         if (!draw_fall(&models, i, ctx->alpha, &mount))
+            continue;
+         unsigned kind = g->sim->falls[i].kind;
+         V metal = v(.07f, .10f, .14f);
+         beam(s, mount.edge, sub(mul(mount.visor, 2), mount.edge), .065f, metal);
+         if (kind == LASER)
+            beam(s, sub(mul(mount.gun, 2), mount.lens), mount.lens, .16f, metal);
+         if (kind == BOMB)
+            beam(s, mount.plate, sub(mul(mount.chest, 2), mount.plate), .16f, v(.095f, .08f, .046f));
+         if (kind == HEAVY)
+         {
+            beam(s, mount.plate, sub(mul(mount.chest, 2), mount.plate), .23f, metal);
+            for (int j = 0; j < 2; j++)
+               beam(s, mount.elbow[j], mount.wrist[j], .265f, metal);
+         }
+      }
       for (int i = 0; i < COUNT(g->sim->fx); i++)
       {
          Effect e = g->sim->fx[i];

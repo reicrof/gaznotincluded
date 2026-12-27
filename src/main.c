@@ -58,7 +58,7 @@ static bool init(fw_game_t *game)
    App *g = game->state;
    g->game = game;
    g->opts = *(const Launch *)game->launch;
-   if (!replay_init(g) || !grid_bind(g))
+   if (!replay_init(g) || !grid_bind(g) || !load_survivor_rig(g))
       return false;
    if (!g->opts.headless && !g->opts.characters && g->lighting.source[0])
       fw_game_editor_scene(game, NULL, 0, g->lighting.source);
@@ -351,6 +351,7 @@ static void update(fw_game_t *game, bool paused)
    g->sim->ads += (local->aim - g->sim->ads) * (local->aim ? response : .30f);
    if (local->aim && local->kick > 0)
       g->sim->ads = 1;  // An early trigger during raise must still be sighted.
+   tick_falls(g);
    visuals_tick(g);
    if (g->audio)
       sound(g);
@@ -367,6 +368,7 @@ static void published(fw_game_t *game)
 {
    App *g = game->state;
    sync_props(g);
+   sync_survivors(g);
    transmit(g);
 }
 static void presented(fw_game_t *game, fw_frame_info_t info)
@@ -385,8 +387,11 @@ static void shutdown_game(fw_game_t *game)
       return;
    if (g->sim->menu == OPTIONS && !g->watching)
       preferences(g, true);
+   if (g->matchScene)
+      clear_falls(g->matchScene);
    if (g->matchScene && g->matchScene->reg)
       fw_entity_registry_close(g->matchScene->reg);
+   close_studio(g);
    close_net(g);
    release_world(g);
    if (g->audio)
@@ -425,8 +430,8 @@ static int play(fw_game_display_t *display, void *context)
 
 int main(int argc, char **argv)
 {
-   if (argc == 3 && !strcmp(argv[1], "--check-assets"))
-      return check_assets(argv[2]) ? 0 : 1;
+   if (argc == 3 && (!strcmp(argv[1], "--check-assets") || !strcmp(argv[1], "--check-import")))
+      return check_assets(argv[2], !strcmp(argv[1], "--check-assets")) ? 0 : 1;
    if (argc == 3 && !strcmp(argv[1], "--check-lighting"))
    {
       if (lighting_check_map(argv[2]))
@@ -596,6 +601,7 @@ int main(int argc, char **argv)
        .editor_panel = o.characters ? NULL : lighting_panel,
        .editor_tool = o.characters ? character_tool : NULL,
        .editor_tool_label = "Animation",
+       .editor_tool_dirty = o.characters ? character_dirty : NULL,
        .editor_select = o.characters ? select_character : NULL,
        .shutdown = shutdown_game};
    if (o.headless)

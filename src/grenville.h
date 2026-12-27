@@ -1,5 +1,6 @@
 #pragma once
 #include <fieldwork/game.h>
+#include <fieldwork/ragdoll.h>
 #include <fieldwork/animation.h>
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
@@ -392,6 +393,21 @@ typedef struct
    int foot;
 } Gait;
 
+// Small, seekable presentation records. No solver objects or transient pose pointers.
+enum { FALLS = 64, FALL_TICKS = 210 };
+typedef struct
+{
+   unsigned serial, tick, slot, kind;
+   V pos, hit, impulse, travel;
+   float yaw, timer, rest, flash, time, stride, weight, air, speed;
+} RobotFall;
+typedef struct
+{
+   fw_ragdoll_scene_t *scene;
+   fw_ragdoll_id_t id[FALLS];
+   unsigned serial[FALLS], tick;
+} FallenRobots;
+
 enum
 {
    INPUT_HISTORY = 64,
@@ -539,8 +555,9 @@ typedef struct
 // Bind directly to the existing simulation records. Components hold local
 // links and gameplay state that cannot be sent as slot numbers.
 enum { ENTITY_FURNITURE = 1, ENTITY_PLAYER, ENTITY_ROBOT, ENTITY_GRID, ENTITY_ATV,
-       ENTITY_LOOT, ENTITY_SHOT, ENTITY_AREA, ENTITY_CONTROL, ENTITY_KINDS };
-enum { ENTITY_CAPACITY = CONTROL_COUNT + LAMP_COUNT + 1 + MAXP + ENEMIES + PROPS + 1 + DROPS + BULLETS + FIELDS };
+       ENTITY_LOOT, ENTITY_SHOT, ENTITY_AREA, ENTITY_CONTROL, ENTITY_LIMB, ENTITY_KINDS };
+enum { LIMBS = 13, LIMB_CAPACITY = MAXP * LIMBS };
+enum { ENTITY_CAPACITY = CONTROL_COUNT + LAMP_COUNT + 1 + MAXP + ENEMIES + PROPS + 1 + DROPS + BULLETS + FIELDS + LIMB_CAPACITY };
 typedef struct
 {
    uint32_t slot, generation;
@@ -581,6 +598,10 @@ typedef struct
    PowerGrid grid;
    uint64_t effectTick;
    Gait gait[MAXP + ENEMIES];
+   fw_ragdoll_actor_t downed[MAXP];
+   unsigned recovery[MAXP];
+   RobotFall falls[FALLS];
+   unsigned fallSerial;
    float drawTime;
    WeaponMotion weaponMotion;
    struct
@@ -649,12 +670,15 @@ typedef struct App
    float vol;
    fw_ui_canvas_t ui;
    const fw_part_t *model[240];
-   struct CharacterRig *actors;
+   struct CharacterRig *actors, *authorityRig;
+   FallenRobots fallen;
+   struct fw_editor_ragdoll_state_t *studio;
    int charactersReady, charactersQueued;
    bool startWhenReady;
    fw_editor_animation_t preview;
    int inspected;
    float previewAngle;
+   bool characterSource;
    fw_audio_t *audio;
    const fw_audio_clip_t *sounds[SOUNDS];
    fw_alloc_tmp_t acousticScope, matchScope;
@@ -846,9 +870,12 @@ void set_palette(App *g, int palette);
 void message(App *g, const char *msg);
 void control(App *g);
 bool check_sights(void);
-bool check_assets(const char *directory);
-bool check_character(const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path, bool arms);
+bool check_assets(const char *directory, bool test_drops);
+bool check_character(
+    const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path, bool arms, bool test_drop);
 bool load_characters(App *g, bool wait);
+void close_studio(App *g);
+bool character_dirty(const fw_game_t *game);
 void character_tool(fw_game_t *game, fw_editor_tool_t *tool);
 bool select_character(fw_game_t *game, const fw_scene_hit_t *hit);
 void event(fw_game_t *game, const fw_game_event_t *e);
@@ -869,6 +896,17 @@ int reload_pocket(Player *p, Gear *w);
 void reload_done(Player *p, Gear *w);
 bool refill(Player *p, bool one);
 bool give(Player *p, Gear w);
+bool check_fall_isolation(App *g);
+void record_fall(App *g, int i, V hit, V impulse);
+void tick_falls(App *g);
+void clear_falls(App *g);
+bool load_survivor_rig(App *g);
+void release_survivor(App *g, int i, V from);
+void remove_survivor(App *g, int i);
+void sync_survivors(App *g);
+enum { RECOVERY_TICKS = 24 };
+bool valid_fall(const RobotFall *f);
+void damage_bot_at(App *g, int i, int dmg, int owner, V hit, V impulse);
 void damage_bot(App *g, int i, int dmg, int owner);
 void damage_player(App *g, int i, int dmg, V from);
 bool drop_item(App *g, Gear gear, V pos, V vel, int owner, bool armed);
