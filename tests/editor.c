@@ -19,6 +19,7 @@ static unsigned tick, actors, editorFrames;
 // Copy values only. The SDK lends the panel, canvas and camera during the callback.
 static struct {
    bool open, selected, dirty;
+   unsigned draws;
    float width, height, scale, right;
    V eye;
 } panel;
@@ -29,6 +30,10 @@ static bool observe_panel(fw_game_t *game, fw_editor_panel_t *e)
    bool handled = !g->opts.characters && lighting_panel(game, e);
    if (e->phase == FW_EDITOR_PANEL_OPEN || e->phase == FW_EDITOR_PANEL_CLOSE)
       panel.open = e->phase == FW_EDITOR_PANEL_OPEN;
+   if (e->phase == FW_EDITOR_PANEL_DRAW)
+      ++panel.draws;
+   if (e->phase == FW_EDITOR_PANEL_OPEN && mode && !strcmp(mode, "volumes"))
+      *e->camera = (fw_camera_t){.eye = {4, 6.5f, 33}, .yaw = -.29f, .pitch = -.26f, .vertical_fov = 1.06f};
    if (e->ui && e->ui->scale > 0)
    {
       panel.width = e->ui->width;
@@ -202,8 +207,16 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       for (unsigned i = 0; i < scene->volumes.count; i++)
       {
          const fw_volume_t *volume = scene->volumes.items + i;
+         REQUIRE(volume->name && volume->name[0]);
+         for (unsigned j = 0; j < i; ++j)
+            REQUIRE(strcmp(volume->name, scene->volumes.items[j].name));
          if (volume->shader == g->mist && volume->shape == FW_VOLUME_BOX)
+         {
+            bool porch = volume->params[0] > 0;
+            REQUIRE(volume->sampling.max_samples == 8 && volume->sampling.min_samples == (porch ? 4u : 3u));
+            REQUIRE(volume->sampling.step_metres == (porch ? 1.5f : 1.8f));
             banks++;
+         }
       }
       for (int i = 0; i < LAMP_COUNT; i++)
          REQUIRE(emitted[i] == (settings->lamps[i].intensity > 0 &&
@@ -217,10 +230,12 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    ambient = scene->environment->ambient.x;
    density = scene->environment->fog_strength;
    bool tags = mode && !strcmp(mode, "tags");
-   const char *capture = getenv(tags ? "GREN_TAG_CAPTURE" : "GREN_SOUND_CAPTURE");
-   if (capture && mode && (tags || !strcmp(mode, "sound")) && panel.open)
+   bool volumes = mode && !strcmp(mode, "volumes");
+   const char *capture = getenv(volumes ? "GREN_VOLUME_CAPTURE" : tags ? "GREN_TAG_CAPTURE" : "GREN_SOUND_CAPTURE");
+   int captureStep = volumes ? 8 : 5;
+   if (capture && mode && (tags || volumes || !strcmp(mode, "sound")) && panel.open)
    {
-      if (step == 5 && editorFrames % 2 == 1)
+      if (step == captureStep && editorFrames % 2 == 1)
       {
          // Keep drawing after mouse-up so both peaks have reached the UI.
          static uint64_t captureAt;
@@ -230,7 +245,7 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
             return;
          fw_renderer_capture_next(g->game->renderer, true);
       }
-      if (step == 6 && editorFrames % 2 == 0)
+      if (step == captureStep + 1 && editorFrames % 2 == 0)
       {
          int w = (int)ctx->view->viewport.width, h = (int)ctx->view->viewport.height;
          SDL_Surface *image = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
@@ -923,6 +938,41 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    char expected[4096];
    snprintf(expected, sizeof expected, "%s/build/map-source/grenville.glb", getenv("GREN_EDITOR_ROOT"));
    REQUIRE(!strcmp(expected, l->source));
+   if (!strcmp(mode, "volumes"))
+   {
+      static unsigned draws;
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, -100, 17); break; // View
+         case 2: click(game, -50, 290); break; // Volume sampling
+         case 3:
+            draws = panel.draws;
+            REQUIRE(fw_game_tap_key(game, FW_KEY_B));
+            click(game, 231, 86);
+            break;
+         case 4:
+         case 5: click(game, 231, 86); break; // South porch
+         case 6: click(game, 264, 239); break; // Raise the minimum
+         case 7: click(game, 140, 395); break; // Show heatmap
+         case 8: break;
+         case 9:
+            REQUIRE(panel.draws == draws);
+            click(game, 63, 540); // Reset
+            break;
+         case 10: click(game, 264, 47); break; // Restore the lighting panel
+         case 11:
+            REQUIRE(panel.draws > draws && !panel.dirty);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
+            break;
+         case 12:
+            REQUIRE(!panel.open);
+            puts("F12 volume sampling restored the Grenville lighting panel without editing the map");
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
    if (!strcmp(mode, "tags"))
    {
       float left = 288 - panel.width;

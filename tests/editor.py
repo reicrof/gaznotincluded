@@ -169,6 +169,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
 12.7 2 7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Southeast room
 """)
     run("tags", profile=panel)
+    run("volumes", profile=panel)
     run("sound", profile=panel)
     assert "Test booth" in rooms.read_text() and source.read_bytes() == original
     run("sound-reload", profile=panel)

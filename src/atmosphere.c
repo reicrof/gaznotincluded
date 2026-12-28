@@ -7,13 +7,15 @@ float gust(float t)
    float wave = .5f + .5f * sinf(.41f * t + .78f * sinf(.19f * t));
    return wave * wave * (.72f + .28f * cosf(1.37f * t));
 }
-static fw_volume_t bank(const App *g, V center, V size, float strength)
+static fw_volume_t bank(const App *g, const char *name, V center, V size, float strength)
 {
    fw_volume_t fog = fw_volume_fog(center, size);
    const LightSettings *settings = lighting_current(g);
    bool lit = lighting_powered(g);
    fog.shape = FW_VOLUME_BOX;
    fog.shader = g->mist;
+   fog.name = name;
+   fog.sampling = (fw_volume_sampling_t){3, 8, 1.8f};
    fog.tint = mul(settings->fog[lit], lit ? 1.45f : .64f);
    fog.extinction = strength * settings->density;
    fog.sun_scattering = .011f * settings->density;
@@ -39,6 +41,11 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       bool smoke = f->type == SMOKE;
       fw_volume_t plume =
           fw_volume_smoke(add(f->pos, up(smoke ? 1.15f : 1.7f)), smoke ? v(3.8, 2.75, 3.8) : v(1.31, 2.05, 1.31));
+      // The sort below changes as the camera moves. Keep F12 edits with the field.
+      char *name = fw_alloc_push_uninit(ctx->frame, 32);
+      snprintf(name, 32, "%s %d", smoke ? "Grenade smoke" : "Fire plume", i + 1);
+      plume.name = name;
+      plume.sampling = (fw_volume_sampling_t){.max_samples = 8};
       plume.extinction = (smoke ? 2.45f : .72f) * clamp(f->time * 1.35f, .02f, 1);
       plume.tint = smoke ? v(.111, .148, .18) : v(.062, .045, .042);
       plume.params[0] = smoke ? .44f : .94f;
@@ -61,14 +68,20 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    {
       // A little suspended snow above the ground fog catches each moving
       // porch light. Its cone and shadows come from the actual lamp.
-      fw_volume_t porch = bank(g, v(0, 1.5f, 21.5f * side), v(19, 3.6f, 6.3f), .068f + .035f * wind);
+      fw_volume_t porch = bank(g, side < 0 ? "North porch" : "South porch",
+                               v(0, 1.5f, 21.5f * side), v(19, 3.6f, 6.3f), .068f + .035f * wind);
+      // Keep more samples across the moving searchlight cones.
+      porch.sampling = (fw_volume_sampling_t){4, 8, 1.5f};
       porch.params[0] = .10f;
       porch.spot_scattering = .65f;
       list[n++] = porch;
-      list[n++] = bank(g, v(33 * side, .72f, 0), v(14.9f, 2.45f, 42), .076f + .032f * wind);
-      list[n++] = bank(g, v(0, .72f, 35 * side), v(43, 2.45f, 13.5f), .072f + .032f * wind);
+      list[n++] = bank(g, side < 0 ? "West bank" : "East bank",
+                       v(33 * side, .72f, 0), v(14.9f, 2.45f, 42), .076f + .032f * wind);
+      list[n++] = bank(g, side < 0 ? "North bank" : "South bank",
+                       v(0, .72f, 35 * side), v(43, 2.45f, 13.5f), .072f + .032f * wind);
    }
    fw_volume_t hearth = fw_volume_smoke(v(-6.10, 1.47, 0), v(.66, 1.46, 1.31));
+   hearth.name = "Hearth smoke";
    hearth.extinction = .49;
    hearth.tint = v(.125, .079, .053);
    hearth.emission = v(.049, .016, .001);
@@ -76,6 +89,7 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    if (lighting_powered(g) && (m->power == POWER_RESTORED || (g->lighting.open && g->lighting.preview == GRID_ON)))
    {
       fw_volume_t steam = fw_volume_steam(v(4.05, 2.19, -22.28), v(.65, 1.46, .66));
+      steam.name = "Generator steam";
       steam.extinction = .81;
       steam.tint = v(.38, .48, .63);
       steam.params[2] = .22f;
@@ -86,10 +100,13 @@ void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    for (int i = -1; i <= 1; i++)
    {
       fw_volume_t shaft = fw_volume_shaft(v(i * 12, 3.05, 15.25), moon, 2.99f, i ? 1.91f : 2.42f, 0);
+      shaft.name = i < 0 ? "West moonbeam" : i > 0 ? "East moonbeam" : "Center moonbeam";
+      shaft.sampling = (fw_volume_sampling_t){.max_samples = 8};
       shaft.sun_scattering = .23f;
       list[n++] = shaft;
    }
    fw_volume_t chimney = fw_volume_smoke(v(-6.5, 10.97, 0), v(1.26, 2.4, 1.46));
+   chimney.name = "Chimney smoke";
    chimney.tint = v(.087, .121, .177);
    chimney.params[2] = .4f + .48f * wind;
    list[n++] = chimney;

@@ -275,9 +275,15 @@ The host resolves Use with the aim in the ordered command. A guest opens supplie
 
 Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4910`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
 
+## Volume sampling
+
+The four ground mist banks take 3–8 samples per clipped ray at a target spacing of 1.8 m. The two porches use 4–8 samples at 1.5 m to keep detail in moving searchlight cones. Plumes and moonbeams keep eight fixed samples. Rebuild the Fieldwork SDK and Grenville shaders together.
+
+Open **F12 → View → Volume sampling** to select a named effect, adjust its sampling and compare it in play. **Show heatmap** isolates that effect and shows samples per ray on the blue-to-red scale. Close the panel to restore the lighting inspector. Sampling changes last for the session. **Reset** restores one effect and **Reset all** restores every effect. To ship new defaults, update [atmosphere.c](src/atmosphere.c).
+
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching Fieldwork source checkout. Use Fieldwork plugin ABI 69 with the lobby, prediction and animation helpers and shared F12 map APIs. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching Fieldwork source checkout. Use Fieldwork plugin ABI 70 with the lobby, prediction and animation helpers and shared F12 map APIs. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
 
 Set `-Dfieldwork=/path/to/Fieldwork` or the `FIELDWORK` environment variable to select a checkout. Otherwise the build tries an ignored `build/fieldwork` link, then the sibling `../Fieldwork` or `../fieldwork`. Linux prefers the uppercase spelling and macOS prefers lowercase.
 
