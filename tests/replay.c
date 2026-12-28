@@ -778,6 +778,15 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(!g->net && !g->sim->world && info.draws);
       App *scene = g->matchScene;
       REQUIRE(scene && scene != g);
+      if (!strcmp(mode, "host-dedicated"))
+      {
+         REQUIRE(vwr.frame && vwr.frame->players && !fw_player_host(vwr.frame->players));
+         REQUIRE(scene->sim->m.count == 1 && scene->sim->m.player[1].in);
+         REQUIRE(vwr.mode == FW_MATCH_EYES && fw_match_player_slot(vwr.frame, vwr.target) == 1);
+         puts("Dedicated replay follows the only participant");
+         fw_game_exit(game, 0);
+         return;
+      }
       static uint64_t shot;
       static V muzzle;
       unsigned particles = vwr.paused ? muzzle_particles(g, vwr) : 0;

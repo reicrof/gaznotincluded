@@ -1365,12 +1365,19 @@ bool test_window_capture(fw_game_window_t *window, bool enabled)
    return !enabled && fw_window_capture(window, false);
 }
 
+void shared_test_setup(fw_game_module_t *module);
 void replay_test_setup(fw_game_module_t *module, const char *scenario);
 int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *config, const fw_game_module_t *module, const void *launch)
 {
    mode = getenv("GREN_EDITOR_TEST");
    const char *replay = getenv("GREN_REPLAY_TEST");
    REQUIRE(getenv("XDG_DATA_HOME") && getenv("FW_TEST_OFFSCREEN"));
+   if (getenv("GREN_SHARED_TEST"))
+   {
+      fw_game_module_t shared = *module;
+      shared_test_setup(&shared);
+      return fw_game_run_on_display(display, config, &shared, launch);
+   }
    REQUIRE(replay || (mode && getenv("GREN_EDITOR_ROOT")));
    fw_game_module_t test = *module;
    test.editor_panel = observe_panel;

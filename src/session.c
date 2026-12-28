@@ -127,7 +127,9 @@ static void location(Wire *b, V *v3)
 }
 static float timer(Wire *b, float seconds)
 {
-   return number(b, (unsigned)roundf(clamp(seconds * 50, 0, 255)), 1) / 50.f;
+   // Zero means inactive. Do not cancel a short action at the rounding boundary.
+   unsigned ticks = seconds > 0 ? (unsigned)roundf(clamp(seconds * 50, 1, 255)) : 0;
+   return number(b, ticks, 1) / 50.f;
 }
 static void state(Wire *b, Match *m, int me)
 {
@@ -189,6 +191,8 @@ static void state(Wire *b, Match *m, int me)
       I(p->aim);
       I(p->walk);
       VALID((unsigned)p->sel < 5 && (unsigned)p->seat <= 2 && (unsigned)p->hold <= PROPS);
+      if (b->stream.bad)
+         return;
       if (i == me)
       {
          S(p->revision);
@@ -211,8 +215,20 @@ static void state(Wire *b, Match *m, int me)
       else
       {
          Gear *w = held(p);
-         I(w->type);
+         // Replicate only visible reload cues, never the ammunition counts.
+         _Static_assert(ITEMS <= 64, "Reserve the high two bits for reload appearance");
+         unsigned appearance = w->type;
+         if (p->load && w->type >= PISTOL && w->type <= FIELD)
+         {
+            bool more = w->type >= BENELLI && w->ammo + 1 < item[w->type].cap && w->shells > 1;
+            appearance |= (!!w->ammo << 6) | (more << 7);
+         }
+         appearance = number(b, appearance, 1);
+         w->type = appearance & 63;
+         w->ammo = (appearance >> 6) & 1;
+         w->shells = (appearance >> 7) * 2;
          VALID(w->type < ITEMS);
+         p->throwTime = timer(b, p->throwTime);
       }
    }
    if (!m->phase)
@@ -360,6 +376,7 @@ void close_net(App *g)
    if (g->net)
       fw_net_disconnect(g->net);
    g->net = NULL;
+   g->announcedRoom[0] = 0;
    g->guest = false;
    g->connected = false;
    fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_HOST);
@@ -376,7 +393,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e4910,
+       .protocol = 0x474e4911,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -409,7 +426,7 @@ bool network(App *g)
    }
    if (g->guest)
       fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_GUEST);
-   if (!fw_net_bind_game(g->game, g->net, match_version(g), gameplay_message))
+   if (!o->shared && !fw_net_bind_game(g->game, g->net, match_version(g), gameplay_message))
       fprintf(stderr, "Could not bind session recording\n");
    return true;
 }
@@ -654,6 +671,14 @@ void transmit(App *g)
 
 static void detach_attacks(App *g, int i);
 
+static void reset_guest_motion(Multiplayer *mp)
+{
+   mp->prediction = (Prediction){0};
+   mp->previous.valid = false;
+   memset(mp->actions, 0, sizeof mp->actions);
+   memset(mp->robots, 0, sizeof mp->robots);
+}
+
 static void snapshot(App *g, fw_net_message_t *e, int seat)
 {
    Multiplayer *mp = &g->mp;
@@ -665,6 +690,9 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
    Match next = {0};
    state(&w, &next, seat);
    if (!fw_net_done(w.stream) || seat < 1 || seat >= MAXP || !receives_frame(&next, seat))
+      return;
+   // Frames still in flight when F12 closed belong to the retired round.
+   if (g->opts.shared && next.run < g->sim->m.run)
       return;
    bool rebuild = next.run != g->sim->m.run || (next.phase == LOBBY) != (g->sim->m.phase == LOBBY);
    bool change = rebuild || !g->connected || seat != g->sim->me;
@@ -688,7 +716,7 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
       memset(g->sim->fx, 0, sizeof g->sim->fx);
       if (g->game)
          fw_decals_clear(g->game->level);
-      memset(&mp->prediction, 0, sizeof mp->prediction);
+      reset_guest_motion(mp);
       memset(mp->pages, 0, sizeof mp->pages);
       mp->outgoing = (Requests){0};
       mp->lastAvatar = mp->lastRole = -1;
@@ -719,29 +747,48 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
    mp->arrived = g->sim->now;
    mp->lastFrame = e->tick;
    mp->target = next;
-   if (!change && playing(g) && next.phase < WIN)
+   // Carry poses only across a continuous identity. Reset gait as well as
+   // position, or a replacement at the same spawn inherits the old stride.
+   bool continuous = !change && playing(g) && next.phase < WIN;
+   bool resetPose = true;
+   for (int i = 0; i < MAXP; i++)
    {
-      // Smooth only transforms. Apply ownership, inventory and damage immediately.
-      for (int i = 0; i < MAXP; i++)
+      const Player *a = &g->sim->m.player[i];
+      Player *b = &next.player[i];
+      if (continuous && a->in && b->in && a->generation == b->generation &&
+          a->seat == b->seat && !!a->hp == !!b->hp)
       {
-         Player *a = &g->sim->m.player[i], *b = &next.player[i];
-         if (a->in && b->in && a->generation == b->generation && a->seat == b->seat && !!a->hp == !!b->hp)
-         {
-            b->pos = a->pos;
-            b->yaw = a->yaw;
-            b->pitch = a->pitch;
-         }
+         b->pos = a->pos;
+         b->yaw = a->yaw;
+         b->pitch = a->pitch;
+         if (i == seat && b->hp)
+            resetPose = false;
       }
-      if (g->sim->m.wave == next.wave)
-         for (int i = 0; i < ENEMIES; i++)
-         {
-            Robot *a = &g->sim->m.enemy[i], *b = &next.enemy[i];
-            if (a->hp && b->hp && a->kind == b->kind)
-            {
-               b->pos = a->pos;
-               b->yaw = a->yaw;
-            }
-         }
+      else
+      {
+         g->sim->gait[i] = (Gait){.last = b->pos, .health = b->hp};
+         mp->actions[i] = (GuestActions){0};
+      }
+   }
+   if (resetPose)
+      g->sim->view = (ViewMotion){0};
+   for (int i = 0; i < ENEMIES; i++)
+   {
+      const Robot *a = &g->sim->m.enemy[i];
+      Robot *b = &next.enemy[i];
+      if (continuous && g->sim->m.wave == next.wave && a->hp && b->hp && a->kind == b->kind)
+      {
+         b->pos = a->pos;
+         b->yaw = a->yaw;
+      }
+      else
+      {
+         g->sim->gait[MAXP + i] = (Gait){.last = b->pos};
+         mp->robots[i] = (GuestRobotActions){0};
+      }
+   }
+   if (continuous)
+   {
       memcpy(next.prop, g->sim->m.prop, sizeof next.prop);
       memcpy(next.loot, g->sim->m.loot, sizeof next.loot);
       next.bike.pos = g->sim->m.bike.pos;
@@ -749,8 +796,6 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
       next.bike.pitch = g->sim->m.bike.pitch;
       next.bike.roll = g->sim->m.bike.roll;
    }
-   bool resetPose = change || !playing(g) || next.phase >= WIN || !next.player[seat].hp || !g->sim->m.player[seat].hp ||
-                    g->sim->m.player[seat].seat != next.player[seat].seat;
    g->sim->m = next;
    if (next.phase)
    {
@@ -791,7 +836,7 @@ static void request(Wire *w, Request *r)
 {
    r->run = number(w, r->run, 4);
    r->id = number(w, r->id, 4);
-   r->lobby = number(w, r->lobby, 1);
+   r->context = number(w, r->context, 1);
    command(w, &r->cmd);
 }
 // Exclude chat, discovery, rejected frames and outbound cosmetics. Both
@@ -813,7 +858,7 @@ bool gameplay_message(const fw_net_message_t *event)
    {
       Request r = {0};
       request(&w, &r);
-      if (!r.id || event->data[8] > 1)
+      if (!r.id || r.context > REQUEST_RESULTS || (r.context == REQUEST_RESULTS && r.cmd.actions != READY))
          return false;
    }
    return fw_net_done(w.stream);
@@ -836,7 +881,11 @@ static Request pop_request(Requests *q)
 }
 static bool current(App *g, Request r)
 {
-   return r.run == g->sim->m.run && (r.lobby ? g->sim->m.phase == LOBBY : playing(g));
+   if (r.run != g->sim->m.run)
+      return false;
+   if (r.context == REQUEST_RESULTS)
+      return g->sim->m.phase >= WIN && ready_votes(g);
+   return r.context == REQUEST_LOBBY ? g->sim->m.phase == LOBBY : playing(g);
 }
 static void host_command(App *g, int i, fw_net_message_t *e)
 {
@@ -881,7 +930,9 @@ static void apply_command(App *g, int i)
       Request r = pop_request(q);
       if (!current(g, r))
          continue;
-      if (r.lobby)
+      if (r.context == REQUEST_RESULTS)
+         c->actions = READY;
+      else if (r.context == REQUEST_LOBBY)
          *c = (Cmd){.role = r.cmd.role, .avatar = r.cmd.avatar, .actions = r.cmd.actions & READY};
       else
       {
@@ -998,7 +1049,7 @@ static void observe(App *g, int i)
       puts("");
    }
 }
-void receive(App *g)
+static void poll_session(App *g, bool editing)
 {
    if (!g->net)
       return;
@@ -1014,6 +1065,11 @@ void receive(App *g)
    int i;
    while (fw_players_poll(g->net, &g->sim->players, &e, &i))
    {
+      // Consume stale traffic while the simulation is frozen. Roster events
+      // still use the normal join, leave and reservation paths.
+      if (editing && (e.kind == FW_NET_SNAPSHOT || e.kind == FW_NET_INPUT ||
+                      e.kind == FW_NET_DATAGRAM || e.kind == FW_NET_EVENT))
+         continue;
       if (g->guest)
       {
          switch (e.kind)
@@ -1045,10 +1101,10 @@ void receive(App *g)
             case FW_NET_LOST:
             case FW_NET_LEFT:
                g->connected = false;
-               mp->prediction = (Prediction){0};
+               reset_guest_motion(mp);
                mp->outgoing = (Requests){0};
                g->sim->local.actions = g->sim->local.buy = g->sim->local.slot = 0;
-               memset(g->sim->buttons, 0, sizeof g->sim->buttons);
+               clear_controls(g, false);
                message(g, "Connection interrupted. Reconnecting...");
                break;
             default:
@@ -1076,12 +1132,21 @@ void receive(App *g)
    for (i = 0; i < MAXP; i++)
       if (fw_player_connected(&g->sim->players, i))
       {
-         if (!g->guest && g->sim->m.player[i].in)
+         if (!editing && !g->guest && g->sim->m.player[i].in)
             apply_command(g, i);
          if (mp->path[i] == FW_NET_PATH_NONE || g->sim->now % 30 == 0)
             observe(g, i);
       }
    fw_net_stats_t stats = fw_net_session_stats(g->net);
+   if (dedicated(g) && stats.listing == FW_NET_LISTED)
+   {
+      const char *code = fw_net_room_name(g->net);
+      if (*code && strcmp(code, g->announcedRoom))
+      {
+         snprintf(g->announcedRoom, sizeof g->announcedRoom, "%s", code);
+         printf("Room code: %s\n  ./grenville --join %s\n", code, code);
+      }
+   }
    if (stats.state == FW_NET_FAILED)
    {
       fprintf(stderr, "Session failed: %s\n", stats.reason);
@@ -1092,6 +1157,28 @@ void receive(App *g)
       go(g, HOME);
       if (g->opts.headless)
          fw_game_exit(g->game, 2);
+   }
+}
+
+void receive(App *g)
+{
+   poll_session(g, false);
+}
+
+void maintain_session(fw_game_t *game, bool restarted)
+{
+   App *g = game->state;
+   if (!restarted)
+   {
+      poll_session(g, true);
+      return;
+   }
+   if (g->net && !g->guest)
+   {
+      update_lock(g);
+      // Publish immediately on a fresh, monotonic snapshot tick.
+      g->sim->now += SEND_INTERVAL - g->sim->now % SEND_INTERVAL;
+      transmit(g);
    }
 }
 
@@ -1135,10 +1222,14 @@ void send_cmd(App *g, Cmd c)
    Multiplayer *mp = &g->mp;
    Requests *q = &mp->outgoing;
    bool lobby = g->sim->m.phase == LOBBY;
+   bool results = g->sim->m.phase >= WIN;
+   if (results)
+      c = (Cmd){.actions = c.actions & READY};
    bool changed = lobby && (c.role != mp->lastRole || c.avatar != mp->lastAvatar);
    if (changed || c.actions || c.slot || c.buy)
    {
-      Request r = {g->sim->m.run, ++mp->requestId, lobby, c};
+      uint8_t context = lobby ? REQUEST_LOBBY : results ? REQUEST_RESULTS : REQUEST_PLAY;
+      Request r = {g->sim->m.run, ++mp->requestId, context, c};
       if (enqueue(q, r))
       {
          mp->lastRole = c.role;
@@ -1224,6 +1315,11 @@ static bool check_wire(App *g)
    m.lastBuyer = 8;
    m.lastItem = HEAL;
    m.player[1].revision = 700;
+   m.player[2].load = .8f;
+   m.player[2].gear[0].ammo = 5;
+   m.player[3].throwTime = .36f;
+   m.player[4].gear[0] = (Gear){.type = BENELLI, .ammo = 2, .shells = 7};
+   m.player[4].load = .007f;
    // Late join during an outage. The host supplies the original edge tick.
    fw_net_message_t msg = {.tick = 100};
    m.shotPages = 255;
@@ -1250,6 +1346,9 @@ static bool check_wire(App *g)
        self(g)->revision == 700);
    VERIFY(g->sim->m.enemy[39].rest == 1.32f && g->sim->m.enemy[39].pos.z == -36 && self(g)->gear[4].type == AK);
    VERIFY(!g->sim->m.player[2].gear[4].type && held(g->sim->m.player + 2)->type == PISTOL);
+   VERIFY(held(&g->sim->m.player[2])->ammo == 1 && m.player[2].gear[0].ammo == 5);
+   VERIFY(g->sim->m.player[3].throwTime == .36f && !held(&g->sim->m.player[3])->ammo);
+   VERIFY(g->sim->m.player[4].load > 0 && held(&g->sim->m.player[4])->shells == 2);
    Round rounds[SHOTS_PER_PAGE];
    for (int j = 0; j < SHOTS_PER_PAGE; ++j)
       rounds[j] = (Round){.serial = j + 1, .dir = {0, 0, -1}, .left = 50, .gun = PISTOL, .owner = 1};
@@ -1450,11 +1549,15 @@ static bool check_wire(App *g)
    VERIFY(g->sim->pawn[9].value == seat.value && links && !links->active);
    m.player[9].in = 1;
    m.player[9].generation++;
+   g->sim->gait[9].speed = 4;
+   g->mp.actions[9].reload.active = true;
    msg.tick++;
    msg.size = pack_frame(&m, 1, 0, true, msg.data);
    snapshot(g, &msg, 1);
    links = player_links(g, 9);
    VERIFY(!fw_entity_lookup(g->reg, seat).object && links && links->active);
+   VERIFY(!g->sim->gait[9].speed && !g->mp.actions[9].reload.active);
+   VERIFY(!len(sub(g->sim->gait[9].last, g->sim->m.player[9].pos)));
    VERIFY(g->sim->atv.value == bike.value);
    m.run++;
    m.power = POWER_MAINS;
@@ -1497,6 +1600,36 @@ static bool check_wire(App *g)
    retire_player(g, 9);
    retire_player(g, 9);
    VERIFY(!g->sim->pawn[9].value && !fw_entity_lookup(g->reg, seat).object);
+
+   // A delayed results vote must neither start the next game nor apply
+   // the previous game's queued actions. No human means no automatic start.
+   g->guest = false;
+   g->opts.shared = g->opts.host = g->opts.headless = true;
+   VERIFY(fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_HOST));
+   Match *room = &g->sim->m;
+   room->player[0] = (Player){0};
+   VERIFY(!crew_lobby(g, true).start);
+   g->sim->players.roster.slots[2] = (fw_player_t){.id = 3, .slot = 2};
+   g->sim->players.roster.slots[3] = (fw_player_t){.id = 4, .slot = 3};
+   Request vote = {.run = room->run, .id = 1, .context = REQUEST_RESULTS, .cmd.actions = READY};
+   data = (Wire){{input.data, sizeof input.data, 0, false}, false};
+   request(&data, &vote);
+   input.size = data.stream.pos;
+   VERIFY(gameplay_message(&input));
+   host_command(g, 2, &input);
+   apply_command(g, 2);
+   VERIFY(g->sim->cmd[2].actions == READY);
+   g->sim->oldphase = room->phase;
+   simulate(g);
+   VERIFY(room->player[2].ready && room->phase == ENDED && !crew_lobby(g, false).start);
+   g->sim->players.roster.slots[3].flags = FW_PLAYER_RESERVED;
+   VERIFY(crew_lobby(g, false).start);
+   room->phase = LOBBY;
+   VERIFY(!current(g, vote));
+   vote.context = REQUEST_LOBBY;
+   VERIFY(current(g, vote));
+   room->phase = PREP;
+   VERIFY(!current(g, vote));
 #undef VERIFY
    return true;
 }

@@ -3,6 +3,11 @@
 #include <fieldwork/features.h>
 #include <fieldwork/game.h>
 #include <fieldwork/network.h>
+#include <fieldwork/lobby.h>
+#include <fieldwork/map_file.h>
+#if FW_HAS_COLLABORATION
+#include <fieldwork/collaboration.h>
+#endif
 #include <fieldwork/ragdoll.h>
 
 #if !FW_GAME_INPUT_INJECTION || !FW_GAME_MANAGED_MATCHES || !FW_HAS_NETWORK || !FW_HAS_MATCHES || \
@@ -14,6 +19,27 @@ int main(void)
 {
    fw_game_t *volatile game = NULL;
    fw_match_version_t version = {1, 1, 1, 1};
+   fw_net_animation_t clock = {0};
+   fw_net_animation_tick(&clock, .5f, 1, false);
+   if (fw_net_animation_sample(&clock, .5f) != .5f)
+      return 1;
+   fw_net_animation_timer(&clock, .5f, 1, FW_NET_TIMER_REMAINING);
+   float orientation[4] = {0, 0, 0, 1};
+   fw_net_lerp_rotation(orientation, orientation, orientation, .5f);
+   if (fw_net_animation_seconds(&clock, 1) != .5f || !fw_net_prediction_window(0, 1, 2, 2).valid)
+      return 1;
+   fw_players_t players;
+   if (!fw_players_init(&players, 1, FW_PLAYERS_HOST) ||
+       !fw_lobby_evaluate(&(fw_lobby_t){0}, &players, true).start)
+      return 1;
+#if FW_HAS_COLLABORATION
+   if (game)
+   {
+      size_t n = 0;
+      const void *bytes = fw_editor_map_data(game, &n);
+      fw_map_file_close(fw_map_file_decode(bytes, n, (fw_component_catalog_t){0}));
+   }
+#endif
    if (game)
       return fw_game_add_gameplay_revision(game, 1) && fw_ragdoll_activate(NULL, NULL, NULL, 0, 0, NULL) &&
              fw_physics_radial_impulse(NULL, (fw_radial_impulse_t){0}) &&

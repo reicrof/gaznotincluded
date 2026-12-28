@@ -2,6 +2,10 @@
 
 Internal Fieldwork playtest for macOS with Metal and Linux x86-64 with Vulkan. From the source checkout, run `zig build run` to open the menu or `zig build solo` to spawn as Support. In the extracted package, run `./grenville` or `./grenville --solo` from the Grenville folder. Keep the executable, shaders and assets together. The game uses the Fieldwork preference directory for local settings.
 
+Run `./grenville -h` or `zig build run -- --help` to list launch options.
+
+Grenville runs physics on a worker thread by default. Existing commands with `--threaded` still work. Use `--single-threaded` for diagnostics. Shared F12 sessions always use the worker.
+
 ## First run
 
 The home menu appears before the characters load. You can open Settings or Play solo immediately. The ready room and wardrobe show each survivor as it becomes available. If you select **Start run** early, the game waits for the remaining characters and starts automatically. Leave the room to cancel.
@@ -36,9 +40,48 @@ Use `./grenville --solo --rewind` to enable rewind for a solo run. Live rooms ne
 - Open **F12**, then press **Tab** to enter the timeline. Drag the ruler, scroll to zoom, use **Left** and **Right** to step, or press **Space** or **K** to play and pause. At the newest tick, stepping forward advances the simulation. **Tab** returns to inspection. **F12** resumes at the selected tick. Moving a physical body also discards later ticks.
 - Rewind and F12 end the current manual recording. Automatic history starts a new segment when play resumes. Rewind uses 36 MiB. Fieldwork shares the remaining 108 MiB between the visual recording and private history. Busy scenes can retain fewer ticks.
 
+## Shared F12 playtests
+
+Use matching Debug builds of Grenville and Fieldwork. In a live game the SDK enables the F12 key in Debug builds. Run the **game** on each machine. A standalone editor can join as an extra author but has no running match to resume.
+
+For a local two-player check, build the SDK and tools, then set up a temporary map and a separate identity for each player. Run these commands from the Grenville checkout with the current Fieldwork checkout alongside it.
+
+```sh
+(cd ../Fieldwork && zig build -j4 -Dsample=false -Doptimize=Debug fieldwork shared-f12)
+zig build -j4 -Dfieldwork=../Fieldwork -Doptimize=Debug
+team="$(mktemp -d)"
+cp maps/grenville.glb "$team/lodge.glb"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+  -pkeyopt ec_param_enc:named_curve -nodes -days 1 -subj /CN=localhost \
+  -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+  -keyout "$team/key.pem" -out "$team/cert.pem"
+../Fieldwork/zig-out/tools/bin/fieldwork-f12 init "$team" "$team/lodge.glb" 45240 \
+  "$team/cert.pem" "$team/key.pem" host:host player:guest
+bin="$PWD/zig-out/bin/grenville"
+FW_F12_SERVER="$team/server.f12" "$bin" --dedicated --loopback \
+  --port 45241 --cert "$team/cert.pem" --key "$team/key.pem" &
+server=$!
+```
+
+When the server reports **Grenville loaded**, run the clients in the same shell.
+
+```sh
+FW_SHARED_F12="$team/host.f12" "$bin" --connect 127.0.0.1 --port 45241 --ca "$team/cert.pem" &
+FW_SHARED_F12="$team/guest.f12" "$bin" --connect 127.0.0.1 --port 45241 --ca "$team/cert.pem" &
+```
+
+1. Wait for both players to join. The host presses **F12** in the room or during a match. Both players can navigate and edit independently.
+2. Move a dining set or a hall light. The changes appear in both views. Press **F12** again on the host, then choose **P** to play the draft without saving, **S** to save the server copy and play, or **Esc** to keep editing.
+3. A successful play starts a fresh round with the connected players. Returning to F12 brings back the draft. If Grenville rejects the layout, correct it or undo the edit and try again. Playtest sessions keep recording, rewind and personal lighting overrides off so that every participant uses the same authored revision.
+4. Close the clients, then run `kill "$server"` in that shell when you are done. Unsaved changes live only on the server.
+
+For LAN play, use a certificate covering the server address, pass the server address to the editor tool with `--bind` and `--host`, and set `--name` to the certificate name. Omit `--loopback` from the game server. Give each client its own participant file and the public CA certificate. Update line two of that file to the client-local CA path. Use the LAN address for `--connect` and the local CA path for `--ca`. Keep the server configuration and private key on the host.
+
+Run `FW_TEST_OFFSCREEN=1 zig build -j4 -Dfieldwork=../Fieldwork -Doptimize=Debug test-shared` after building the tools to check the ready vote, stationary camera during a local and remote reload, cancellation, invalid placement recovery, unsaved restarts and a save on a disposable copy. The test uses two offscreen game clients and one headless server.
+
 ## Tune the lodge lighting
 
-Start a solo game and press **F12**. Solo play pauses while you edit. In multiplayer the room stays live and other players keep their own lighting. Hold the right mouse button to look around, use WASD to fly, and use Q to descend. Space raises the camera when the timeline is hidden and toggles playback when it is visible.
+Outside shared playtests, start a solo game and press **F12**. Solo play pauses while you edit. In ordinary multiplayer the room stays live and other players keep their own lighting. Hold the right mouse button to look around, use WASD to fly, and use Q to descend. Space raises the camera when the timeline is hidden and toggles playback when it is visible.
 
 1. Open **Lighting → Room** in the right dock. Drag **Powered** or **Blackout** to adjust the ambient brightness. The preview switches to the state you edit. **Game** follows the match, and **On** and **Off** let you compare the two states without changing electricity or spending cores.
 2. Tune **Moonlight** and **Fog density** for both states. The fog color sliders apply to the state shown in the preview. Scroll over a slider for fine adjustments.
@@ -114,6 +157,10 @@ Aim at the front or rear seat to board. The driver steers, and the rear passenge
 
 Use **Host a room**, then share the code shown in the ready room. Guests choose **Join with code**, enter the code and select **Ready**. The host starts when everyone is ready. All players must run the same build. The existing Fieldwork RoomDirectory and transport handle discovery, NAT traversal and relay. Internet rooms depend on the configured directory being reachable. The game does not start a directory or change the service. The host plays and owns the simulation. There is no host migration.
 
+Run `./grenville --dedicated` to host without a window or a local player. Once the directory lists the room, the terminal prints its code and a `./grenville --join CODE` command to share with friends. Direct servers using `--cert` and `--key` skip the directory and use `--connect HOST` instead.
+
+The server reserves the control seat, leaving nine spots for players. In both ordinary and shared F12 rooms, a run starts when at least one human is connected and everyone has selected **Ready**. Players can cancel before the last vote. At results, everyone selects **Return to lobby** for another run. An empty server waits in the lobby. Scripted co-op tests and playtests still control a playing host.
+
 For an existing direct server certificate setup, run `zig build run -- --host --cert /path/cert.pem --key /path/key.pem --port 42000`. On each guest run `zig build run -- --connect HOST --ca /path/ca.pem --port 42000` with a hostname or address covered by that certificate. Keep the host key private.
 
 To test relay routing, run `zig build run -- --join CODE --relay --net-stats` with the host’s actual code. The console reports the path Fieldwork established for each peer. Leave out `--relay` for normal room-code routing. Everyone needs the updated game because the network protocol changed.
@@ -128,9 +175,18 @@ Leave the client open through a network interruption. Fieldwork retries automati
 
 Guests see movement, aiming, recoil and muzzle flashes locally. The host determines impacts, health, inventory, purchases and revives. The guest replays unacknowledged movement for up to 300 ms and blends small corrections. The movement estimate clips against the fixed lodge. Moving furniture, ramps and vehicle contacts can still cause corrections when the host resolves them.
 
-The game sends a sequenced movement sample each tick. Reliable requests carry individual actions, including trigger presses, item use, purchases and lobby changes. The host checks each request against the current run and processes queued actions in order. It stops applying a guest’s held controls after 15 ticks without fresh input.
+The game sends a sequenced movement sample each tick. Reliable requests carry individual actions, including trigger presses, item use, purchases and lobby changes. The host checks each request against the current run and phase before applying it. A delayed vote to leave results cannot mark a player ready for the next run. It stops applying a guest’s held controls after 15 ticks without fresh input.
 
-Every three ticks the host publishes a complete player and robot update for each guest, with that guest’s inventory. Separate updates carry furniture, dropped items and active smoke or fire. Each group refreshes on change and at least every 15 ticks during play. Guests discard out-of-order updates and clear predictions on run changes.
+Every three ticks the host publishes a complete player and robot update for each guest, with that guest’s inventory. Separate updates carry furniture, dropped items and active smoke or fire. Each group refreshes on change and at least every 15 ticks during play. Guests discard out-of-order updates and clear predictions on run changes. Remote reloads convey the visible magazine and shell animation cues while ammunition counts remain private. The largest uncompressed snapshot uses 1,013 of 1,024 bytes. Run the full-roster check in `zig build test` after changing the wire format.
+
+#### Preventing guest jitter
+
+- A resting capsule can settle below its nominal height or slightly inside a wall. Predict only the requested displacement from the confirmed pose. Forcing it back to an ideal contact on each tick makes the camera bounce as the host corrects it.
+- During a stall, replay at most the first 18 pending inputs. Sliding that window forward can apply a later turn or stop at the wrong position. If input history wraps, resume from the next complete host pose.
+- Keep received timers intact. Advance Fieldwork animation clocks at the fixed tick rate and sample them with the render fraction. The hands, weapon and progress bar share one reload phase. The same rule keeps a robot’s windup aligned with the warning bar. The display can lead the last confirmation by up to 100 ms. Only the host completes an action.
+- Keep player identities, inventory, damage and purchases discrete. Reset presentation history on a new occupant, respawn, seat transition, reconnect or map change. Sample the vehicle and its passengers together. Keep the local look direction responsive.
+
+`zig build test` covers stationary contact, input history wrap, all twelve firearms, irregular update timing, seat changes, reused player slots and robot windups. Use `test-shared` for two offscreen views of the same reload and `test-network -- 9 --impaired --threaded` for packet loss and reordering.
 
 Use `--net-stats` to log round-trip time, jitter, bytes transferred and sampled queue depth. On a guest, `ack` is the mean delay from sending movement to receiving a host acknowledgment. `age` and `maxGap` measure ticks since the last update and the longest gap between updates. `maxCorrection` measures blended position corrections in metres. `snaps` counts larger position adjustments, including test teleports.
 
@@ -221,7 +277,7 @@ Co-op still sends each guest a tailored snapshot every three ticks. All peers ne
 
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching Fieldwork source checkout. The Linux build has been tested with Fieldwork ABI 63. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching Fieldwork source checkout. Use Fieldwork plugin ABI 69 with the lobby, prediction and animation helpers and shared F12 map APIs. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
 
 Set `-Dfieldwork=/path/to/Fieldwork` or the `FIELDWORK` environment variable to select a checkout. Otherwise the build tries an ignored `build/fieldwork` link, then the sibling `../Fieldwork` or `../fieldwork`. Linux prefers the uppercase spelling and macOS prefers lowercase.
 

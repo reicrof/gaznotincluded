@@ -27,7 +27,7 @@ static bool lodge_acoustics(App *g)
 {
    fw_acoustics_t rooms;
    char path[4096], local[4096] = {0};
-   bool author = g->lighting.source[0] != 0;
+   bool author = !strncmp(lodge_file(), "map-source/", 11);
    if (!fw_game_asset_path(author ? "map-source/grenville.rooms" : "maps/grenville.rooms", path, sizeof path))
       return false;
    if (!author && !g->opts.headless)

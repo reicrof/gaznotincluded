@@ -14,7 +14,7 @@ trap cleanup EXIT
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
  -keyout "$certs/key.pem" -out "$certs/cert.pem"
-common=(--headless --autoplay --clients "$clients" --port 45382)
+common=(--headless --threaded --autoplay --clients "$clients" --port 45382)
 ./grenville "${common[@]}" --host --history-base "$certs/host-match" --cert "$certs/cert.pem" --key "$certs/key.pem" &
 host=$!
 sleep .3

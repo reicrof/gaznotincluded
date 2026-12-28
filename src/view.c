@@ -73,7 +73,6 @@ float view_fov(App *g)
 }
 fw_camera_t camera(const fw_game_t *game, float alpha)
 {
-   (void)alpha;
    App *g = game->state;
    Player *p = self(g);
    if (g->opts.characters)
@@ -88,10 +87,13 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
    if (!g->sim->m.phase)
       return (fw_camera_t){
           .eye = {3, 6.6, 32}, .yaw = -.47 + .04 * sinf(g->sim->time * .13), .pitch = .042, .vertical_fov = 1.055};
+   // Interpolate guest translation between fixed ticks. Keep look input
+   // immediate and never feed the interpolated position back to prediction.
+   Player shown = display_player(g, g->sim->me, alpha);
    // Aim through the same angles used by weapons(), including guest input
    // quantization and the limits on a passenger's firing arc.
    return (fw_camera_t){
-       .eye = eye(p),
+       .eye = eye(&shown),
        .yaw = p->aim ? p->yaw : g->sim->yaw,
        .pitch = p->aim ? p->pitch : g->sim->pitch,
        .vertical_fov = view_fov(g)};
@@ -269,6 +271,17 @@ static void loose(Models *m, Stage *s, int id, V p, float yaw, float scale)
    else if (id <= APPLE)
       mesh(m, id == APPLE ? 32 : id == SMOKE ? 34 : 33, basis(p, mul(v(.14, .2, .14), scale), yaw));
 }
+// Live edits use the GLB identity, even after a rename. Do not write preview
+// poses into physics, network snapshots or the paused match.
+static const float *preview_pose(const fw_map_asset_t *map, fw_authored_id_t id)
+{
+   if (map)
+      for (const fw_map_marker_t *m = fw_map_markers(map); m; m = m->next)
+         if (m->uid.high == id.high && m->uid.low == id.low)
+            return m->transform;
+   return NULL;
+}
+
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
@@ -341,19 +354,22 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    {
       const Furniture *o = g->sim->furn + i;
       models.owner = o->id;
-      Pose p = m->prop[i];
+      Pose p = display_prop(g, i, ctx->alpha);
       // F12 can translate a body on the current tick without publishing
       // another physics result. Draw that edit without writing the world.
       if (timeline)
          p.pos = fw_entity_position(g->reg, o->id);
       V d = o->size;
+      const float *t = preview_pose(ctx->editor_map, g->map->propIds[i]);
+      if (t)
+         p.pos = v(t[12], t[13], t[14]);
       if (o->kind == LOG)
       {
          s->owners[s->n] = o->id;
          s->box[s->n++] = (fw_instance_t){
              .center = p.pos,
-             .size = d,
-             .yaw = 2 * atan2f(p.q[1], p.q[3]),
+             .size = t ? v(len(v(t[0], t[1], t[2])), len(v(t[4], t[5], t[6])), len(v(t[8], t[9], t[10]))) : d,
+             .yaw = t ? atan2f(-t[2], t[0]) : 2 * atan2f(p.q[1], p.q[3]),
              .tint = {.17, .09, .036},
              .tile = FW_CONCRETE};
          continue;
@@ -361,7 +377,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       mesh(
           &models,
           ((int[]){18, 19, 20, 21, 23, 24, 25, 29})[o->kind],
-          (Pose3){p.pos, axis(p, v(d.x, 0, 0)), axis(p, up(d.y)), axis(p, v(0, 0, d.z)), {0}});
+          t ? (Pose3){p.pos, v(t[0], t[1], t[2]), v(t[4], t[5], t[6]), v(t[8], t[9], t[10]), {0}}
+            : (Pose3){p.pos, axis(p, v(d.x, 0, 0)), axis(p, up(d.y)), axis(p, v(0, 0, d.z)), {0}});
    }
    float flicker = 1;
    if (lit && !g->lighting.open && m->phase && m->ticks >= 252 && m->ticks < 300)
@@ -370,6 +387,9 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    for (int i = 0; i < LAMP_COUNT; i++)
    {
       sources[i] = lighting_source(g, i);
+      const float *t = preview_pose(ctx->editor_map, g->lighting.rig.lampIds[i]);
+      if (t)
+         sources[i].position = v(t[12], t[13], t[14]);
       if (sources[i].intensity > 0)
          s->lamp[s->l++] = lighting_lamp(g, i, sources[i], flicker);
    }
@@ -380,7 +400,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    }
    searchlights(s, g, lit, flicker);
    models.owner = g->sim->atv;
-   const Quad *q = &m->bike;
+   Quad vehicle = display_bike(g, ctx->alpha);
+   const Quad *q = &vehicle;
    V nose = add(mul(forward(q->yaw), cosf(q->pitch)), up(sinf(q->pitch)));
    V axle = right(q->yaw);
    V across = add(mul(axle, cosf(q->roll)), mul(cross(axle, nose), sinf(q->roll)));
@@ -403,7 +424,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    {
       for (int i = 0; i < MAXP; i++)
       {
-         const Player *p = m->player + i;
+         Player actor = display_player(g, i, ctx->alpha);
+         const Player *p = &actor;
          if (!p->in)
             continue;
          if (p->hp && p->role == ENGINEER)
@@ -431,7 +453,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       }
       for (int i = 0; i < ENEMIES; i++)
       {
-         const Robot *r = m->enemy + i;
+         Robot robot = display_robot(g, i, ctx->alpha);
+         const Robot *r = &robot;
          if (!r->hp)
             continue;
          models.owner = g->sim->botId[i];
@@ -468,7 +491,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
             V lens = add(gun, mul(ahead, .28f));
             cube(s, lens, size3(.092f + .043f * charge), mul(c, .4f + 2 * charge), -r->yaw);
             if (r->timer > 0)
-               beam(s, lens, m->player[r->target].pos, .012f + .019f * charge, mul(c, .37f + charge));
+               beam(s, lens, display_player(g, r->target, ctx->alpha).pos, .012f + .019f * charge,
+                    mul(c, .37f + charge));
          }
          if (r->kind == BOMB)
          {
@@ -546,13 +570,14 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          int id = drop->gear.type;
          if (!id)
             continue;
+         V pos = display_drop(g, i, ctx->alpha);
          models.owner = g->sim->pool.drops[i];
          int first = s->n;
          if (id <= AXE)
          {
             // Rest weapons on their side, centred on the shared pickup point.
             float length = id == AXE ? .76f : item[id].length;
-            Pose3 gun = basis(add(drop->pos, up(-.038f)), size3(length), i * 2.4f + .84f);
+            Pose3 gun = basis(add(pos, up(-.038f)), size3(length), i * 2.4f + .84f);
             V x = gun.x;
             gun.x = gun.y;
             gun.y = mul(x, -1);
@@ -560,7 +585,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
             firearm(&models, id, gun, 0, 0);
          }
          else
-            loose(&models, s, id, add(drop->pos, up(.12)), g->sim->time * .93 + i, .78);
+            loose(&models, s, id, add(pos, up(.12)), g->sim->time * .93 + i, .78);
          own_boxes(s, first, models.owner);
       }
    }

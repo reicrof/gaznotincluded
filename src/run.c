@@ -18,11 +18,13 @@ void lobby(App *g)
    Match *m = &g->sim->m;
    memcpy(old, m->player, sizeof old);
    unsigned id = m->run;
+   // The viewer replays the recorded control seat, regardless of its own display.
+   bool controlOnly = g->opts.hostViewer ? !old[0].joined : dedicated(g);
    *m = (Match){.waves = g->sim->local.waves, .run = id, .debug = m->debug};
    for (int i = 0; i < MAXP; i++)
    {
       const fw_player_t *player = fw_player_at(&g->sim->players.roster, i);
-      if (!player || (player->flags & FW_PLAYER_RESERVED))
+      if ((!i && controlOnly) || !player || (player->flags & FW_PLAYER_RESERVED))
          continue;
       bool local = player->id == g->sim->players.local;
       m->player[i] = (Player){.in = 1, .joined = 1,
@@ -99,9 +101,9 @@ bool arrive(App *g, int i, bool returning)
    g->sim->cmd[i] = (Cmd){.role = p->role, .avatar = p->avatar};
    return true;
 }
-void start(App *g)
+// This part can run on an unpublished level with no live transport, audio or UI.
+bool build_round(App *g, fw_alloc_t *level)
 {
-   reset_cues(g);
    Match *m = &g->sim->m;
    Player roster[MAXP];
    memcpy(roster, m->player, sizeof roster);
@@ -116,9 +118,10 @@ void start(App *g)
    *m = (Match){
        .phase = PREP, .waves = m->waves, .debug = m->debug, .run = m->run + 1, .clock = 3600, .bike.pos = {0, .56, 21}};
    g->sim->lastSpawn = 0;
+   memset(g->sim->host.continuous, 0, sizeof g->sim->host.continuous);
    memset(g->sim->round, 0, sizeof g->sim->round);
    memset(g->sim->fx, 0, sizeof g->sim->fx);
-   fw_decals_clear(g->game->level);
+   fw_decals_clear(level);
    for (int i = 0; i < MAXP; i++)
       if (roster[i].in)
       {
@@ -133,12 +136,13 @@ void start(App *g)
    update_lock(g);
    grid_sync(g);
    build_lodge(g, m->count);
-   if (!reset_world(g))
-   {
-      lobby(g);
-      message(g, "Could not create the match");
-      return;
-   }
+   return build_world(g, level);
+}
+
+void publish_round(App *g)
+{
+   Match *m = &g->sim->m;
+   reset_cues(g);
    fw_game_match_begin(g->game, match_version(g));
    mark_objective(g);
    for (int i = 0; i < MAXP; ++i)
@@ -149,6 +153,17 @@ void start(App *g)
          drop_item(g, equip(i), v(-4 + (i - 1) % 6 * 1.25, 1.12, -4 - (i - 1) / 6 * 1.45), ZERO, -1, false);
    fw_game_reset_timing(g->game);
 }
+void start(App *g)
+{
+   if (!build_round(g, g->game->level))
+   {
+      lobby(g);
+      message(g, "Could not create the match");
+      return;
+   }
+   publish_round(g);
+}
+
 void begin_wave(App *g)
 {
    Match *m = &g->sim->m;
@@ -352,13 +367,46 @@ static void debug_command(App *g)
          break;
    }
 }
+// Match already stores the replicated votes and phase. Project them onto
+// Fieldwork identities without a second copy in checkpoints or on the wire.
+fw_lobby_status_t crew_lobby(const App *g, bool start_requested)
+{
+   const Simulation *s = g->sim;
+   fw_lobby_t room = {0};
+   for (int i = 0; i < MAXP; ++i)
+   {
+      const fw_player_t *player = fw_player_at(&s->players.roster, i);
+      if (!player)
+         continue;
+      const Player *p = &s->m.player[i];
+      // Exclude the headless control seat and nonparticipants watching results.
+      if (!p->in)
+         room.spectators[i] = player->id;
+      else if (p->ready)
+         room.ready[i] = player->id;
+   }
+   return fw_lobby_evaluate(&room, &s->players, start_requested);
+}
+
+static bool crew_ready(App *g, bool results)
+{
+   for (int i = 1; i < MAXP; ++i)
+   {
+      Player *p = &g->sim->m.player[i];
+      if (p->in && !p->bot && (g->sim->cmd[i].actions & READY))
+         p->ready = !p->ready;
+   }
+   fw_lobby_status_t room = crew_lobby(g, g->sim->cmd[0].actions & GO);
+   // An empty dedicated room can leave results, but never start a match.
+   return room.start || (results && !room.players);
+}
+
 void simulate(App *g)
 {
    Match *m = &g->sim->m;
    Cmd *h = g->sim->cmd;
    if (m->phase == LOBBY)
    {
-      bool ready = true;
       for (int i = 0; i < MAXP; i++)
          if (m->player[i].in)
          {
@@ -372,10 +420,6 @@ void simulate(App *g)
                p->avatar = c->avatar;
                name_player(g, i);
             }
-            if (c->actions & READY)
-               p->ready = !p->ready;
-            if (i && !p->ready)
-               ready = false;
          }
       m->waves = clamp(h->waves, 1, 20);
       int room = fw_players_available(&g->sim->players);
@@ -389,12 +433,8 @@ void simulate(App *g)
          m->bots = bots;
          for (int i = 1; i < MAXP; i++)
             m->player[i].ready = 0;
-         ready = true;
-         for (int i = 1; i < MAXP; i++)
-            if (m->player[i].in)
-               ready = false;
       }
-      if (ready && (h->actions & GO))
+      if (crew_ready(g, false))
          start(g);
    }
    else if (playing(g) && (h->actions & STOP))
@@ -450,7 +490,7 @@ void simulate(App *g)
          }
       }
    }
-   else if (h->actions & STOP)
+   else if ((h->actions & STOP) || (ready_votes(g) && crew_ready(g, true)))
    {
       fw_game_match_end_review(g->game);
       lobby(g);
@@ -461,6 +501,7 @@ void simulate(App *g)
       for (int i = 0; i < MAXP; i++)
       {
          Player *p = m->player + i;
+         p->ready = 0;
          p->throwTime = p->load = p->charge = p->hold = 0;
       }
       mark_objective(g);

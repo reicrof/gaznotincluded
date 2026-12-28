@@ -4,7 +4,38 @@
 
 Launch launch_defaults(void)
 {
-   return (Launch){.port = 42000, .clients = 1};
+   return (Launch){.port = 42000, .clients = 1, .threaded = true};
+}
+
+void launch_help(void)
+{
+   puts("Grenville\n"
+        "Usage: grenville [mode] [options]\n"
+        "Run without arguments to open the main menu.\n"
+        "\n"
+        "Play\n"
+        "  --solo                Start a single-player game\n"
+        "  --host                Host a multiplayer room and play\n"
+        "  --dedicated           Host a server without a window or local player\n"
+        "  --join CODE           Join a room by code\n"
+        "  --connect HOST        Connect directly to a server by hostname or IP\n"
+        "\n"
+        "Networking\n"
+        "  --port PORT           Direct connection port (default 42000)\n"
+        "  --cert FILE --key FILE  Server certificate and private key for direct play\n"
+        "  --ca FILE             Certificate authority to trust when connecting\n"
+        "  --loopback            Accept direct connections only from this machine\n"
+        "  --relay               Use the relay with --join CODE\n"
+        "  --net-stats           Print network statistics\n"
+        "\n"
+        "Replay and diagnostics\n"
+        "  --rewind              Enable rewind for solo play\n"
+        "  --review FILE|latest  Watch a match recording\n"
+        "  --host-replay FILE    Replay a private host recording\n"
+        "  --headless            Run without a window\n"
+        "  --threaded            Use worker physics (default)\n"
+        "  --single-threaded     Diagnose physics issues (unavailable in shared F12)\n"
+        "  -h, --help            Print this help and exit");
 }
 
 static bool valid_mode(const Launch *o, bool legacyMatchFlag)
@@ -52,7 +83,7 @@ static bool number(const char *name, const char *arg, int min, int max, int *val
 bool parse_launch(Launch *out, int argc, char **argv)
 {
    Launch o = launch_defaults();
-   bool legacyMatchFlag = false;
+   bool legacyMatchFlag = false, dedicatedRequested = false;
    for (int j = 1; j < argc; j++)
    {
       const char *a = argv[j];
@@ -83,10 +114,14 @@ bool parse_launch(Launch *out, int argc, char **argv)
          o.playtest = o.headless = true;
       else if (!strcmp(a, "--test"))
          o.test = o.headless = true;
+      else if (!strcmp(a, "--dedicated"))
+         dedicatedRequested = o.host = o.headless = true;
       else if (!strcmp(a, "--headless"))
          o.headless = true;
       else if (!strcmp(a, "--threaded"))
          o.threaded = true;
+      else if (!strcmp(a, "--single-threaded"))
+         o.threaded = false;
       else if (!strcmp(a, "--characters"))
          o.characters = true;
       else if (!strcmp(a, "--solo"))
@@ -148,7 +183,7 @@ bool parse_launch(Launch *out, int argc, char **argv)
          return false;
       }
    }
-   if (!valid_mode(&o, legacyMatchFlag))
+   if ((dedicatedRequested && (o.autoPlay || o.playtest)) || !valid_mode(&o, legacyMatchFlag))
    {
       fprintf(stderr, "Select one launch mode. Automated sessions require headless direct or local directory "
                       "connections. --relay requires --join.\n");

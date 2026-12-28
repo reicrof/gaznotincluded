@@ -181,14 +181,8 @@ void playtest(App *g)
             g->readyRun = 1;
          }
       }
-      else
-      {
-         int ready = 0;
-         for (int i = 1; i < MAXP; i++)
-            ready += m->player[i].in && m->player[i].ready;
-         if (!g->net || ready == g->opts.clients)
-            g->sim->local.actions |= GO;
-      }
+      else if (!g->net || crew_lobby(g, false).ready == (unsigned)g->opts.clients)
+         g->sim->local.actions |= GO;
       return;
    }
    if (g->trial.phase != m->phase)

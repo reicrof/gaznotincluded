@@ -461,6 +461,25 @@ const char *lodge_file(void)
    return author ? "map-source/grenville.glb" : "maps/grenville.glb";
 }
 
+static void bind_lodge(App *g, LodgeMap *map, const MapLighting *lights)
+{
+   g->map = map;
+   g->lighting.map = lights->defaults;
+   g->lighting.rig = lights->rig;
+   g->lighting.mapHash = lights->hash;
+}
+
+bool lodge_decode(App *g, LodgeMap *map, const void *bytes, size_t size)
+{
+   fw_map_file_t *file = fw_map_file_decode(bytes, size, lodge_catalog());
+   MapLighting lights = {0};
+   bool ok = file && decode(file, map, &lights);
+   fw_map_file_close(file);
+   if (ok)
+      bind_lodge(g, map, &lights);
+   return ok;
+}
+
 bool lodge_load(App *g, const void *bytes, size_t length)
 {
    const char *fileName = lodge_file();
@@ -476,10 +495,7 @@ bool lodge_load(App *g, const void *bytes, size_t length)
    fw_map_file_close(file);
    if (!matches)
       return false;
-   g->map = map;
-   g->lighting.map = lights.defaults;
-   g->lighting.rig = lights.rig;
-   g->lighting.mapHash = lights.hash;
+   bind_lodge(g, map, &lights);
    if (!strncmp(fileName, "map-source/", 11))
       strcpy(g->lighting.source, path);
    return true;

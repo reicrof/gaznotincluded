@@ -43,6 +43,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "include/fieldwork/replay.h",
         "include/fieldwork/network.h",
         "include/fieldwork/players.h",
+        "include/fieldwork/lobby.h",
         "include/fieldwork/nullability.h",
         "include/fieldwork/match_replay.h",
         "include/fieldwork/fw_volume.glsl",
@@ -176,6 +177,7 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: []const Path,
     for (game) |obj| m.addObjectFile(obj);
     if (testing) {
         m.addObjectFile(object(b, engine, optimize, "tests/editor.c", true));
+        m.addObjectFile(object(b, engine, optimize, "tests/shared.c", true));
         m.addObjectFile(object(b, engine, optimize, "tests/replay.c", true));
     }
     return link(b, engine, m, name);
@@ -288,7 +290,7 @@ pub fn build(b: *Build) void {
     }
     b.step("run", "Launch Grenville").dependOn(&run.step);
     b.step("solo", "Launch a solo game").dependOn(&solo.step);
-    b.step("playtest", "Play through five waves headlessly").dependOn(&launch(b, &.{ "--playtest", "--threaded" }).step);
+    b.step("playtest", "Play through five waves headlessly").dependOn(&launch(b, &.{"--playtest"}).step);
 
     const rigs = b.step("test-rigs", "Validate the converted models and animations");
     const check_rigs = b.addSystemCommand(&.{ "python3", "-B", "tests/rigs.py", b.getInstallPath(.bin, "grenville") });
@@ -298,9 +300,9 @@ pub fn build(b: *Build) void {
     tests.dependOn(rigs);
     tests.dependOn(&sdk.step);
     if (b.option(bool, "compare-physics", "Also check single-threaded physics") orelse false)
-        tests.dependOn(&launch(b, &.{"--test"}).step);
-    tests.dependOn(&launch(b, &.{ "--test", "--threaded" }).step);
-    tests.dependOn(&launch(b, &.{ "--defense", "--threaded" }).step);
+        tests.dependOn(&launch(b, &.{ "--test", "--single-threaded" }).step);
+    tests.dependOn(&launch(b, &.{"--test"}).step);
+    tests.dependOn(&launch(b, &.{"--defense"}).step);
 
     const audit = b.addSystemCommand(&.{ "python3", "-B" });
     audit.addFileArg(engine.source.path(b, "tools/audit_world.py"));
@@ -318,6 +320,13 @@ pub fn build(b: *Build) void {
         test_cmd.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
         b.step(b.fmt("test-{s}", .{suite}), b.fmt("Run offscreen {s} tests", .{suite})).dependOn(&test_cmd.step);
     }
+
+    const shared = b.addSystemCommand(&.{ "python3", "-B", "tests/shared.py" });
+    shared.step.dependOn(install);
+    shared.step.dependOn(&installed_driver.step);
+    shared.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
+    shared.setEnvironmentVariable("FIELDWORK_TOOLS", engine.source.path(b, "zig-out/tools/bin").getPath(b));
+    b.step("test-shared", "Check shared F12 edit, play and restart with a dedicated server").dependOn(&shared.step);
 
     const recording = b.addSystemCommand(&.{ "python3", "-B", "tests/recording.py" });
     recording.step.dependOn(install);

@@ -164,10 +164,10 @@ static void block(Routes *nav, Obstacle b, bool bake, V extent, float floorY)
             }
 }
 
-void reset_routes(App *g)
+void reset_routes(App *g, fw_alloc_t *level)
 {
    if (!g->sim->routes)
-      g->sim->routes = fw_world_new(g->game->level, Routes);
+      g->sim->routes = fw_world_new(level, Routes);
    Routes *nav = g->sim->routes;
    memset(nav, 0, sizeof *nav);
    for (int i = 0; i < g->sim->lodge.ns; i++)

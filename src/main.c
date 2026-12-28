@@ -1,4 +1,8 @@
 #include "grenville.h"
+#include <fieldwork/features.h>
+#if FW_HAS_COLLABORATION
+#include <fieldwork/collaboration.h>
+#endif
 static void preferences(App *g, bool save)
 {
    if (g->opts.headless || g->opts.style)
@@ -63,9 +67,20 @@ static bool init(fw_game_t *game)
    App *g = game->state;
    g->game = game;
    g->opts = *(const Launch *)game->launch;
-   if (!replay_init(g) || !grid_bind(g) || !load_survivor_rig(g))
+#if FW_HAS_COLLABORATION
+   if (g->opts.shared)
+   {
+      fw_game_set_editor_maintenance(game, maintain_session);
+      if (!fw_game_load_map(game, lodge_file()))
+         return false;
+   }
+#endif
+   if (!g->opts.shared && (!replay_init(g, game->level, game->entities) ||
+                           !grid_bind(g) || !create_effects(game->level, g->sim)))
       return false;
-   if (!g->opts.headless && !g->opts.characters && g->lighting.source[0])
+   if (!load_survivor_rig(g))
+      return false;
+   if (!g->opts.shared && !g->opts.headless && !g->opts.characters && g->lighting.source[0])
       fw_game_editor_scene(game, NULL, 0, g->lighting.source);
    g->sim->local = (Cmd){.waves = 5, .role = SUPPORT};
    g->sim->sens = .0024;
@@ -78,11 +93,9 @@ static bool init(fw_game_t *game)
    g->liveSens = g->sim->sens;
    g->liveToggle = g->sim->toggle;
    char lighting_path[1024] = {0};
-   if (!g->opts.headless)
+   if (!g->opts.shared && !g->opts.headless)
       fw_game_preferences_path("Grenville", "GazNotIncluded", "lighting.txt", lighting_path, sizeof lighting_path);
    lighting_init(&g->lighting, lighting_path);
-   if (!create_effects(game->level, g->sim))
-      return false;
    if (!g->opts.headless && !media(g))
       return false;
    lobby(g);
@@ -162,10 +175,7 @@ static void automatic(App *g)
    }
    else
    {
-      int ready = 1;
-      for (int i = 1; i < MAXP; i++)
-         ready += m->player[i].in && m->player[i].ready;
-      if (!m->phase && ready == want)
+      if (!m->phase && crew_lobby(g, false).ready == (unsigned)g->opts.clients)
       {
          g->sim->local.waves = 1;
          g->sim->local.actions |= GO;
@@ -416,6 +426,7 @@ static void shutdown_game(fw_game_t *game)
    release_world(g);
    if (g->audio)
       fw_audio_close(g->audio);
+   g->sim = NULL;
 }
 typedef struct
 {
@@ -440,6 +451,8 @@ static int play(fw_game_display_t *display, void *context)
          result = fw_game_run_on_display(display, config, &session->module, o);
          gren_recording_close(o);
       }
+      if (o->shared && result >= OPEN_HOST && result <= OPEN_HOME)
+         return 0;
       if (result < OPEN_HOST || result > OPEN_HOME)
          return result;
       Launch next = launch_defaults();
@@ -455,6 +468,11 @@ static int play(fw_game_display_t *display, void *context)
 
 int main(int argc, char **argv)
 {
+   if (argc > 1 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")))
+   {
+      launch_help();
+      return 0;
+   }
    if (argc == 3 && (!strcmp(argv[1], "--check-assets") || !strcmp(argv[1], "--check-import")))
       return check_assets(argv[2], !strcmp(argv[1], "--check-assets")) ? 0 : 1;
    if (argc == 3 && !strcmp(argv[1], "--check-lighting"))
@@ -467,8 +485,19 @@ int main(int argc, char **argv)
    setbuf(stdout, NULL);
    Launch o;
    if (!parse_launch(&o, argc, argv))
+   {
+      fprintf(stderr, "Run grenville --help for launch options.\n");
       return 2;
+   }
 
+   o.shared = getenv("FW_SHARED_F12") || getenv("FW_F12_SERVER");
+   if (o.shared)
+      o.threaded = true;
+   if (o.shared && (!FW_HAS_COLLABORATION || o.characters || o.review || o.hostViewer || o.rewind || o.record))
+   {
+      fprintf(stderr, "Shared F12 requires a collaboration build and a playable session without recording or rewind.\n");
+      return 2;
+   }
    fw_hdr_t hdr = {.tone_mapper = FW_TONE_MAP_ACES, .exposure_ev = 0, .bloom_strength = .15, .bloom_threshold = 1};
    static const fw_shader_request_t shaders[] = {{"ground_mist.frag", FW_SHADER_VOLUME}, {0}};
    static const char *const parts[] = {"assets/grenville.glb", "assets/equipment.glb", "assets/sights.glb", NULL};
@@ -480,7 +509,7 @@ int main(int argc, char **argv)
                                 FW_PIPELINE_PARTICLES | FW_PIPELINE_DECALS | FW_PIPELINE_DECAL_LIGHT |
                                 FW_PIPELINE_LOCAL_SHADOWS | FW_PIPELINE_VOLUME_UNIFORM | FW_PIPELINE_VOLUME_PLUME |
                                 FW_PIPELINE_VOLUME_SHAFT | FW_PIPELINE_VOLUME_UPSAMPLE},
-       .title = "Gaz Not Included",
+       .title = o.shared ? "Grenville - Shared Playtest" : "Gaz Not Included",
        .ui_artwork = {"assets/supply.r8", 1024, 896},
        .width = 1280,
        .height = 720,
@@ -491,14 +520,18 @@ int main(int argc, char **argv)
        .input.organization = "Grenville",
        .entity_capacity = ENTITY_CAPACITY,
        .group_capacity = 1,
-       .gameplay_file = lodge_file(),
+       .gameplay_file = o.shared ? NULL : lodge_file(),
        .threaded_physics = o.threaded,
        .fixed_frame = (o.headless && (o.hostViewer || o.review)) || o.test || (o.playtest && !o.host && !o.connect),
        .hdr = &hdr};
    fw_game_module_t module = {
        .state_size = sizeof(App),
        .init = init,
-       .load_data = load_lodge,
+       .load_data = o.shared ? NULL : load_lodge,
+#if FW_HAS_COLLABORATION
+       .maps = o.shared ? &lodge_maps : NULL,
+       .manual_map_entities = o.shared,
+#endif
        .components = lodge_catalog(),
        .interactions = {actions, COUNT(actions)},
        .contact = interaction_contact,
@@ -520,7 +553,7 @@ int main(int argc, char **argv)
        .camera = camera,
        .build_scene = draw,
        .overlay = overlay,
-       .editor_panel = o.characters ? NULL : lighting_panel,
+       .editor_panel = o.characters || o.shared ? NULL : lighting_panel,
        .editor_tool = o.characters ? character_tool : NULL,
        .editor_tool_label = "Animation",
        .editor_tool_dirty = o.characters ? character_dirty : NULL,

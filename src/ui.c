@@ -290,29 +290,26 @@ static void room(App *g)
    rect(g, x - 23, 23, 412, 3, 0, accent(g));
    label(g, x + 3, 46, accent(g), "GRENVILLE");
    title(g, x, 69, 33, PAPER, "Ready room");
-   int n = 0;
-   bool ready = true;
+   fw_lobby_status_t lobby = crew_lobby(g, false);
+   int n = (int)lobby.players;
+   bool ready = lobby.can_start;
    const fw_player_t *host = fw_player_host(&g->sim->players.roster);
-   for (int i = 0; i < MAXP; i++)
-      if (m->player[i].in)
-      {
-         n++;
-         if ((!host || host->slot != (unsigned)i) && !m->player[i].ready)
-            ready = false;
-      }
    const char *code = g->net ? fw_net_room_name(g->net) : NULL;
-   const char *mode = !g->net         ? "Solo session"
+   bool automatic = g->connected && lobby.policy == FW_LOBBY_ALL_READY;
+   const char *mode = automatic       ? "Starts when all ready"
+                      : !g->net         ? "Solo session"
                       : g->guest      ? (g->connected ? "Connected" : "Connecting...")
                       : g->opts.cert  ? "Direct host"
                       : code && *code ? code
                                       : "Requesting code...";
    bodytext(g, x, 127, 17, SEA, "%s", mode);
-   endtext(g, x + 363, 127, 17, PAPER, "%d / 10", n);
-   for (int j = 0; j < MAXP; j++)
+   endtext(g, x + 363, 127, 17, PAPER, "%d / %d", n, MAXP - automatic);
+   for (int j = automatic; j < MAXP; j++)
    {
       Player *p = m->player + j;
       const fw_player_t *player = fw_player_at(&g->sim->players.roster, j);
-      float px = x + (j % 5) * 73, py = 166 + j / 5 * 37;
+      int cell = j - automatic;
+      float px = x + (cell % 5) * 73, py = 166 + cell / 5 * 37;
       rect(g, px, py, 67, 31, 5, p->in ? TILE : 0x1c343d80);
       center(
           g,
@@ -659,6 +656,7 @@ static void market(App *g)
 // behind the camera, while the bar fills over the host's charge interval.
 static void threat(App *g, float x, float y)
 {
+   Robot shown;
    const Robot *urgent = NULL;
    for (int i = 0; i < ENEMIES; i++)
    {
@@ -682,9 +680,13 @@ static void threat(App *g, float x, float y)
    }
    if (!urgent)
       return;
+   // Select threats from confirmed gameplay and draw the same windup as the rig.
+   float alpha = fw_game_alpha(g->game);
+   shown = display_robot(g, (int)(urgent - g->sim->m.enemy), alpha);
+   urgent = &shown;
    const char *name[] = {"", "LASER", "BLAST", "SLAM", "SHOTGUN"};
    Color color = urgent->kind == LASER ? 0x61dfffff : urgent->kind == DRONE ? SEA : 0xffaf5aff;
-   V d = sub(urgent->pos, self(g)->pos);
+   V d = sub(urgent->pos, display_player(g, g->sim->me, alpha).pos);
    float a = atan2f(d.x, -d.z) - g->sim->yaw;
    float dx = sinf(a), dy = -cosf(a);
    for (int j = -1; j <= 1; j += 2)
@@ -698,9 +700,8 @@ static void threat(App *g, float x, float y)
    rect(g, x - 43, y - 138, 86, 3, 1, TILE);
    rect(g, x - 43, y - 138, 86 * windup(urgent), 3, 1, color);
 }
-static void damage_feedback(App *g, float ratio)
+static void damage_feedback(App *g, float ratio, const Player *p)
 {
-   const Player *p = self(g);
    float w = g->ui.width, h = g->ui.height, x = w * .5f, y = h * .5f;
    if (ratio < .75)
    {
@@ -761,7 +762,7 @@ void combat_overlay(App *g, fw_frame_overlay_t *out)
 {
    Player *p = self(g);
    fw_game_ui_begin(g->game, &g->ui);
-   damage_feedback(g, p->hp / maxhp(p));
+   damage_feedback(g, p->hp / maxhp(p), p);
    if (p->hp)
       aim_feedback(g);
    out->ui = &g->ui;
@@ -770,7 +771,8 @@ void combat_overlay(App *g, fw_frame_overlay_t *out)
 static void hud(App *g, const fw_view_t *view)
 {
    Match *m = &g->sim->m;
-   Player *p = self(g);
+   Player shown = display_player(g, g->sim->me, fw_game_alpha(g->game));
+   Player *p = &shown;
    Gear *a = held(p);
    int gun = a->type;
    float w = g->ui.width, h = g->ui.height, x = w * .5, y = h * .5;
@@ -799,7 +801,7 @@ static void hud(App *g, const fw_view_t *view)
       center(g, x, y - 127, 21, c, "Restore power");
       center(g, x, y - 96, 15, PAPER, "Reset the breaker at the north door");
    }
-   damage_feedback(g, ratio);
+   damage_feedback(g, ratio, p);
    // A light edge and a dim backing keep the HUD readable against snow.
    rect(g, 24, 22, 242, 61, 3, 0x08151cd9);
    rect(g, 24, 22, 3, 61, 1, c);
@@ -851,7 +853,7 @@ static void hud(App *g, const fw_view_t *view)
       if (p->action && p->action <= ACT_SHOP && (unsigned)p->target < CONTROL_COUNT * FW_INTERACTION_SLOTS)
       {
          const fw_interaction_t *r = &g->map->actions[p->target / FW_INTERACTION_SLOTS][p->target % FW_INTERACTION_SLOTS];
-         if (r->action == p->action)
+         if (r->action == (unsigned)p->action)
          {
             if (*r->label)
                label = r->label;
@@ -1038,7 +1040,8 @@ static void results(App *g)
       py += 38;
    }
    fw_match_view_t replay = fw_game_match_view(g->game);
-   float w = g->guest ? 466 : 202, bottom = y + h - 78;
+   bool vote = g->guest && ready_votes(g) && self(g)->in;
+   float w = g->guest && !vote ? 466 : 202, bottom = y + h - 78;
    if (replay.can_open)
    {
       if (button(g, x, bottom, w, 48, "View replay", true))
@@ -1047,6 +1050,9 @@ static void results(App *g)
    else
       center(g, x + w / 2, bottom + 13, 16, MUTE,
              replay.available && !replay.failed_id ? "Preparing replay..." : "Replay unavailable");
+   if (vote && (button(g, x + 214, bottom, 252, 48,
+                       self(g)->ready ? "Waiting / cancel" : "Return to lobby", false) || g->sim->enter))
+      g->sim->local.actions |= READY;
    if (!g->guest && button(g, x + 214, bottom, 252, 48, "Return to lobby", false))
       g->sim->local.actions |= STOP;
    if (button(g, x + 478, bottom, 134, 48, "Leave", false))

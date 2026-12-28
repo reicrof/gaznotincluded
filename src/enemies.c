@@ -14,11 +14,7 @@ static bool smoke(App *g, V a, V b)
    }
    return false;
 }
-typedef struct
-{
-   float reach, stop, speed, charge, recovery;
-} Attack;
-static const Attack attacks[] = {
+const Attack attacks[] = {
     [WALK] = {1.14f, .84f, 1.6f, 0, .7f},
     [LASER] = {16, 10, 1.6f, .3f, 1.2f},
     [BOMB] = {1.5f, 1, 4.8f, .65f, 0},

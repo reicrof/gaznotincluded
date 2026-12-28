@@ -43,6 +43,209 @@ static bool route_clip_checks(void)
    return ok;
 }
 
+static void predict_step(App *g, Cmd cmd)
+{
+   Multiplayer *mp = &g->mp;
+   ++mp->seq;
+   mp->prediction.history[mp->seq % INPUT_HISTORY] = (Sample){mp->seq, ++g->sim->now, cmd};
+   client_tick(g, cmd);
+}
+
+static bool guest_camera_checks(void)
+{
+   App *g = test_app();
+   if (!g)
+      return false;
+   fw_game_t game = {.state = g};
+   g->connected = g->guest = true;
+   g->sim->me = 1;
+   g->sim->m.phase = PREP;
+   Multiplayer *mp = &g->mp;
+   mp->prediction.grounded = true;
+   // The settled capsule sits below its nominal half-height and just
+   // inside the expanded wall. Snapshot acknowledgments arrive in batches.
+   g->sim->lodge.solid[g->sim->lodge.ns++] = (Wall){.sz = {2, 4, 6}};
+   Player *p = self(g);
+   *p = mp->target.player[1] = (Player){.hp = 5, .pos = {1.30f, .88f, 0}};
+   bool ok = true;
+   for (int i = 1; i <= 12; ++i)
+   {
+      if (i % 3 == 1)
+         reconcile(g, mp->seq, false);
+      predict_step(g, (Cmd){.strafe = i > 6 ? -1 : 0});
+      ok &= p->pos.x == 1.30f && fabsf(camera(&game, .5f).eye.y - 1.5f) < .00001f;
+   }
+   V before = eye(p);
+   predict_step(g, (Cmd){.move = 1, .strafe = -1});
+   ok &= p->pos.x == 1.30f && p->pos.z < 0;
+   ok &= len(sub(camera(&game, .5f).eye, fw_lerp(before, eye(p), .5f))) < .00001f;
+   predict_step(g, (Cmd){.strafe = 1, .actions = JUMP});
+   ok &= p->pos.x > 1.30f && p->pos.y > .9f;
+   mp->target.player[1].pos = v(6, .88f, 2);
+   reconcile(g, mp->seq, false);
+   client_tick(g, (Cmd){0});
+   ok &= camera(&game, 0).eye.x == 6;
+   // Stop after ten strides while snapshots are stalled. Neither the
+   // prediction horizon nor wrapping the command ring can undo those steps.
+   reconcile(g, mp->seq, true);
+   for (int i = 0; i < 10; ++i)
+      predict_step(g, (Cmd){.move = 1});
+   float stop = p->pos.z;
+   for (int i = 0; i < INPUT_HISTORY + 10; ++i)
+   {
+      predict_step(g, (Cmd){0});
+      ok &= p->pos.z == stop;
+   }
+   mp->target.player[1].pos = v(12, .88f, stop);
+   reconcile(g, mp->prediction.ack + 1, false);
+   predict_step(g, (Cmd){.move = 1});
+   ok &= p->pos.x == 12 && p->pos.z < stop;
+   free(g);
+   return ok;
+}
+
+static float reload_progress(App *g, float alpha)
+{
+   Player p = display_player(g, g->sim->me, alpha);
+   return p.load > 0 ? 1 - p.load / item[held(&p)->type].reload : 0;
+}
+
+static bool guest_reload_checks(void)
+{
+   App *g = test_app();
+   if (!g)
+      return false;
+   g->guest = g->connected = true;
+   g->sim->me = 1;
+   g->sim->m.phase = PREP;
+   Player *p = self(g);
+   p->hp = 5;
+   bool ok = true;
+   for (int id = PISTOL; id <= FIELD; ++id)
+   {
+      *held(p) = equip(id);
+      held(p)->ammo = 0;
+      p->load = item[id].reload;
+      hands_tick(g, false);
+      float last = reload_progress(g, 1);
+      // Quantized snapshots with varying gaps. Even ticks with no new
+      // packet advance the hands, without reloading the actual weapon.
+      for (int tick = 1; tick <= 20; ++tick)
+      {
+         if (tick % 6 == 2 || tick % 6 == 0)
+            p->load = roundf((item[id].reload - tick * DT) * 50) / 50;
+         float timer = p->load;
+         hands_tick(g, true);
+         float mid = reload_progress(g, .5f), now = reload_progress(g, 1);
+         ok &= last < mid && mid < now && now - last <= 1.501f * DT / item[id].reload;
+         ok &= p->load == timer && held(p)->ammo == 0;
+         last = now;
+      }
+      if (id >= BENELLI)
+      {
+         ++held(p)->ammo;
+         p->load = item[id].reload;
+         hands_tick(g, true);
+         ok &= reload_progress(g, .5f) == 0 && g->sim->view.weaponMotion.feeding;
+      }
+      p->load = 0;
+      hands_tick(g, true);
+      ok &= reload_progress(g, .5f) == 0 && !g->sim->view.weaponMotion.feeding;
+   }
+   free(g);
+   return ok;
+}
+
+static bool guest_pose_checks(void)
+{
+   App *g = test_app();
+   if (!g)
+      return false;
+   g->guest = g->connected = true;
+   g->sim->me = 1;
+   Match *m = &g->sim->m;
+   m->phase = PREP;
+   Player *p = m->player + 2;
+   *p = (Player){.in = 1, .hp = 5, .generation = 1, .swipe = .3f, .kick = .14f, .flash = .6f,
+                 .load = 1.2f, .throwTime = .08f, .charge = .12f, .yaw = -3.1f};
+   *held(p) = equip(PISTOL);
+   guest_actions_tick(g, false);
+   guest_actions_tick(g, true);
+   g->mp.previous.valid = true;
+   g->mp.previous.player[2].yaw = 3.1f;
+   g->mp.previous.prop[0].q[3] = -1;
+   m->prop[0].q[3] = 1;
+   m->prop[0].pos.x = m->loot[0].pos.x = m->enemy[0].pos.x = m->bike.pos.x = p->pos.x = 2;
+   Player original = *p, shown = display_player(g, 2, .5f);
+   bool ok = shown.pos.x == 1 && fabsf(shown.yaw - PI) < .0001f && shown.load < p->load &&
+             shown.charge > p->charge && shown.swipe < p->swipe && shown.throwTime > p->throwTime &&
+             shown.kick < p->kick && shown.flash < p->flash && !memcmp(&original, p, sizeof original);
+   Pose box = display_prop(g, 0, .5f);
+   ok &= box.pos.x == 1 && fabsf(box.q[3]) == 1 && display_robot(g, 0, .5f).pos.x == 1 &&
+         display_drop(g, 0, .5f).x == 1;
+   Quad bike = display_bike(g, .5f);
+   ok &= bike.pos.x == 1;
+   for (int i = 1; i <= 2; ++i)
+   {
+      p->seat = i;
+      ok &= len(sub(display_player(g, 2, .5f).pos, seat_pos(&bike, i - 1))) < .00001f;
+   }
+   p->seat = 0;
+   p->pos.x = 10;
+   shown = display_player(g, 2, .1f);
+   ok &= shown.pos.x == 10 && shown.yaw == p->yaw;
+   m->bike.pos.x = m->prop[0].pos.x = 10;
+   m->bike.yaw = 1;
+   m->prop[0].q[3] = 0;
+   m->prop[0].q[1] = 1;
+   bike = display_bike(g, .1f);
+   box = display_prop(g, 0, .1f);
+   ok &= bike.pos.x == 10 && bike.yaw == 1 && box.pos.x == 10 && box.q[1] == 1;
+   ++p->generation;
+   guest_actions_tick(g, true);
+   ok &= fabsf(display_player(g, 2, .5f).load - p->load) < .00001f;
+   p->sel++;
+   *held(p) = equip(BENELLI);
+   p->load = .66f; // A .65 second shell can round up on the wire.
+   guest_actions_tick(g, true);
+   guest_actions_tick(g, true);
+   ok &= !g->mp.actions[2].feeding;
+   p->load = .1f;
+   guest_actions_tick(g, true);
+   ok &= !g->mp.actions[2].feeding;
+   p->load = item[BENELLI].reload;
+   guest_actions_tick(g, true);
+   ok &= g->mp.actions[2].feeding;
+   p->load = 0;
+   guest_actions_tick(g, true);
+   ok &= !g->mp.actions[2].reload.active && !g->mp.actions[2].feeding;
+   p->hp = 0;
+   guest_actions_tick(g, true);
+   ok &= !g->mp.actions[2].swipe.active && !g->mp.actions[2].charge.active;
+   Robot *r = m->enemy;
+   *r = (Robot){.hp = 3, .kind = LASER, .timer = .28f, .flash = .1f};
+   guest_actions_tick(g, false);
+   float last = windup(r);
+   for (int i = 0; i < 5; ++i)
+   {
+      guest_actions_tick(g, true);
+      Robot visible = display_robot(g, 0, .5f);
+      ok &= windup(&visible) > last && visible.flash < r->flash && r->timer == .28f;
+      last = windup(&visible);
+   }
+   ++m->wave;
+   guest_actions_tick(g, true);
+   ok &= fabsf(display_robot(g, 0, .5f).timer - r->timer) < .00001f;
+   r->timer = 0;
+   r->rest = 1.2f;
+   guest_actions_tick(g, true);
+   guest_actions_tick(g, true);
+   Robot visible = display_robot(g, 0, .5f);
+   ok &= !visible.timer && visible.rest < r->rest && r->rest == 1.2f;
+   free(g);
+   return ok;
+}
+
 static bool weapon_motion_checks(void)
 {
    App *app = test_app();
@@ -1364,6 +1567,9 @@ void test_tick(App *g)
       {
          grid_checks(g);
          CHECK(network_checks(g));
+         CHECK(guest_camera_checks());
+         CHECK(guest_reload_checks());
+         CHECK(guest_pose_checks());
          CHECK(route_clip_checks());
          CHECK(weapon_motion_checks());
          CHECK(effect_checks());
@@ -1947,10 +2153,7 @@ void coop_check(App *g)
             printf("Room %s\n", code);
             g->testStart = g->sim->now;
          }
-         int n = 0;
-         for (int i = 1; i < MAXP; i++)
-            n += m->player[i].in && m->player[i].ready;
-         if (n == g->opts.clients)
+         if (crew_lobby(g, false).ready == (unsigned)g->opts.clients)
             g->sim->local.actions |= GO;
       }
       return;

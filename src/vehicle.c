@@ -31,7 +31,7 @@ bool standing_space(App *g, V *center, int ignore)
    return true;
 }
 
-V seat_pos(Quad *q, int seat)
+V seat_pos(const Quad *q, int seat)
 {
    float offset = seat ? -.55f : .18f;
    return add(q->pos, add(up(.84f + offset * sinf(q->pitch)), mul(forward(q->yaw), offset)));

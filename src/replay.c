@@ -1,9 +1,8 @@
 #include "grenville.h"
 
-bool replay_init(App *g)
+bool replay_init(App *g, fw_alloc_t *level, fw_entity_registry_t *entities)
 {
-   fw_alloc_t *level = g->game->level;
-   g->reg = g->game->entities;
+   g->reg = entities;
    Simulation *s = g->sim = fw_world_new(level, Simulation);
    if (!s || !g->reg || !fw_world_watch_pointer(level, s->world) || !fw_world_watch_pointer(level, s->routes))
       return false;
@@ -219,7 +218,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
          const Request *r = &q->items[(q->head + j) % REQUESTS];
          MIX(r->id);
          MIX(r->run);
-         MIX(r->lobby);
+         MIX(r->context);
          h = command_hash(h, &r->cmd);
       }
    }

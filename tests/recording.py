@@ -74,7 +74,21 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     bad.write_bytes(recording.read_bytes()[:-40])
     run(exe + ["--host-replay", bad], host, False)
     print("PASS host capture, guest exclusion, offline verification and damaged replay rejection")
+
+    # An idle peer cannot start a run. A single Ready on an ordinary headless
+    # server must start one without F12, a host pawn or a scripted server.
+    assert not list(folder.glob("host-v7-*.fwm"))
+    dedicated = environment(root / "dedicated")
+    pair(exe + serve + ["--ticks", "240", "--record"], dedicated,
+         exe + join + ["--autoplay", "--ticks", "120"])
+    recordings = preferences(root / "dedicated")
+    match, = recordings.glob("host-v7-*.fwm")
     driver = [str(build / "editor_test"), "--threaded"]
+    viewer = dict(environment(root / "viewer"), GREN_REPLAY_TEST="host-dedicated")
+    assert "Dedicated replay follows the only participant" in run(driver + ["--review", match], viewer)
+    run(exe + ["--host-replay", recordings / "host-v7.replay"], environment(root / "viewer"))
+    print("PASS dedicated Ready, match capture and deterministic host playback")
+
     graphics = dict(host, GREN_REPLAY_TEST="host-live")
     pair(driver + serve + ["--record"], graphics, exe + join + ["--autoplay"])
     offline = dict(host, GREN_REPLAY_TEST="host-verify")

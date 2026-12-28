@@ -193,6 +193,9 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
    const App *g = game->state;
    const Match *m = &g->sim->m;
    out->players = g->sim->players.roster;
+   // Keep the server's control seat out of the public roster and camera list.
+   if (!m->player[0].joined)
+      out->players.slots[0] = (fw_player_t){0};
    for (int id = CREW; id < BIKE; id++)
    {
       const Player *p = id < ROBOTS ? &m->player[id - CREW] : NULL;

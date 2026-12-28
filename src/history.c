@@ -36,7 +36,7 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    o->lock = -1;
    o->offline = local;
    o->managed = local || o->hostViewer || (o->host && !tool && (!o->noHistory || o->record));
-   bool rewind = local && (o->rewind || option("rewind.txt", false));
+   bool rewind = local && !o->shared && (o->rewind || option("rewind.txt", false));
    // Keep capture and the optional rewind worker within 144 MiB together.
    c->rewind_bytes = rewind ? 36u << 20 : 0;
    c->threaded_rewind = rewind;
@@ -44,6 +44,14 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    c->live_session = o->host || joining || o->style;
    c->recording = (fw_game_recording_t){.source = FW_RECORD_DISABLED};
    c->checkpoint = (fw_game_checkpoint_t){0};
+   // A shared draft may change content identity every round. Keep these
+   // playtests out of the normal match catalog and private timeline.
+   if (o->shared)
+   {
+      o->managed = false;
+      c->matches = (fw_game_matches_t){.mode = FW_MATCH_UNMANAGED};
+      return true;
+   }
    c->matches = (fw_game_matches_t){
        .mode = o->review ? FW_MATCH_READ_ONLY : local || o->host || joining ? FW_MATCH_AUTO_REVIEW : FW_MATCH_UNMANAGED,
        .prefix = o->history, .disk_bytes = UINT64_C(512) << 20,

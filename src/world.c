@@ -47,13 +47,18 @@ static void shape(Furniture *f, V c, V s)
 }
 bool reset_world(App *g)
 {
+   return build_world(g, g->game->level);
+}
+
+bool build_world(App *g, fw_alloc_t *level)
+{
    release_world(g);
    // Managed levels recycle native blocks and own their allocation cursor.
    if (!g->opts.managed)
-      g->matchScope = fw_alloc_tmp_begin(g->game->level);
+      g->matchScope = fw_alloc_tmp_begin(level);
    if (!open_match(g))
       goto failed;
-   g->sim->world = fw_physics_create(g->game->level);
+   g->sim->world = fw_physics_create(level);
    if (!g->sim->world)
       goto failed;
    fw_nav_box_t boxes[680];
@@ -85,7 +90,7 @@ bool reset_world(App *g)
    }
    for (int i = 0; i < 2; i++)
    {
-      g->sim->nav[i] = fw_nav_mesh_build(g->game->level, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});
+      g->sim->nav[i] = fw_nav_mesh_build(level, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});
       if (!g->sim->nav[i])
          goto failed;
    }
@@ -149,7 +154,7 @@ bool reset_world(App *g)
          set_round(g, i, g->sim->round[i]);
    sync_actors(g);
    sync_props(g);
-   reset_routes(g);
+   reset_routes(g, level);
    if (g->audio)
       fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
    return true;

@@ -1,0 +1,128 @@
+#include "grenville.h"
+#include <fieldwork/features.h>
+#if FW_HAS_COLLABORATION
+#include <fieldwork/collaboration.h>
+#include <SDL3/SDL_timer.h>
+#include <inttypes.h>
+
+// Only the offscreen integration driver consumes these commands.
+static bool (*initialize)(fw_game_t *);
+static void (*frame)(fw_game_t *, fw_frame_info_t);
+static void (*update)(fw_game_t *, bool);
+
+static void check_motion(fw_game_t *game, bool paused)
+{
+   update(game, paused);
+   App *g = game->state;
+   const Simulation *s = g->sim;
+   if (paused || !g->connected || !playing(g) || s->m.run != 1 || s->m.ticks < 30)
+      return;
+   static int ticks, samples, between;
+   static V origin;
+   static float last;
+   V eye = camera(game, .5f).eye;
+   if (!ticks++)
+      origin = eye;
+   if (s->m.count != 2 || s->m.player[0].joined || len(sub(origin, eye)) > .0001f)
+   {
+      fprintf(stderr, "Unexpected roster or stationary drift %.6f at tick %d\n", len(sub(origin, eye)), ticks);
+      fw_game_exit(game, 3);
+      return;
+   }
+   if (s->me == 1 && ((ticks == 5 && !fw_game_tap(game, FIRE_GUN)) ||
+                      (ticks == 30 && !fw_game_tap(game, RELOAD_GUN))))
+      fw_game_exit(game, 3);
+   const Player *raw = &s->m.player[1];
+   if (raw->load > 0)
+   {
+      float load = display_player(g, 1, .5f).load;
+      if (samples && load > last + .00001f)
+      {
+         fprintf(stderr, "Reload went backwards from %.5f to %.5f\n", last, load);
+         fw_game_exit(game, 3);
+      }
+      between += samples && load < last && load != raw->load;
+      last = load;
+      ++samples;
+   }
+   else if (samples && between >= 10)
+   {
+      printf("STEADY player %d reload %d interpolated ticks\n", s->me, between);
+      between = 0;
+   }
+}
+
+static void poll_key(fw_game_t *game)
+{
+   char command[1024];
+   snprintf(command, sizeof command, "%s/key", getenv("GREN_SHARED_TEST"));
+   FILE *f = fopen(command, "rb");
+   if (!f)
+      return;
+   int key = fgetc(f);
+   fclose(f);
+   remove(command);
+   if (key == 'q')
+      fw_game_exit(game, 0);
+   else if (!fw_game_tap_key(game, key == 'p' ? FW_KEY_P : key == 's' ? FW_KEY_S :
+                              key == 'c' ? FW_KEY_ESCAPE : key == 'r' ? FW_KEY_RETURN : FW_KEY_F12))
+      fw_game_exit(game, 2);
+}
+
+static void editing(fw_game_t *game, bool restarted)
+{
+   maintain_session(game, restarted);
+   if (!restarted)
+      poll_key(game);
+}
+
+static bool init(fw_game_t *game)
+{
+   if (!initialize(game))
+      return false;
+   fw_game_set_editor_maintenance(game, editing);
+   return true;
+}
+
+static void playing_frame(fw_game_t *game, fw_frame_info_t info)
+{
+   frame(game, info);
+   App *g = game->state;
+   const Simulation *s = g->sim;
+   static unsigned last = UINT32_MAX;
+   static bool ready;
+   if (!ready && g->connected && s->m.phase == LOBBY && self(g)->ready)
+   {
+      ready = true;
+      printf("READY player %d\n", s->me);
+   }
+   if (g->connected && s->now > 1 && g->mp.lastFrame && last != s->m.run &&
+       (!s->m.run || (playing(g) && s->pawn[s->me].value && s->menu == GAME)))
+   {
+      last = s->m.run;
+      printf("PLAY %u player %d frame %" PRIu64 " lamp %.2f table %.2f map %016" PRIx64 "\n",
+              last, s->me, g->mp.lastFrame, g->lighting.map.lamps[0].position.x,
+              s->furn[5].pos.x, g->mapRevision);
+   }
+   poll_key(game);
+   SDL_Delay(5);
+}
+
+void shared_test_setup(fw_game_module_t *module)
+{
+   initialize = module->init;
+   frame = module->presented;
+   update = module->fixed_update;
+   module->fixed_update = check_motion;
+   module->init = init;
+   module->presented = playing_frame;
+}
+
+#else
+void shared_test_setup(fw_game_module_t *module)
+{
+   (void)module;
+   fprintf(stderr, "Shared F12 requires a collaboration build.\n");
+   exit(1);
+}
+#endif

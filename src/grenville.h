@@ -5,6 +5,7 @@
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
 #include <fieldwork/network.h>
+#include <fieldwork/lobby.h>
 #if !FW_GAME_MANAGED_MATCHES
 #error "Rebuild the Fieldwork SDK with managed match support"
 #endif
@@ -254,6 +255,11 @@ typedef struct
 } Robot;
 typedef struct
 {
+   float reach, stop, speed, charge, recovery;
+} Attack;
+extern const Attack attacks[];
+typedef struct
+{
    V pos;
    float q[4];
 } Pose;
@@ -395,7 +401,7 @@ typedef struct
    bool characters, playtest, defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest,
        continuity, interactions;
    int frames, style;
-   bool offline, joinMenu, managed, loopback;
+   bool offline, joinMenu, managed, loopback, shared;
    bool noHistory, rewind, record, hostViewer, recover;
    const char *playback, *review, *base;
    int lock;
@@ -405,6 +411,7 @@ typedef struct
 } Launch;
 
 Launch launch_defaults(void);
+void launch_help(void);
 bool parse_launch(Launch *out, int argc, char **argv);
 
 typedef struct
@@ -450,10 +457,11 @@ enum
    SCENE_PAGES = SHOT_PAGE + SHOT_PAGES,
    LOOT_PER_PAGE = DROPS / LOOT_PAGES
 };
+enum { REQUEST_PLAY, REQUEST_LOBBY, REQUEST_RESULTS };
 typedef struct
 {
    unsigned run, id;
-   bool lobby;
+   uint8_t context;
    Cmd cmd;
 } Request;
 typedef struct
@@ -483,10 +491,41 @@ typedef struct
    int shownShots;
    unsigned predictedAt, feedbackCount;
 } Prediction;
+
+// Transient guest poses. Discrete ownership, inventory and confirmed
+// timers remain in the snapshots and never depend on the display rate.
+typedef struct
+{
+   fw_net_animation_t reload, charge, toss, swipe, recoil, flash;
+   int slot, item;
+   unsigned generation;
+   bool feeding;
+} GuestActions;
+typedef struct
+{
+   fw_net_animation_t attack, recovery, flash;
+   int wave, kind;
+} GuestRobotActions;
+typedef struct
+{
+   V pos;
+   float yaw, pitch;
+} GuestPose;
+typedef struct
+{
+   GuestPose player[MAXP], enemy[ENEMIES];
+   Quad bike;
+   Pose prop[PROPS];
+   V loot[DROPS];
+   bool valid;
+} GuestFrame;
 typedef struct
 {
    Match target;  // Latest authoritative state. Only the guest's display is smoothed.
    Prediction prediction;
+   GuestFrame previous;
+   GuestActions actions[MAXP];
+   GuestRobotActions robots[ENEMIES];
    uint64_t seq, lastFrame, sceneSince;
    unsigned arrived, requestId;
    Requests outgoing;
@@ -773,6 +812,7 @@ typedef struct App
    fw_audio_playback_t motor[MOTOR_LAYERS], flames[FIELDS];
    bool headphones;
    fw_net_t *net;
+   char announcedRoom[FW_NET_ROOM_MAX + 1];
    bool guest, connected;
    bool editing, scrubbing, rewindEnabled;
    int bindingPage, bindingRow, bindingSlot;
@@ -819,7 +859,13 @@ bool review_file(App *g);
 void gren_mark(App *g, unsigned kind, unsigned actor, unsigned value, V pos);
 void mark_objective(App *g);
 App *test_app(void);
-bool replay_init(App *g);
+bool replay_init(App *g, fw_alloc_t *level, fw_entity_registry_t *entities);
+extern const fw_game_map_ops_t lodge_maps;
+bool lodge_decode(App *g, LodgeMap *map, const void *bytes, size_t size);
+void maintain_session(fw_game_t *game, bool restarted);
+bool build_round(App *g, fw_alloc_t *level);
+void publish_round(App *g);
+bool build_world(App *g, fw_alloc_t *level);
 void replay_capture(fw_game_t *game, void *root);
 void replay_restored(fw_game_t *game, void *root);
 uint64_t replay_digest(const fw_game_t *game, uint64_t hash);
@@ -864,7 +910,17 @@ fw_light_t lighting_source(const App *g, int index);
 fw_light_t lighting_lamp(const App *g, int index, fw_light_t source, float flicker);
 void lighting_glass(fw_instance_t *glass, const fw_light_t *source, bool powered);
 void clear_controls(App *g, bool cancel);
-static inline bool playing(App *g)
+fw_lobby_status_t crew_lobby(const App *g, bool start_requested);
+static inline bool dedicated(const App *g)
+{
+   // Scripted hosts drive a real local player, even without a display.
+   return g->opts.host && g->opts.headless && !g->opts.autoPlay && !g->opts.playtest;
+}
+static inline bool ready_votes(const App *g)
+{
+   return (!g->guest || g->connected) && crew_lobby(g, false).policy == FW_LOBBY_ALL_READY;
+}
+static inline bool playing(const App *g)
 {
    return g->sim->m.phase >= PREP && g->sim->m.phase <= BREAK;
 }
@@ -932,7 +988,7 @@ void update_lock(App *g);
 void release_world(App *g);
 void sync_props(App *g);
 void paths(App *g);
-void reset_routes(App *g);
+void reset_routes(App *g, fw_alloc_t *level);
 uint64_t route_digest(const Simulation *s, uint64_t hash);
 void pursue(App *g, Robot *r, V target, float speed);
 void kick_drone(App *g, Robot *r);
@@ -942,6 +998,12 @@ V spread(V d, float angle, unsigned seed);
 V aimed_shot(V forward, int gun, int pellet, unsigned seed);
 float advance_ads(const Player *p, float ads);
 void hands_tick(App *g, bool sameRun);
+void guest_actions_tick(App *g, bool sameRun);
+Player display_player(const App *g, int slot, float alpha);
+Quad display_bike(const App *g, float alpha);
+Robot display_robot(const App *g, int slot, float alpha);
+Pose display_prop(const App *g, int slot, float alpha);
+V display_drop(const App *g, int slot, float alpha);
 Hit cast(App *g, V origin, V dir, float range, int targets, int ignore);
 bool clear(App *g, V a, V b);
 void start(App *g);
@@ -950,7 +1012,7 @@ void simulate(App *g);
 bool standing_space(App *g, V *center, int ignore);
 void drive(App *g);
 void shove(Quad *q, V direction);
-V seat_pos(Quad *q, int seat);
+V seat_pos(const Quad *q, int seat);
 void cue(App *g, V a, V b, int kind, int sound);
 void effect(App *g, Effect e);
 void emit(App *g, Effect e, int except);
