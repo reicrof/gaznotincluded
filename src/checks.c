@@ -1876,8 +1876,12 @@ void continuity_check(App *g)
          unsigned t = g->sim->now - g->testStart;
          if (g->input.me == 2 && t == 35)
             CHECK(fw_game_release(g->game, TOSS));
-         if (t > 70)
+         // The roster and snapshots arrive independently. Keep the first
+         // guest connected until it sees the late guest's pawn retire, so
+         // both clients can check the first identity through their last tick.
+         if (t > 70 && (g->input.me == 2 || !fresh->joined))
          {
+            CHECK(g->input.me == 2 || !g->sim->pawn[2].value);
             CHECK(held(self(g))->type == (g->input.me == 1 ? EMPTY : PISTOL) && m->bike.pos.x > 2.f);
             fw_game_exit(g->game, 0);
          }
@@ -2024,7 +2028,7 @@ void continuity_check(App *g)
          break;
       default:
          CHECK(g->sim->now - g->testStart < 300);
-         if (g->sim->now - g->testStart > 100 && !fresh->joined)
+         if (g->sim->now - g->testStart > 100 && !fresh->joined && !p->joined)
          {
             CHECK(held(self(g))->type == PISTOL && held(self(g))->ammo == 6);
             printf("Host picked up the guest's six-round pistol\n");
