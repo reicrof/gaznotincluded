@@ -142,7 +142,7 @@ void skin_arms(App *g, const fw_view_t *view, const HandPose *h, fw_frame_overla
    for (int i = 0; i < 2; i++)
       fw_pose_solve_two_bone(pose, a->chain[i], h->wrists[i]);
    draw->skin = fw_pose_finish(pose, frame);
-   draw->owner = g->sim->pawn[g->sim->me];
+   draw->owner = g->sim->pawn[g->input.me];
    draw->batch = (fw_model_batch_t){.model = a->model, .instances = &draw->body, .count = 1,
                                    .pick_entities = &draw->owner, .solved = &draw->skin};
    out->models = &draw->batch;

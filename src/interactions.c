@@ -50,7 +50,7 @@ static void carry(App *g, int i, Hit h, bool launch)
    }
    int j = p->hold - 1;
    Pose pose = g->sim->m.prop[j];
-   Furniture *f = &g->sim->furn[j];
+   Furniture *f = &g->level->furn[j];
    fw_body_t *b = body(g, f->id);
    V grip = add(pose.pos, twist(links->grip, pose.q));
    V delta = sub(add(eye(p), mul(look(p), 1.68)), grip);
@@ -89,7 +89,7 @@ static void carry(App *g, int i, Hit h, bool launch)
          V velocity = fw_entity_velocity(g->reg, f->id);
          // Limit release speed at the next publication, including the
          // gravity step that follows this queued impulse.
-         V freeFall = add(velocity, mul(fw_physics_gravity(g->sim->world), DT));
+         V freeFall = add(velocity, mul(fw_physics_gravity(g->level->world), DT));
          V next = add(freeFall, mul(look(p), 6 * strength));
          float cap = f->kind == CHAIR || f->kind == LOG ? 8 : 6;
          push = sub(mul(unit(next), fminf(cap, len(next))), freeFall);
@@ -202,12 +202,12 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
             return;
          if (r->hp)
             return;
-         if (g->sim->downed[j].count)
+         if (g->level->downed[j].count)
             g->sim->recovery[j] = RECOVERY_TICKS;
          r->pos = spot;
          r->hp = (maxhp(r) + 1) / 2;
          r->shield = 2;
-         g->teleports |= 1u << j;
+         g->sim->teleports |= 1u << j;
          fw_entity_teleport(g->reg, g->sim->pawn[j], r->pos, &ZERO);
          break;
       }
@@ -221,7 +221,7 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
          q->seats[j] = i + 1;
          p->seat = j + 1;
          p->throwTime = p->charge = p->gripTime = 0;
-         g->teleports |= 1u << i;
+         g->sim->teleports |= 1u << i;
          fw_entity_teleport(g->reg, g->sim->pawn[i], v(48, i + 10, 0), &ZERO);
          break;
       }
@@ -286,7 +286,7 @@ void interact(App *g, int i)
                p->seat = 0;
                p->pos = pos;
                cue(g, pos, pos, 0, S_DISMOUNT);
-               g->teleports |= 1u << i;
+               g->sim->teleports |= 1u << i;
                fw_entity_teleport(g->reg, g->sim->pawn[i], pos, &ZERO);
                break;
             }

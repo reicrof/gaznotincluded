@@ -683,15 +683,44 @@ typedef struct
 } SpawnPool;
 _Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
 
-// The complete local timeline lives in the level. Only its native pointers need relocation.
+typedef struct
+{
+   Effect effect;
+   unsigned tick;
+} RecordedCue;
+
+typedef struct
+{
+   V pos;
+   int type;
+   unsigned ended;
+} FieldTail;
+
+// Only the admission and input adapter needs this state. Restart it with
+// private recordings. Keep physical controls and routing out of gameplay.
 typedef struct
 {
    fw_players_t players;
    Authority host;
+   Cmd local;
+   int menu, back, me, tab, focus, hover, style, debugCmd;
+   bool buttons[GAME_BUTTONS], click, enter;
+   float x, y, sens;
+   bool toggle, aiming, leave;
+   int lastSeat;
+} InputAdapter;
+
+// Ordinary gameplay values reflected for match review. Assets and the
+// local solver are rebuilt or bound separately by each owner.
+typedef struct
+{
+   fw_player_roster_t roster;
+   uint32_t lastPlayer;
+   unsigned teleports;
    PowerGrid grid;
    uint64_t effectTick;
    Gait gait[MAXP + ENEMIES];
-   fw_ragdoll_actor_t downed[MAXP];
+   fw_ragdoll_snapshot_t bodies[MAXP];
    unsigned recovery[MAXP];
    RobotFall falls[FALLS];
    unsigned fallSerial;
@@ -705,32 +734,61 @@ typedef struct
    float hitTime, killTime;
 
    fw_entity_group_id_t group;
-   fw_physics_t *world;
    Id pawn[MAXP];
-   Furniture furn[PROPS];
    Id atv, control[CONTROL_COUNT];
    fw_component_type_t type[ENTITY_KINDS];
    fw_tag_t tag[ENTITY_KINDS];
-   Lodge lodge;
    Match m;
-   Cmd cmd[MAXP], local;
+   Cmd cmd[MAXP];
    Round round[BULLETS];
    SpawnPool pool;
    uint32_t lastSpawn;
    Effect fx[160];
    int nextFx;
    unsigned now;
-   struct Routes *routes;
-   fw_nav_mesh_t *nav[2];
    Id botId[ENEMIES];
-   int menu, back, me, tab, focus, hover, oldphase, style, debugCmd;
-   // Keep the v4 checkpoint footprint. Quickload clears these slots before
-   // the first live tick. Private replays require the same action table.
-   bool buttons[256 + 4], click, enter;
-   float x, y, sens, yaw, pitch, time, ads;
-   bool toggle, aiming, leave;
-   int lastSeat;
+   int oldphase;
+   float yaw, pitch, time, ads;
+   RecordedCue cues[CUE_HISTORY];
+   unsigned nextCue;
+   FieldTail tails[FIELDS];
+   CameraMotion cameras[MAXP];
 } Simulation;
+
+// A route suggests a direction. Movement is always clipped against the current
+// geometry, including furniture still in motion while the navmesh settles.
+typedef struct
+{
+   V c, half;
+   int prop;
+} Obstacle;
+enum
+{
+   SIDE = 177,
+   DECK = SIDE * SIDE,
+   LAYERS = 4,
+   AIR = LAYERS * DECK
+};
+typedef struct Routes
+{
+   Obstacle box[680 + PROPS * SHAPES];
+   int fixed, count;
+   uint8_t baked[AIR];
+   int searches, cursor;
+   bool waiting[ENEMIES], granted[ENEMIES];
+} Routes;
+
+typedef struct
+{
+   Simulation sim;  // World root at offset zero.
+   fw_ragdoll_actor_t downed[MAXP];
+   fw_physics_t *world;
+   Routes *routes;
+   fw_nav_mesh_t *nav[2];
+   Furniture furn[PROPS];
+   Lodge lodge;
+} Level;
+_Static_assert(offsetof(Level, sim) == 0, "World root");
 
 typedef struct
 {
@@ -740,20 +798,7 @@ typedef struct
    bool toggle, leave;
 } MenuInput;
 
-MenuInput menu_state(const Simulation *s);
-
-typedef struct
-{
-   Effect effect;
-   unsigned tick;
-} RecordedCue;
-
-typedef struct
-{
-   V pos;
-   int type;
-   unsigned ended;
-} FieldTail;
+MenuInput menu_state(const InputAdapter *s);
 
 typedef struct
 {
@@ -769,6 +814,8 @@ typedef struct App
 {
    fw_game_t *game;
    Simulation *sim;
+   Level *level;
+   InputAdapter input;
    bool watching, menuInput, liveToggle;
    float liveSens;
    fw_entity_registry_t *reg;
@@ -802,10 +849,6 @@ typedef struct App
    fw_alloc_tmp_t acousticScope, matchScope;
    fw_physics_t *acousticWorld;
    fw_audio_playback_t wind, bed, hearth, generator;
-   RecordedCue cues[CUE_HISTORY];
-   unsigned nextCue;
-   FieldTail tails[FIELDS];
-   CameraMotion cameras[MAXP];
    bool recordedMotion;
    uint64_t reviewId, reviewGridTick;
    ReviewAudio reviewAudio;
@@ -820,7 +863,6 @@ typedef struct App
    uint64_t mapRevision;
    struct App *matchScene;  // Presentation only, outside the saved world.
    fw_alloc_t *reviewLevel;  // Owned by the match scene, never the live level.
-   unsigned teleports;
    bool thirdPerson;
    Multiplayer mp;
    float sfx, uiVol, nameSize, ambience;
@@ -858,7 +900,8 @@ fw_match_render_ops_t match_render(void);
 bool review_file(App *g);
 void gren_mark(App *g, unsigned kind, unsigned actor, unsigned value, V pos);
 void mark_objective(App *g);
-App *test_app(void);
+App *test_app(fw_alloc_t *frame);
+void publish_roster(App *g);
 bool replay_init(App *g, fw_alloc_t *level, fw_entity_registry_t *entities);
 extern const fw_game_map_ops_t lodge_maps;
 bool lodge_decode(App *g, LodgeMap *map, const void *bytes, size_t size);
@@ -868,6 +911,7 @@ void publish_round(App *g);
 bool build_world(App *g, fw_alloc_t *level);
 void replay_capture(fw_game_t *game, void *root);
 void replay_restored(fw_game_t *game, void *root);
+uint64_t private_replay_digest(const fw_game_t *game, uint64_t hash);
 uint64_t replay_digest(const fw_game_t *game, uint64_t hash);
 void resume_controls(App *g);
 void replay_presented(fw_game_t *game, fw_frame_info_t info);
@@ -926,7 +970,7 @@ static inline bool playing(const App *g)
 }
 static inline Player *self(App *g)
 {
-   return &g->sim->m.player[g->sim->me];
+   return &g->sim->m.player[g->input.me];
 }
 static inline int slots(Player *p)
 {
@@ -989,7 +1033,7 @@ void release_world(App *g);
 void sync_props(App *g);
 void paths(App *g);
 void reset_routes(App *g, fw_alloc_t *level);
-uint64_t route_digest(const Simulation *s, uint64_t hash);
+uint64_t route_digest(const Level *level, uint64_t hash);
 void pursue(App *g, Robot *r, V target, float speed);
 void kick_drone(App *g, Robot *r);
 bool sightline(App *g, V from, V to);
@@ -1024,7 +1068,7 @@ void go(App *g, int menu);
 void set_palette(App *g, int palette);
 void message(App *g, const char *msg);
 void control(App *g);
-bool check_sights(void);
+bool check_sights(fw_alloc_t *frame);
 bool check_assets(const char *directory, bool test_drops);
 bool check_character(
     const void *bytes, size_t size, fw_alloc_t *arena, fw_alloc_t *frame, const char *path, bool arms, bool test_drop);
@@ -1054,13 +1098,12 @@ void movement_sound(App *g, App *scene);
 void stop_scene_loops(App *g);
 void stop_scene_sound(App *g);
 void reset_cues(App *g);
-bool match_effect_pose(const fw_match_pose_t *p, int kind);
 void record_effect(App *g, Effect e);
 void record_sound(App *g, int id, V at);
 void review_audio(App *g, const fw_match_view_t *viewer);
 int phase_sound(int phase);
 bool spatial_mode(App *g, bool headphones);
-void viewmodel(App *g, const fw_view_t *view, fw_frame_overlay_t *out);
+void viewmodel(App *g, const fw_view_t *view, float alpha, fw_frame_overlay_t *out);
 void test_tick(App *g);
 int reload_pocket(Player *p, Gear *w);
 void reload_done(Player *p, Gear *w);

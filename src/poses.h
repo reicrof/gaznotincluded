@@ -62,6 +62,8 @@ bool draw_fall(Models *m, int i, float alpha, RobotPose *mounts);
 Character robot_character(int index, const Robot *robot, Gait gait, float time);
 const fw_ragdoll_rig_t *robot_rig(const App *g);
 fw_pose_t *robot_release_pose(const App *g, const RobotFall *fall, fw_alloc_t *frame);
+unsigned character_joints(const App *g, int avatar);
+const fw_ragdoll_rig_t *character_rig(const App *g, int avatar);
 void skin_character(Models *m, const Character *actor, RobotPose *mounts);
 void inspect_character(Models *m);
 RobotPose automaton(Models *m, int index, const Robot *r);

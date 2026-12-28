@@ -35,15 +35,15 @@ static bool prepare(const fw_game_t *game, fw_game_map_t *map)
    if (!old)
       return true; // Initial load. The normal startup path opens the room.
    candidate->restart = true;
-   s->players = old->players;
-   s->me = old->me;
+   next->input.players = live->input.players;
+   next->input.me = live->input.me;
    s->now = old->now;
-   s->toggle = live->liveToggle;
-   s->sens = live->liveSens;
-   s->local = (Cmd){.waves = old->local.waves, .role = old->local.role, .avatar = old->local.avatar};
+   next->input.toggle = live->liveToggle;
+   next->input.sens = live->liveSens;
+   next->input.local = (Cmd){.waves = live->input.local.waves, .role = live->input.local.role, .avatar = live->input.local.avatar};
    s->m.run = old->m.run;
    s->m.debug = old->m.debug;
-   s->m.waves = old->m.waves ? old->m.waves : old->local.waves;
+   s->m.waves = old->m.waves ? old->m.waves : live->input.local.waves;
    if (next->guest)
    {
       // The first authoritative snapshot builds the guest scene.
@@ -51,12 +51,12 @@ static bool prepare(const fw_game_t *game, fw_game_map_t *map)
       build_lodge(next, 1);
       return true;
    }
-   memcpy(s->host.input, old->host.input, sizeof s->host.input);
-   fw_players_clear_bots(&s->players);
+   memcpy(next->input.host.input, live->input.host.input, sizeof next->input.host.input);
+   fw_players_clear_bots(&next->input.players);
    s->m.bots = old->m.bots;
    for (int i = 0; i < MAXP; ++i)
    {
-      const fw_player_t *player = fw_player_at(&s->players.roster, i);
+      const fw_player_t *player = fw_player_at(&next->input.players.roster, i);
       // Slot zero is the control seat on a dedicated server, with no local pawn.
       if ((!i && dedicated(live)) || !player || (player->flags & FW_PLAYER_RESERVED))
          continue;
@@ -75,6 +75,8 @@ static void activate(fw_game_t *game, const fw_game_map_t *map)
    candidate->active = g;
    g->reg = map->entities;
    g->sim = map->data;
+   g->level = next->level;
+   g->input = next->input;
    g->map = next->map;
    g->mapRevision = next->mapRevision;
    g->lighting = next->lighting;
@@ -88,14 +90,14 @@ static void activate(fw_game_t *game, const fw_game_map_t *map)
                           .lastRole = -1, .lastAvatar = -1};
    g->connected = false;
    g->menuInput = g->startWhenReady = false;
-   g->ttl = g->teleports = 0;
+   g->ttl = g->sim->teleports = 0;
    reset_cues(g);
    if (g->guest)
       go(g, ROOM);
    else
    {
       if (g->audio)
-         fw_audio_configure_occlusion(g->audio, g->sim->world, NULL);
+         fw_audio_configure_occlusion(g->audio, g->level->world, NULL);
       publish_round(g);
       go(g, GAME);
    }
@@ -117,6 +119,7 @@ static void release(fw_game_map_t *map)
    release_world(g);
    g->map = NULL;
    g->sim = NULL;
+   g->level = NULL;
 }
 
 const fw_game_map_ops_t lodge_maps = {.prepare = prepare, .activate = activate, .release = release};
