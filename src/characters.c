@@ -229,6 +229,20 @@ static fw_pose_t *solve_character(const CharacterRig *a, const Character *c, fw_
       fw_ik_target_t goal = c->goals[i];
       if (i < 2)
          goal.position = add(goal.position, offset);
+      else if (c->lift > 0 && !goal.weight)
+      {
+         // Lift the animated ankle only during the swing phase. The
+         // planted foot stays on the supporting collider under the layer.
+         float swing = fmaxf(0, sinf(c->gait.stride + (i == 3 ? PI : 0)));
+         V ankle, knee;
+         if (swing && fw_pose_point_world(pose, a->chain[i].tip, ZERO, &ankle) &&
+             fw_pose_point_world(pose, a->chain[i].middle, ZERO, &knee))
+         {
+            goal.position = add(ankle, up(c->lift * swing));
+            goal.pole = add(knee, forward(-c->body.yaw));
+            goal.weight = c->gait.weight * (1 - c->gait.air);
+         }
+      }
       if (goal.weight > 0)
          fw_pose_solve_two_bone(pose, a->chain[i], goal);
    }

@@ -1,5 +1,6 @@
 #include "grenville.h"
 #include <fieldwork/map_file.h>
+#include <fieldwork/json_view.h>
 #include <sys/stat.h>
 
 // The immutable map supplies authoring data. Only the current layout gets live IDs.
@@ -11,7 +12,8 @@ typedef struct { uint32_t role; } Role;
 typedef struct { uint32_t layouts, control; } Collider;
 typedef struct
 {
-   uint32_t layouts, tile, body;
+   uint32_t layouts, tile, body, cover;
+   float thickness, recovery;
    V tint;
    fw_authored_id_t lamp;
    bool breaker;
@@ -54,9 +56,12 @@ _Static_assert(COUNT(tiles) == FW_SIGNAL + 1 && COUNT(kinds) == LOG + 1, "Missin
     .choices = labels, .choice_count = COUNT(labels)}
 static const fw_component_field_t group_fields[] = {CHOICE(Role, role, groups)};
 static const fw_component_field_t control_fields[] = {CHOICE(Role, role, controls)};
+static const char *const covers[] = {"none", "snow", "mud"};
 static const fw_component_field_t surface_fields[] = {
     FIELD(Surface, layouts, UINT, 1, 7), CHOICE(Surface, tile, tiles), FIELD(Surface, tint, COLOR, 0, 16),
-    FIELD(Surface, lamp, REFERENCE, 0, 0), FIELD(Surface, breaker, BOOL, 0, 1), CHOICE(Surface, body, bodies)};
+    FIELD(Surface, lamp, REFERENCE, 0, 0), FIELD(Surface, breaker, BOOL, 0, 1), CHOICE(Surface, body, bodies),
+    CHOICE(Surface, cover, covers), FIELD(Surface, thickness, FLOAT, 0, .35),
+    FIELD(Surface, recovery, FLOAT, 0, 600)};
 static const char *const control_links[] = {"none", "button", "store", "breaker", "generator"};
 static const fw_component_field_t collider_fields[] = {
     FIELD(Collider, layouts, UINT, 1, 7), CHOICE(Collider, control, control_links)};
@@ -373,6 +378,16 @@ static bool geometry(const fw_map_file_t *file, LodgeMap *map, const MapLighting
          return false;
       if (!collider)
       {
+         if (o->data.surface.cover)
+         {
+            if (l->coverNode || b.tilt || b.yaw || o->body != SOLID || b.size.x < 1 || b.size.z < 1)
+               return false;
+            l->coverNode = map->count;
+            l->coverMaterial = o->data.surface.cover;
+            l->coverDepth = o->data.surface.thickness;
+            l->coverRecovery = o->data.surface.recovery;
+            l->ground = b;
+         }
          l->artNode[l->n] = map->count;
          if (l->n >= COUNT(l->art) - DEBUG_BOXES)
             return false;
@@ -845,6 +860,7 @@ void build_lodge(App *g, int count)
 {
    Lodge *l = &g->sim->lodge;
    *l = g->map->layouts[count <= 3 ? 0 : count <= 6 ? 1 : 2];
+   memset(&g->sim->tracks, 0, sizeof g->sim->tracks);
    memcpy(g->sim->furn, g->map->props, sizeof g->sim->furn);
    for (int i = 0; i < PROPS; ++i)
    {
@@ -863,4 +879,52 @@ void build_lodge(App *g, int count)
             l->solid[l->ns++] = (Wall){p, size, 0};
             l->art[l->n++] = (fw_instance_t){.center = p, .size = size, .tint = tint, .tile = FW_CONCRETE};
          }
+}
+
+// Inspect the staged component on the same authored receiver. Preview never
+// changes the running simulation, recorded journal or support collider.
+void ground_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+{
+   const App *g = ctx->state;
+   const Lodge *l = &g->sim->lodge;
+   if (!l->coverNode)
+      return;
+   fw_surface_layer_t layer = ground_layer(g->sim);
+   if (ctx->editor_map && g->map)
+   {
+      fw_authored_id_t id = g->map->nodes[l->coverNode].uid;
+      for (const fw_map_marker_t *m = fw_map_markers(ctx->editor_map); m; m = m->next)
+      {
+         if (m->uid.high != id.high || m->uid.low != id.low || !m->extras_json)
+            continue;
+         fw_json_view_t j;
+         if (!fw_json_view(&j, m->extras_json, strlen(m->extras_json), ctx->frame))
+            break;
+         int root = fw_json_field(&j, 0, "fieldwork");
+         int components = root < 0 ? -1 : fw_json_field(&j, root, "components");
+         int surface = components < 0 ? -1 : fw_json_field(&j, components, "grenville.surface");
+         if (surface < 0)
+            break;
+         int a = fw_json_field(&j, surface, "cover");
+         int b = fw_json_field(&j, surface, "thickness");
+         int c = fw_json_field(&j, surface, "recovery");
+         char name[16];
+         unsigned material = l->coverMaterial;
+         if (a >= 0 && fw_json_string(&j, a, name, sizeof name))
+            for (unsigned i = 0; i < COUNT(covers); ++i)
+               if (!strcmp(name, covers[i]))
+                  material = i;
+         layer = ground_cover(g->sim, material,
+                              b < 0 ? l->coverDepth : clamp(strtof(j.text+j.tokens[b].begin, NULL), 0, .35f),
+                              c < 0 ? l->coverRecovery : clamp(strtof(j.text+j.tokens[c].begin, NULL), 0, 600));
+         break;
+      }
+   }
+   if (layer.thickness > 0)
+   {
+      fw_surface_layer_t *out = fw_alloc_push_struct(ctx->frame, fw_surface_layer_t);
+      *out = layer;
+      scene->layers = out;
+      scene->layer_count = 1;
+   }
 }

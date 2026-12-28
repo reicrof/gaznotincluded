@@ -251,7 +251,7 @@ static void player_tick(App *g, int i)
       weapons(g, i);
    if (p->seat)
       return;
-   V speed = walk_velocity(p, c);
+   V speed = mul(walk_velocity(p, c), ground_speed(g->sim, p->pos));
    speed.y = fw_entity_velocity(g->reg, g->sim->pawn[i]).y;
    fw_solid_contacts_t contacts = fw_body_solid_contacts(body(g, g->sim->pawn[i]));
    for (unsigned j = 0; j < contacts.count; j++)

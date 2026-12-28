@@ -170,7 +170,11 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    REQUIRE(!fw_window_captured(g->game->window));
    draw(ctx, scene);
    if (step && !strcmp(mode, "entities"))
+   {
       check_owners(g, scene);
+      REQUIRE(scene->layer_count == 1 && scene->layers[0].thickness == .08f);
+      REQUIRE(scene->layers[0].history == &g->sim->tracks.marks);
+   }
    actors = 0;
    for (unsigned i = 0; i < scene->model_batch_count; i++)
    {
@@ -1474,6 +1478,15 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
    mode = getenv("GREN_EDITOR_TEST");
    const char *replay = getenv("GREN_REPLAY_TEST");
    REQUIRE(getenv("XDG_DATA_HOME") && getenv("FW_TEST_OFFSCREEN"));
+   if (getenv("GREN_GROUND_TEST"))
+   {
+      void ground_test_setup(fw_game_module_t *);
+      fw_game_module_t test = *module;
+      fw_game_config_t options = *config;
+      options.offscreen = options.fixed_frame = true;
+      ground_test_setup(&test);
+      return fw_game_run_on_display(display, &options, &test, launch);
+   }
    if (getenv("GREN_SHARED_TEST"))
    {
       fw_game_module_t shared = *module;

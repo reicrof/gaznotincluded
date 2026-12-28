@@ -1,0 +1,175 @@
+#include <SDL3/SDL.h>
+#include "grenville.h"
+
+// Same fixed simulation and camera in each pass. Populate the real ring with
+// reproducible curved tread and shoe samples so lighting comparisons line up.
+static void (*advance)(fw_game_t *, bool);
+static unsigned frames, uploads, updates;
+static Uint64 startTime, previousTime, samples[90];
+static fw_surface_history_t busy;
+static const char *mode;
+#define CHECK(e)                                                           \
+   do                                                                      \
+   {                                                                       \
+      if (!(e))                                                            \
+      {                                                                    \
+         fprintf(stderr, "Ground check failed at %d: %s\n", __LINE__, #e); \
+         exit(1);                                                          \
+      }                                                                    \
+   } while (0)
+
+static void track_sample(fw_game_t *game, bool paused)
+{
+   advance(game, paused);
+   App *g = game->state;
+   Simulation *s = g->sim;
+   if (s->now != 6)
+      return;
+   CHECK(s->lodge.coverMaterial == COVER_SNOW && s->lodge.coverDepth == .08f);
+   if (!strcmp(mode, "walk"))
+   {
+      // Enter the scene once, then use real action input and the physics
+      // worker. No test stamps are injected in this pass.
+      g->thirdPerson = true;
+      self(g)->pos = v(4,.818f,30.2f);
+      CHECK(fw_entity_teleport(g->reg, s->pawn[s->me], self(g)->pos, &ZERO));
+      CHECK(fw_game_press(game, MOVE_AHEAD));
+      return;
+   }
+   if (!strcmp(mode, "mud"))
+      s->lodge.coverMaterial = COVER_MUD;
+   if (!strcmp(mode, "deep"))
+      s->lodge.coverDepth = .21f;
+   fw_surface_layer_t l = ground_layer(s);
+   fw_surface_history_t *h = &s->tracks.marks;
+   if (!strcmp(mode, "busy"))
+   {
+      // Full ring with staggered ages, like a long co-op game. Keep the
+      // synthetic clock in the draw fixture, away from game/replay time.
+      for (unsigned i = 0; i < FW_SURFACE_MARKS; i++)
+      {
+         l.tick = i;
+         float x = (int)((i * 397) % 850) * .1f - 42.5f;
+         float z = 18.f + (i * 191 % 245) * .1f;
+         V p = v(x,l.center.y, (i % 2 ? 1 : -1) * z);
+         CHECK(fw_surface_stamp(&busy, &l, i%4, p, i * .59f, .92f));
+      }
+   }
+   for (int i = 0; i < 25; i++)
+   {
+      float side = i % 2 ? -1 : 1, z = 30 - i * .61f;
+      V p = v(3.58f + .128f * side + .36f * sinf(z * .64f), l.center.y, z);
+      if (fw_surface_contains(&l, p))
+         CHECK(fw_surface_stamp(h, &l, SOLE, p, side * .125f - .23f * cosf(z * .64f), .92f));
+   }
+   for (int side = -1; side <= 1; side += 2)
+   {
+      V previous = ZERO;
+      for (int i = 0; i < 60; i++)
+      {
+         float z = 31 - i * .2f;
+         V p = v(5.28f + .554f * side - .065f * (z - 27) * (z - 27), l.center.y, z);
+         if (i)
+            CHECK(fw_surface_stroke(h, &l, TREAD, previous, p, atan2f(p.x - previous.x, .2f), .87f, i * .2f / .112f));
+         previous = p;
+      }
+   }
+}
+
+static fw_camera_t angle(const fw_game_t *game, float alpha)
+{
+   (void)game;
+   (void)alpha;
+   if (!strcmp(mode, "walk"))
+      return (fw_camera_t){.eye = {4.47f,1.02f,31.6f}, .yaw = -.08f, .pitch = -.22f, .vertical_fov = .99f};
+   if (!strcmp(mode, "low"))
+      return (fw_camera_t){.eye = {3.18f,.47f,28.47f}, .yaw = .265f, .pitch = -.245f, .vertical_fov = .92f};
+   if (!strncmp(mode, "wide", 4))
+      return (fw_camera_t){.eye = {4, 1.44, 29}, .pitch = -.31f, .vertical_fov = 1.09f};
+   return (fw_camera_t){.eye = {4, 1.18, 29}, .pitch = -.672f, .vertical_fov = 1.03f};
+}
+
+static void ground_scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+{
+   draw(ctx, scene);
+   if (strstr(mode, "bare"))
+      scene->layer_count = 0;
+   else if (frames > 8)
+   {
+      CHECK(scene->layer_count == 1);
+      if (busy.serial)
+      {
+         fw_surface_layer_t *layer = fw_alloc_push_struct(ctx->frame, fw_surface_layer_t);
+         *layer = scene->layers[0];
+         layer->history = &busy;
+         layer->tick = FW_SURFACE_MARKS + frames;
+         scene->layers = layer;
+      }
+   }
+}
+
+static int compare_time(const void *a, const void *b)
+{
+   Uint64 x = *(const Uint64 *)a, y = *(const Uint64 *)b;
+   return (x > y) - (x < y);
+}
+
+static void finish(fw_game_t *game, fw_frame_info_t info)
+{
+   if (++frames == 30)
+      previousTime = startTime = SDL_GetTicksNS();
+   if (frames > 30 && frames <= 120)
+   {
+      Uint64 now = SDL_GetTicksNS();
+      samples[frames-31] = now-previousTime;
+      previousTime = now;
+      uploads += info.layer_bytes;
+      updates += info.layer_tiles;
+   }
+   if (frames == 120)
+   {
+      if (!strcmp(mode, "walk"))
+      {
+         App *g = game->state;
+         const fw_surface_history_t *h = &g->sim->tracks.marks;
+         unsigned soles = 0;
+         for (unsigned i = 0; i < h->serial && i < FW_SURFACE_MARKS; ++i)
+            soles += h->marks[i].brush == SOLE;
+         printf("Worker walk ended at z %.2f with %u boot contacts\n", self(g)->pos.z, soles);
+         CHECK(soles >= 7 && self(g)->pos.z < 26);
+      }
+      qsort(samples, 90, sizeof *samples, compare_time);
+      CHECK(strstr(mode, "bare") ? !updates : updates && uploads == updates * 16384);
+      printf(
+          "Ground %s %ux%u: %.2f ms/frame, median %.2f, p95 %.2f over 90 frames, %u tile uploads (%u bytes)\n",
+          mode,
+          info.width,
+          info.height,
+          (previousTime - startTime) / 90.e6,
+          samples[45] / 1.e6, samples[85] / 1.e6,
+          updates,
+          uploads);
+      fw_renderer_capture_next(game->renderer, true);
+   }
+   if (frames == 121)
+   {
+      SDL_Surface *image = SDL_CreateSurface(info.width, info.height, SDL_PIXELFORMAT_RGBA32);
+      CHECK(
+          image && fw_renderer_read_capture(
+                       game->renderer, info.width, info.height, image->pixels, info.width * info.height * 4));
+      CHECK(SDL_SavePNG(image, getenv("GREN_GROUND_CAPTURE")));
+      SDL_DestroySurface(image);
+      fw_game_exit(game, 0);
+   }
+}
+
+void ground_test_setup(fw_game_module_t *test)
+{
+   mode = getenv("GREN_GROUND_TEST");
+   advance = test->fixed_update;
+   test->fixed_update = track_sample;
+   test->camera = angle;
+   test->overlay = NULL;
+   test->build_scene = ground_scene;
+   test->presented = finish;
+}

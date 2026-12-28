@@ -220,6 +220,14 @@ static void step_sound(App *g, App *scene, int id, V pos, int player)
       world_sound(g, id, pos);
 }
 
+static bool wood_floor(const Simulation *s, V p)
+{
+   if (!s->lodge.coverNode)
+      return sound_room(p) != 0;
+   fw_surface_layer_t layer = ground_layer(s);
+   return !fw_surface_contains(&layer, p);
+}
+
 void movement_sound(App *g, App *scene)
 {
    Simulation *s = scene->sim;
@@ -230,8 +238,8 @@ void movement_sound(App *g, App *scene)
       {
          V pos = s->m.player[i].pos;
          bool second = scene->landings[i]++ & 1;
-         int id = sound_room(pos) ? (second ? S_LAND_WOOD_B : S_LAND_WOOD)
-                                  : (second ? S_LAND_SNOW_B : S_LAND_SNOW);
+         int id = wood_floor(s, pos) ? (second ? S_LAND_WOOD_B : S_LAND_WOOD)
+                                     : (second ? S_LAND_SNOW_B : S_LAND_SNOW);
          step_sound(g, scene, id, add(pos, up(-.73f)), i);
       }
       int phase = stride->stride >= PI;
@@ -249,7 +257,7 @@ void movement_sound(App *g, App *scene)
          static const int wood[] = {S_WOOD_0, S_WOOD_1, S_WOOD_2, S_WOOD_3};
          static const int snow[] = {S_SNOW_0, S_SNOW_1, S_SNOW_2, S_SNOW_3};
          int take = scene->steps[i]++ % 4;
-         int id = sound_room(p->pos) ? wood[take] : snow[take];
+         int id = wood_floor(s, p->pos) ? wood[take] : snow[take];
          step_sound(g, scene, id, add(p->pos, up(-.73f)), i);
       }
       else

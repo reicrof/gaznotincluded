@@ -47,7 +47,7 @@ typedef struct
 {
    int index, avatar;
    Gait gait;
-   float time;
+   float time, lift;
    Pose3 *weapon;
    int weaponParts;
    fw_model_instance_t body;

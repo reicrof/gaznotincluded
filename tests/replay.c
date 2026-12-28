@@ -597,6 +597,7 @@ static void compare_effects(App *g, fw_match_view_t view)
    s->m.enemy[0] = (Robot){.hp = 3, .kind = LASER, .pos = {1, 2, 3}, .timer = .35f, .rest = .2f, .flash = .08f};
    s->m.area[0] = (Field){.type = FIRE, .serial = 1, .pos = {4, 0, 4}, .time = 4};
    s->m.area[1] = (Field){.type = SMOKE, .serial = 2, .pos = {2, 0, 2}, .time = 6};
+   s->lodge = g->sim->lodge;
    s->grid.powered = true;
    s->view.hands.release = .21f;
    s->view.weaponMotion.offset = v(.01f, -.02f, .33f);
@@ -615,6 +616,11 @@ static void compare_effects(App *g, fw_match_view_t view)
          live->tails[1] = (FieldTail){s->m.area[1].pos, SMOKE, n};
          s->m.area[1] = (Field){0};
       }
+      if (n == 229)
+      {
+         fw_surface_layer_t layer = ground_layer(s);
+         REQUIRE(fw_surface_stamp(&s->tracks.marks, &layer, SOLE, v(4,-.1f,25), 0, .9f));
+      }
       if (n == 240)
       {
          // Every new kind must have a representative case.
@@ -628,16 +634,23 @@ static void compare_effects(App *g, fw_match_view_t view)
    }
    fw_match_sample_t sample = {0};
    gren_match_sample(&host, &sample);
-   fw_match_frame_t f = {.tick = s->now, .poses = sample.poses, .pose_count = sample.count};
+   fw_match_frame_t f = {.tick = s->now, .poses = sample.poses, .pose_count = sample.count,
+                         .world = sample.world, .world_bytes = sample.world_bytes};
    fw_match_scene_t out = {0};
    view.frame = &f;
    view.mode = FW_MATCH_EYES;
    view.target = CREW;
-   REQUIRE(view.info->version.release == 8);
+   REQUIRE(view.info->version.release == 9);
    for (int pass = 0; pass < 2; ++pass)
    {
       REQUIRE(match_render().prepare(g->game, &view, &out));
       REQUIRE(out.state == scene && scene->recordedMotion);
+      fw_surface_layer_t layer = ground_layer(scene->sim);
+      fw_surface_layer_t originalLayer = ground_layer(s);
+      // Sample the same tread groove in the live and restored record.
+      float pressed = fw_surface_compression(&originalLayer, v(4,-.1f,25));
+      REQUIRE(pressed > .6f && scene->sim->tracks.marks.serial == 1);
+      REQUIRE(fw_surface_compression(&layer, v(4,-.1f,25)) == pressed);
       REQUIRE(fw_particles_count(host.level) > 1000);
       REQUIRE(fw_particles_count(scene->reviewLevel) == fw_particles_count(host.level));
       REQUIRE(fw_decals_count(host.level) == 6 && fw_decals_count(scene->reviewLevel) == 6);

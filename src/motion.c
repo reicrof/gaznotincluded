@@ -798,7 +798,11 @@ void survivor(Models *m, int index, V feet, float yaw, float height, const Playe
    const Simulation *s = m->g->sim;
    Character c = {.index = index, .avatar = avatar, .player = p, .time = s->time};
    if (p)
+   {
       c.gait = s->gait[index];
+      if (p->hp && !p->seat)
+         c.lift = (1 - ground_speed(s, p->pos)) * .5f;
+   }
    c = prepare_character(m, c, feet, yaw, height);
    skin_character(m, &c, NULL);
 }

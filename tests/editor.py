@@ -321,8 +321,16 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     path.write_text(saved)
     run("upgrade", package)
     assert path.read_text() == saved and shipped.read_bytes() == published
+    for material in ("none", "mud", "snow"):
+        shipped.write_bytes(modify(published, "Snowfield 01", lambda n:
+                                   components(n)["grenville.surface"].update(cover=material, thickness=.23, recovery=0)))
+        validate(shipped)
     for name, component, fields in [
         ("Moonlight", "grenville.moon", {"intensity": "nan"}),
+        ("Snowfield 01", "grenville.surface", {"cover": "invalid"}),
+        ("Snowfield 01", "grenville.surface", {"thickness": .42}),
+        ("Snowfield 01", "grenville.surface", {"recovery": -4}),
+        ("Floorboard 01", "grenville.surface", {"cover": "snow", "thickness": .1}),
         ("Hall center light", "grenville.lamp", {"circuit": "bad"}),
         ("Hall center light", "fieldwork.light", {"cast_shadows": 3}),
         ("Hall center light", "grenville.lamp", {"pulse": -1}),

@@ -4,6 +4,7 @@
 #include <fieldwork/animation.h>
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
+#include <fieldwork/surface_layer.h>
 #include <fieldwork/network.h>
 #include <fieldwork/lobby.h>
 #if !FW_GAME_MANAGED_MATCHES
@@ -355,6 +356,9 @@ typedef struct
    uint16_t artNode[4300], meshNode[620]; // One-based indices, zero for debug racks.
    int n, ns, doors, windows;
    unsigned fixedCount;
+   unsigned coverNode, coverMaterial;
+   float coverDepth, coverRecovery;
+   fw_instance_t ground;
    struct
    {
       int box, source;
@@ -542,6 +546,7 @@ typedef struct
    GuestActions actions[MAXP];
    GuestRobotActions robots[ENEMIES];
    uint64_t seq, lastFrame, sceneSince;
+   unsigned powderSerial;
    unsigned arrived, requestId;
    Requests outgoing;
    ScenePage pages[SCENE_PAGES];
@@ -700,6 +705,21 @@ typedef struct
 } SpawnPool;
 _Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
 
+enum { COVER_NONE, COVER_SNOW, COVER_MUD };
+enum { SOLE, METAL_FOOT, HEAVY_FOOT, TREAD, BODY_DRAG, SCUFF, PUNCTURE, CRATER, PRINT_TYPES };
+typedef struct
+{
+   V point;
+   float phase;
+   unsigned contact;
+} Trail;
+
+typedef struct
+{
+   fw_surface_history_t marks;
+   Trail wheels[4], bodies[MAXP + FALLS], boots[MAXP];
+} GroundTracks;
+
 // The complete local timeline lives in the level. Only its native pointers need relocation.
 typedef struct
 {
@@ -708,6 +728,7 @@ typedef struct
    PowerGrid grid;
    uint64_t effectTick;
    Gait gait[MAXP + ENEMIES];
+   GroundTracks tracks;
    fw_ragdoll_actor_t downed[MAXP];
    unsigned recovery[MAXP];
    RobotFall falls[FALLS];
@@ -1117,6 +1138,15 @@ void interact(App *g, int i);
 void open_supplies(App *g, int i);
 void send_cmd(App *g, Cmd c);
 V walk_velocity(Player *p, const Cmd *c);
+fw_surface_layer_t ground_cover(const Simulation *s, unsigned material, float depth, float recovery);
+fw_surface_layer_t ground_layer(const Simulation *s);
+void ground_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
+void ground_contacts(App *g);
+void ground_impact(App *g, Effect e);
+void ground_powder(App *g, unsigned age);
+void wheel_track(App *g, int wheel, const V *point, float yaw, float slip);
+float ground_speed(const Simulation *s, V pos);
+void track_preview(App *g);
 void client_tick(App *g, Cmd c);
 void reconcile(App *g, uint64_t ack, bool snap);
 void local_flash(App *g, Player *p);

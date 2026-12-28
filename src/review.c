@@ -22,7 +22,7 @@ enum { HEALTH, WEAPON, ACTION }; // Original three FWMATCH1 words, in file order
 
 fw_match_version_t match_version(const App *g)
 {
-   return (fw_match_version_t){.game = 0x4752454e, .release = 8, .map = g->mapRevision, .schema = 1};
+   return (fw_match_version_t){.game = 0x4752454e, .release = 9, .map = g->mapRevision, .schema = 1};
 }
 
 fw_match_version_t match_resume(const fw_game_t *game)
@@ -295,6 +295,11 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
              .yaw = e->delta.x, .pitch = e->delta.y, .roll = e->delta.z, .eye_height = e->radius};
    }
    sample_cues(g, out);
+   const fw_surface_history_t *marks = &g->sim->tracks.marks;
+   // A match must have a world record on every tick, including pristine ground.
+   out->world_bytes = fw_surface_write(marks, out->world, sizeof out->world);
+   if (!out->world_bytes)
+      out->failed = true;
 }
 
 static const fw_match_pose_t *vehicle(const fw_match_frame_t *frame)
@@ -571,6 +576,13 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
    m->bike.powering = motor >> 24 & 1;
    if (rebuild)
       build_lodge(g, count);
+   if (frame->world_bytes)
+   {
+      if (!fw_surface_read(&s->tracks.marks, frame->world, frame->world_bytes, PRINT_TYPES))
+         return false;
+   }
+   else
+      s->tracks.marks.serial = 0;
    ReviewLayout layout = review_layout(viewer);
    bool packed = viewer->info->version.release >= 7;
    const fw_match_pose_t *rows[FALLS][3] = {0};
@@ -920,7 +932,7 @@ bool review_file(App *g)
    }
    else if (!strcmp(request, "latest"))
       request = NULL;
-   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1, 2, 3, 4, 5, 6}, 6);
+   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1, 2, 3, 4, 5, 6, 7, 8}, 8);
 }
 
 static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, fw_match_scene_t *out)

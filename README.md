@@ -129,6 +129,17 @@ The `layouts` bits 1, 2 and 4 select teams of 1–3, 4–6 and 7–10 respective
 
 Run `zig-out/bin/grenville --check-lighting maps/grenville.glb` to validate the scene and lighting before packaging.
 
+### Snow and tracks
+
+In F12, select **Snowfield 01** under Geometry. In `grenville.surface`, set `cover` to `snow`, `mud` or `none`. The staged cover, thickness and recovery preview use the current contacts. Save the map and restart the round to apply gameplay changes. The lodge supports one horizontal solid receiver per layout. The playable 96 m square excludes the hall and porch.
+
+- `thickness` is in metres, up to 0.35. The default 0.08 leaves movement unchanged. Above 0.10, grounded survivors lift their feet higher and slow down, and the ATV loses power. Collision stays on the firm ground.
+- `recovery` is in seconds, up to 600. The default is 90. Zero keeps impressions until the oldest contacts leave the 4,096-entry ring.
+- Survivors and grounded robots leave different prints. Landings press both boots into the surface, fast strides scuff the powder, and four suspension contacts cut tire tracks. Sliding bodies and ground impacts displace the same material. Smoke, snow spray and surface appearance stay cosmetic.
+- The host sends recent marks and refreshes older ranges for reconnects. Public match release 9 adds a seekable ground record. Earlier releases have no track data and still require a compatible map. The new private save, solo and host file names leave older recordings untouched.
+
+See [ground.c](src/ground.c) for contact rules, materials and shape profiles. The Fieldwork SDK owns the journal, displacement, shadows and texture cache.
+
 ## Weapons, supplies and transport
 
 Dropping a weapon on foot leaves its loaded rounds and reserves intact. Anyone with a free slot who doesn't already carry that weapon can take it. The host awards it to the first successful pickup.
@@ -248,11 +259,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v12.bin` | F5 and F6 solo save slot |
-| `solo-v12.replay`, `host-v9.replay` | Last completed manual recordings |
+| `quicksave-v13.bin` | F5 and F6 solo save slot |
+| `solo-v13.replay`, `host-v10.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v12-*.fwm`, `host-v9-*.fwm` | Match poses and events, including the final result for a completed match |
+| `solo-v13-*.fwm`, `host-v10-*.fwm` | Match poses and events, including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
@@ -265,10 +276,10 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v9.replay
+./grenville --headless --host-replay /path/to/host-v10.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v12-000.fwm
-./grenville --review /path/to/host-v9-000.fwm
+./grenville --review /path/to/solo-v13-000.fwm
+./grenville --review /path/to/host-v10-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
@@ -314,6 +325,8 @@ zig build -j4 -Doptimize=ReleaseFast -Dfieldwork-sdk=../fieldwork/zig-out/releas
 The macOS package is a command-line game folder, for example `dist/Grenville-macos-arm64.tar.gz` on Apple silicon.
 
 ### Running and testing
+
+Run `zig build -j4 -Dfieldwork=../Fieldwork-Surfaces -Doptimize=ReleaseFast test-ground` to compare identical offscreen views. The test saves PNG files in `build/ground/`, reports 90 frames after 30 warm-up frames and keeps capture readback out of the measurements. The fixture lays down reproducible tracks. The `busy` case exercises a full ring with staggered ages. To capture more views after building, run `python3 -B tests/ground.py deep wide-bare wide`.
 
 The following targets work on both platforms.
 

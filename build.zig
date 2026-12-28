@@ -34,6 +34,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "lib/libfieldwork_tls.a",
         "lib/libSDL3.a",
         "include/fieldwork/game.h",
+        "include/fieldwork/surface_layer.h",
         "include/fieldwork/ragdoll.h",
         "include/fieldwork/editor_ragdoll.h",
         "include/fieldwork/interaction.h",
@@ -179,6 +180,7 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: []const Path,
     if (testing) {
         m.addObjectFile(object(b, engine, optimize, "tests/editor.c", true));
         m.addObjectFile(object(b, engine, optimize, "tests/shared.c", true));
+        m.addObjectFile(object(b, engine, optimize, "tests/ground.c", true));
         m.addObjectFile(object(b, engine, optimize, "tests/replay.c", true));
     }
     return link(b, engine, m, name);
@@ -313,7 +315,7 @@ pub fn build(b: *Build) void {
 
     const driver = executable(b, engine, optimize, gameCode(b, engine, optimize, true), true);
     const installed_driver = b.addInstallArtifact(driver, .{});
-    for ([_][]const u8{ "editor", "replay" }) |suite| {
+    for ([_][]const u8{ "editor", "replay", "ground" }) |suite| {
         const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });
         test_cmd.step.dependOn(install);
         if (std.mem.eql(u8, suite, "replay")) test_cmd.step.dependOn(&audit.step);
