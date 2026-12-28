@@ -2,6 +2,7 @@
 #include <fieldwork/features.h>
 #if FW_HAS_COLLABORATION
 #include <fieldwork/collaboration.h>
+#include <SDL3/SDL_iostream.h>
 #endif
 static void preferences(App *g, bool save)
 {
@@ -57,10 +58,27 @@ static bool init(fw_game_t *game)
    g->game = game;
    g->opts = *(const Launch *)game->launch;
 #if FW_HAS_COLLABORATION
+   if (g->opts.editor && !fw_game_host_editor(game, lodge_file()))
+      return false;
+   if (g->opts.shared || g->opts.joinMenu || g->opts.code || g->opts.connect)
+      fw_game_set_editor_maintenance(game, maintain_session);
    if (g->opts.shared)
    {
-      fw_game_set_editor_maintenance(game, maintain_session);
       if (!fw_game_load_map(game, lodge_file()))
+         return false;
+   }
+   else if (!g->map)
+   {
+      // A joining client can replace the local lodge with a server draft.
+      // Keep the provisional map out of the permanent gameplay fingerprint.
+      char path[4096];
+      size_t size = 0;
+      if (!fw_game_asset_path(lodge_file(), path, sizeof path))
+         return false;
+      void *bytes = SDL_LoadFile(path, &size);
+      bool ok = bytes && load_lodge(game, bytes, size);
+      SDL_free(bytes);
+      if (!ok)
          return false;
    }
 #endif
@@ -446,6 +464,19 @@ typedef struct
    Launch launch;
 } Session;
 
+// A guest might be invited into the room editor after startup. The map
+// callbacks must already be registered when the invitation arrives.
+static void configure_lodge(Session *session)
+{
+   Launch *o = &session->launch;
+   bool maps = o->shared || (FW_HAS_COLLABORATION && (o->joinMenu || o->code || o->connect));
+   session->config.gameplay_file = maps ? NULL : lodge_file();
+#if FW_HAS_COLLABORATION
+   session->module.maps = maps ? &lodge_maps : NULL;
+   session->module.manual_map_entities = maps;
+#endif
+}
+
 // A Fieldwork session is either live or local for its entire lifetime.
 // Change hosts at the menu boundary while retaining the same window and GPU.
 static int play(fw_game_display_t *display, void *context)
@@ -474,6 +505,7 @@ static int play(fw_game_display_t *display, void *context)
       next.noHistory = o->noHistory;
       next.base = base;
       *o = next;
+      configure_lodge(session);
    }
 }
 
@@ -501,7 +533,13 @@ int main(int argc, char **argv)
       return 2;
    }
 
-   o.shared = getenv("FW_SHARED_F12") || getenv("FW_F12_SERVER");
+   bool configured = getenv("FW_SHARED_F12") || getenv("FW_F12_SERVER");
+   if (o.editor && configured)
+   {
+      fprintf(stderr, "--editor cannot be combined with FW_SHARED_F12 or FW_F12_SERVER.\n");
+      return 2;
+   }
+   o.shared = o.editor || configured;
    if (o.shared)
       o.threaded = true;
    if (o.shared && (!FW_HAS_COLLABORATION || o.characters || o.review || o.hostViewer || o.rewind || o.record))
@@ -509,9 +547,10 @@ int main(int argc, char **argv)
       fprintf(stderr, "Shared F12 requires a collaboration build and a playable session without recording or rewind.\n");
       return 2;
    }
-   fw_hdr_t hdr = {.tone_mapper = FW_TONE_MAP_ACES, .exposure_ev = 0, .bloom_strength = .15, .bloom_threshold = 1};
+   fw_hdr_t hdr = {.tone_mapper = FW_TONE_MAP_ACES, .exposure_ev = 0, .bloom_strength = .15, .bloom_threshold = 1, .pbr = true};
    static const fw_shader_request_t shaders[] = {{"ground_mist.frag", FW_SHADER_VOLUME}, {0}};
-   static const char *const parts[] = {"assets/grenville.glb", "assets/equipment.glb", "assets/sights.glb", NULL};
+   static const char *const parts[] = {"assets/grenville.glb", "assets/equipment.glb", "assets/sights.glb",
+                                       "assets/IMN1.glb", "assets/desert_eagle.glb", NULL};
    static const char *const images[] = {"assets/impacts.png", "assets/winter.png", NULL};
    fw_game_config_t config = {
        .preload = {.parts = parts, .images = images, .shaders = shaders,
@@ -519,7 +558,7 @@ int main(int argc, char **argv)
                                 FW_PIPELINE_TONEMAP | FW_PIPELINE_BLOOM_DOWN | FW_PIPELINE_BLOOM_UP |
                                 FW_PIPELINE_PARTICLES | FW_PIPELINE_DECALS | FW_PIPELINE_DECAL_LIGHT |
                                 FW_PIPELINE_LOCAL_SHADOWS | FW_PIPELINE_VOLUME_UNIFORM | FW_PIPELINE_VOLUME_PLUME |
-                                FW_PIPELINE_VOLUME_SHAFT | FW_PIPELINE_VOLUME_UPSAMPLE},
+                                FW_PIPELINE_VOLUME_SHAFT | FW_PIPELINE_VOLUME_UPSAMPLE | FW_PIPELINE_GTAO},
        .title = o.shared ? "Grenville - Shared Playtest" : "Gaz Not Included",
        .ui_artwork = {"assets/supply.r8", 1024, 896},
        .width = 1280,
@@ -531,7 +570,6 @@ int main(int argc, char **argv)
        .input.organization = "Grenville",
        .entity_capacity = ENTITY_CAPACITY,
        .group_capacity = 1,
-       .gameplay_file = o.shared ? NULL : lodge_file(),
        .threaded_physics = o.threaded,
        .fixed_frame = (o.headless && (o.hostViewer || o.review)) || o.test || (o.playtest && !o.host && !o.connect),
        .hdr = &hdr};
@@ -541,10 +579,6 @@ int main(int argc, char **argv)
        .replay_input_bytes = sizeof(InputAdapter),
        .init = init,
        .load_data = o.shared ? NULL : load_lodge,
-#if FW_HAS_COLLABORATION
-       .maps = o.shared ? &lodge_maps : NULL,
-       .manual_map_entities = o.shared,
-#endif
        .components = lodge_catalog(),
        .interactions = {actions, COUNT(actions)},
        .contact = interaction_contact,
@@ -572,14 +606,15 @@ int main(int argc, char **argv)
        .editor_tool_dirty = o.characters ? character_dirty : NULL,
        .editor_select = o.characters ? select_character : NULL,
        .shutdown = shutdown_game};
+   Session session = {config, module, o};
+   configure_lodge(&session);
    if (o.headless)
    {
-      if (!recording_config(&o, &config))
+      if (!recording_config(&session.launch, &session.config))
          return 2;
-      int result = fw_game_run_headless(&config, &module, &o);
-      gren_recording_close(&o);
+      int result = fw_game_run_headless(&session.config, &session.module, &session.launch);
+      gren_recording_close(&session.launch);
       return result;
    }
-   Session session = {config, module, o};
-   return fw_game_with_display(&config, play, &session);
+   return fw_game_with_display(&session.config, play, &session);
 }

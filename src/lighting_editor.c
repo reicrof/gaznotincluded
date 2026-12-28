@@ -377,6 +377,8 @@ static bool pointer_event(App *g, fw_editor_panel_t *e)
 bool lighting_panel(fw_game_t *game, fw_editor_panel_t *e)
 {
    App *g = game->state;
+   if (g->opts.shared)
+      return false;
    Lighting *l = &g->lighting;
    switch (e->phase)
    {

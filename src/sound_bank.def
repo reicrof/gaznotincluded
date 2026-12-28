@@ -137,3 +137,8 @@ SOUND(LOSS, "loss", .21f, 0)
 // Append to keep the IDs in existing match recordings stable.
 SOUND(LAND_WOOD_B, "land_wood_b", .17f, 2)
 SOUND(LAND_SNOW_B, "land_snow_b", .16f, 2)
+
+// Golden Desert Eagle
+SOUND(EAGLE, "eagle", .46f, 8)
+SOUND(EAGLE_B, "eagle_b", .52f, 8)
+SOUND(EAGLE_HIT, "eagle_hit", .39f, 3)

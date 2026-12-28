@@ -164,13 +164,27 @@ static void layer(App *g, fw_audio_playback_t *id, int bus, int clip, V position
 
 // Match the lodge's exterior, central hall and four side rooms. Distance
 // attenuation and obstruction by the actual walls remain the mixer's job.
-static int sound_room(V p)
+static int lodge_room(V p)
 {
    if (fabsf(p.x) > 18 || fabsf(p.z) > 15)
       return 0;
    if (fabsf(p.x) <= 7.4f)
       return 1;
    return 2 + (p.x > 0) * 2 + (p.z > 0);
+}
+
+// Choose the volume buffer for the submitted camera, including review.
+// A console override takes precedence until the automatic setting is restored.
+void atmosphere_resolution(fw_game_t *game, const fw_view_t *view)
+{
+   App *g = game->state;
+   bool reduce = view->viewport.width * view->viewport.height >= 1920.f * 1080.f && !lodge_room(view->camera.eye);
+   if (reduce == g->exteriorVolumes)
+      return;
+   fw_volume_resolution_t previous = g->exteriorVolumes ? FW_VOLUME_QUARTER : FW_VOLUME_HALF;
+   if (fw_renderer_volume_resolution(game->renderer) == previous &&
+       fw_renderer_set_volume_resolution(game->renderer, reduce ? FW_VOLUME_QUARTER : FW_VOLUME_HALF))
+      g->exteriorVolumes = reduce;
 }
 
 static void motor_sound(App *g, App *scene)
@@ -199,7 +213,7 @@ static void motor_sound(App *g, App *scene)
 void landscape_sound(App *g, App *scene, V listener)
 {
    motor_sound(g, scene);
-   int room = sound_room(listener);
+   int room = lodge_room(listener);
    float wind = (room ? .027f : .29f) * (.72f + gust(scene->sim->time) * .28f);
    fw_audio_voice_gain(g->audio, g->wind, wind, 620);
    fw_audio_voice_gain(g->audio, g->bed, room ? .15f : .035f, 580);
@@ -215,7 +229,7 @@ void landscape_sound(App *g, App *scene, V listener)
    {
       const Field *fire = &scene->sim->m.area[i];
       bool burning = playing(scene) && fire->type == FIRE;
-      float level = sound_room(fire->pos) == room ? .5f : .32f;
+      float level = lodge_room(fire->pos) == room ? .5f : .32f;
       // Burn down over the final two seconds. A despawn or state change
       // still gets a short release even when no final timer arrived.
       layer(g, &g->flames[i], AMBIENCE_BUS, S_FIRE, add(fire->pos, up(.3f)), 2, burning,
@@ -247,7 +261,7 @@ void movement_sound(App *g, App *scene)
       {
          V pos = s->m.player[i].pos;
          bool second = scene->landings[i]++ & 1;
-         int id = sound_room(pos) ? (second ? S_LAND_WOOD_B : S_LAND_WOOD)
+         int id = lodge_room(pos) ? (second ? S_LAND_WOOD_B : S_LAND_WOOD)
                                   : (second ? S_LAND_SNOW_B : S_LAND_SNOW);
          step_sound(g, scene, id, add(pos, up(-.73f)), i);
       }
@@ -266,7 +280,7 @@ void movement_sound(App *g, App *scene)
          static const int wood[] = {S_WOOD_0, S_WOOD_1, S_WOOD_2, S_WOOD_3};
          static const int snow[] = {S_SNOW_0, S_SNOW_1, S_SNOW_2, S_SNOW_3};
          int take = scene->steps[i]++ % 4;
-         int id = sound_room(p->pos) ? wood[take] : snow[take];
+         int id = lodge_room(p->pos) ? wood[take] : snow[take];
          step_sound(g, scene, id, add(p->pos, up(-.73f)), i);
       }
       else

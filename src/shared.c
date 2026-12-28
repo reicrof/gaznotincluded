@@ -45,7 +45,8 @@ static bool prepare(const fw_game_t *game, fw_game_map_t *map)
    if (next->guest)
    {
       // The first authoritative snapshot builds the guest scene.
-      ++s->m.run;
+      if (!live->joiningEditor)
+         ++s->m.run;
       build_lodge(next, 1);
       return true;
    }
@@ -71,6 +72,7 @@ static void activate(fw_game_t *game, const fw_game_map_t *map)
    App *next = &candidate->staged;
    bool restarted = candidate->restart;
    candidate->active = g;
+   g->joiningEditor = false;
    g->reg = map->entities;
    g->sim = map->data;
    g->level = next->level;

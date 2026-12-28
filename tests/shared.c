@@ -44,7 +44,7 @@ static void check_motion(fw_game_t *game, bool paused)
       cancelled = s->m.run;
       printf("CANCELLED %u\n", cancelled);
    }
-   if (paused || !g->connected || !playing(g) || s->m.run != 1 || s->m.ticks < 30)
+   if (!getenv("FW_SHARED_F12") || paused || !g->connected || !playing(g) || s->m.run != 1 || s->m.ticks < 30)
       return;
    static int ticks, samples, between;
    static V origin;
@@ -81,6 +81,8 @@ static void check_motion(fw_game_t *game, bool paused)
    }
 }
 
+static bool moving_lamp;
+
 static void poll_key(fw_game_t *game)
 {
    char command[1024];
@@ -97,6 +99,21 @@ static void poll_key(fw_game_t *game)
       hold_load = !hold_load;
    else if (key == 'x')
       wrong_map = !wrong_map;
+   else if (key == 'm')
+   {
+      // Filter the hierarchy to the Lighting group and the hall lamp.
+      if (!fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_F, .ctrl = true}) ||
+          !fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Hall_north"}) ||
+          !fw_game_tap_key(game, FW_KEY_RETURN))
+         fw_game_exit(game, 2);
+   }
+   else if (key == 'n')
+   {
+      // Second row in the 1280x720 test view. Leave the group at the origin.
+      moving_lamp = true;
+      if (!fw_game_click(game, 120, 148) || !fw_game_tap_key(game, FW_KEY_RIGHT))
+         fw_game_exit(game, 2);
+   }
    else if (!fw_game_tap_key(game, key == 'p' ? FW_KEY_P : key == 's' ? FW_KEY_S :
                               key == 'c' ? FW_KEY_ESCAPE : key == 'r' ? FW_KEY_RETURN : FW_KEY_F12))
       fw_game_exit(game, 2);
@@ -105,8 +122,19 @@ static void poll_key(fw_game_t *game)
 static void editing(fw_game_t *game, bool restarted)
 {
    maintain_session(game, restarted);
-   if (!restarted)
-      poll_key(game);
+   static bool active;
+   fw_shared_editor_status_t status = fw_game_editor_status(game);
+   if (status.editing && !active)
+      puts("EDITING");
+   active = status.editing;
+   if (restarted)
+      return;
+   if (moving_lamp && status.revision)
+   {
+      moving_lamp = false;
+      puts("DRAFT UPDATED");
+   }
+   poll_key(game);
 }
 
 static bool init(fw_game_t *game)

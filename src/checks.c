@@ -121,8 +121,10 @@ static bool guest_reload_checks(fw_alloc_t *frame)
    Player *p = self(g);
    p->hp = 5;
    bool ok = true;
-   for (int id = PISTOL; id <= FIELD; ++id)
+   for (int id = PISTOL; id < ITEMS; ++id)
    {
+      if (!is_gun(id))
+         continue;
       *held(p) = equip(id);
       held(p)->ammo = 0;
       p->load = item[id].reload;
@@ -141,7 +143,7 @@ static bool guest_reload_checks(fw_alloc_t *frame)
          ok &= p->load == timer && held(p)->ammo == 0;
          last = now;
       }
-      if (id >= BENELLI)
+      if (is_shotgun(id))
       {
          ++held(p)->ammo;
          p->load = item[id].reload;
@@ -252,10 +254,12 @@ static bool weapon_motion_checks(fw_alloc_t *frame)
    Player *p = self(app);
    p->hp = 1;
    WeaponMotion *s = &app->sim->view.weaponMotion;
-   float lag[FIELD + 1] = {0};
+   float lag[ITEMS] = {0};
    bool ok = true;
-   for (int id = PISTOL; id <= FIELD; id++)
+   for (int id = PISTOL; id < ITEMS; id++)
    {
+      if (!is_gun(id))
+         continue;
       p->gear[0] = equip(id);
       app->sim->yaw = PI - .01f;
       hands_tick(app, false);
@@ -372,8 +376,10 @@ static void sound_checks(App *g)
    for (int i = 0; i < FALLS; ++i)
       CHECK(decoded->falls[i].serial == (unsigned)i + 2);
    bool used[SOUNDS] = {0};
-   for (int gun = PISTOL; gun <= FIELD; ++gun)
+   for (int gun = PISTOL; gun < ITEMS; ++gun)
    {
+      if (!is_gun(gun))
+         continue;
       for (int shot = 1; shot <= 2; ++shot)
       {
          int id = shot_sound(gun, shot);
@@ -398,7 +404,7 @@ static void sound_checks(App *g)
          }
          if (gun == SNUB)
             CHECK(count == 3 && ids[0] == S_CYLINDER_OPEN && ids[1] == S_SPEEDLOADER && ids[2] == S_CYLINDER_CLOSE);
-         else if (gun >= BENELLI)
+         else if (is_shotgun(gun))
          {
             bool close = gun == DOUBLE && ammo == 1;
             CHECK(count == 2 + close && ids[0] == S_SHELL_FETCH && ids[1] == (gun == DOUBLE ? S_BREECH : S_SHELL));
@@ -406,7 +412,7 @@ static void sound_checks(App *g)
          }
          else
          {
-            bool rifle = gun >= UZI;
+            bool rifle = !is_pistol(gun);
             CHECK(count == (ammo ? 2 : 4) && ids[0] == (rifle ? S_RIFLE_OUT : S_PISTOL_OUT));
             CHECK(ids[1] == (rifle ? S_RIFLE_IN : S_PISTOL_IN));
             CHECK(ammo || (ids[2] == (rifle ? S_RIFLE_BOLT : S_PISTOL_SLIDE) &&
@@ -1001,6 +1007,44 @@ static void trade_checks(App *g)
    *m = original;
    CHECK(reset_world(g));
 }
+static void eye_checks(App *g)
+{
+   Match *m = &g->sim->m, original = *m;
+   Player *p = m->player;
+   V at = g->map->controls[CONTROL_EYE];
+   p->pos = v(at.x + 1, .91f, at.z + 1);
+   aim(p, at);
+   m->debug = true;
+   CHECK(!buy(g, p, EAGLE));
+   m->debug = original.debug;
+   g->sim->cmd[0] = (Cmd){.actions = USE};
+   // A full loot pool must leave the eye available for the next press.
+   for (int j = 0; j < DROPS; j++)
+      m->loot[j].gear = equip(CORE);
+   interact(g, 0);
+   CHECK(!(m->upgrades & EYE_CAPTURED) && p->action == ACT_CAPTURE);
+   memcpy(m->loot, original.loot, sizeof m->loot);
+   interact(g, 0);
+   Drop *d = m->loot;
+   CHECK((m->upgrades & EYE_CAPTURED) && d->gear.type == EAGLE && d->vel.y > 0);
+   for (int i = 0; i < 2 * FW_TICK_RATE; i++)
+      projectiles(g);
+   CHECK(d->pos.y > .29f && d->pos.y < .43f);
+   // A second player cannot trigger the eye again, but can take the weapon.
+   Player *mate = p + 1;
+   mate->pos = v(at.x + 1.25f, .91f, at.z);
+   aim(mate, at);
+   g->sim->cmd[1] = (Cmd){.actions = USE};
+   interact(g, 1);
+   CHECK(!m->loot[1].gear.type && mate->action != ACT_CAPTURE);
+   aim(mate, d->pos);
+   interact(g, 1);
+   CHECK(!d->gear.type && held(mate)->type == EAGLE && held(mate)->ammo == 7);
+   *m = original;
+   g->sim->cmd[0] = g->sim->cmd[1] = (Cmd){0};
+   CHECK(reset_world(g));
+}
+
 static void inventory_checks(App *g)
 {
    Match *m = &g->sim->m;
@@ -1125,11 +1169,13 @@ static void inventory_checks(App *g)
    fw_body_t *b = body(g, g->level->furn[1].id);
    CHECK(fw_body_mass(b) > 0 && fw_body_push(b, v(.18, .12, .3), add(location, up(.22))));
    CHECK(!fw_body_push(b, v(NAN, 0, 0), location));
-   for (int gun = PISTOL; gun <= FIELD; gun++)
+   for (int gun = PISTOL; gun < ITEMS; gun++)
    {
+      if (!is_gun(gun))
+         continue;
       p->gear[0] = equip(gun);
       p->cool = p->kick = p->charge = p->load = 0;
-      if (gun >= BENELLI)
+      if (is_shotgun(gun))
          p->load = item[gun].reload * .5f; // Interrupt a shell insertion.
       *c = (Cmd){.actions = DOWN, .ads = 1};
       m->enemy[0] = (Robot){.pos = add(p->pos, v(0, 0, -2.8)), .hp = 12};
@@ -1155,6 +1201,8 @@ static void inventory_checks(App *g)
       projectiles(g);
       projectiles(g);
       CHECK(held(p)->ammo == item[gun].cap - 1 && p->hits == before + 1 && m->enemy[0].hp < 12);
+      if (gun == EAGLE)
+         CHECK(m->enemy[0].hp <= 7);
    }
    unsigned marks = fw_decals_count(g->game->level);
    p->gear[0] = equip(PISTOL);
@@ -1215,7 +1263,7 @@ static void inventory_checks(App *g)
    weapons(g, 0);
    hands_tick(g, true);
    CHECK(held(p)->n == 1 && g->sim->view.hands.release > 0);
-   printf("Host rules, all twelve weapons, axe, grenade fields and recovery passed\n");
+   printf("Host rules, all firearms, axe, grenade fields and recovery passed\n");
 }
 
 static void advance_enemies(App *g, int ticks)
@@ -1555,6 +1603,7 @@ void test_tick(App *g)
             furniture_checks(g);
             vehicle_checks(g);
             trade_checks(g);
+            eye_checks(g);
             enemy_checks(g);
             inventory_checks(g);
             break;
@@ -1632,8 +1681,10 @@ void test_tick(App *g)
             build_lodge(g, i);
             CHECK(g->level->lodge.doors == (i <= 3 ? 2 : i <= 6 ? 3 : 4));
          }
-         for (int i = 1; i <= FIELD; i++)
+         for (int i = 1; i < ITEMS; i++)
          {
+            if (!is_gun(i))
+               continue;
             Gear w = equip(i);
             CHECK(reserve(p, &w) > 0);
             w.ammo--;

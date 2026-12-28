@@ -187,11 +187,12 @@ void world_sound(App *g, int id, V at)
 int shot_sound(int gun, unsigned count)
 {
    static const int takes[][2] = {
+       [EAGLE] = {S_EAGLE, S_EAGLE_B},
        [PISTOL] = {S_M1911, S_M1911_B}, [NINE] = {S_NINE, S_NINE_B}, [SNUB] = {S_SNUB, S_SNUB_B},
        [UZI] = {S_UZI, S_UZI_B}, [AK] = {S_AK, S_AK_B}, [M4] = {S_M4, S_M4_B},
        [SAW] = {S_SAW, S_SAW_B}, [SNIPER] = {S_M107, S_M107_B}, [HUNT] = {S_HUNT, S_HUNT_B},
        [BENELLI] = {S_BENELLI, S_BENELLI_B}, [DOUBLE] = {S_DOUBLE, S_DOUBLE_B}, [FIELD] = {S_FIELD, S_FIELD_B}};
-   return gun >= PISTOL && gun <= FIELD ? takes[gun][(count - 1) & 1] : -1;
+   return is_gun(gun) ? takes[gun][(count - 1) & 1] : -1;
 }
 
 // The fixed tick crosses a marker once even when a reload isn't an integral
@@ -207,11 +208,11 @@ int load_sound(const Gear *gear, float remaining)
    int gun = gear->type;
    if (gun == APPLE)
       return crossed(remaining, 2, .19f) ? S_BITE : crossed(remaining, 2, .57f) ? S_BITE_B : -1;
-   if (gun < PISTOL || gun > FIELD)
+   if (!is_gun(gun))
       return -1;
    float duration = item[gun].reload;
-   bool rifle = gun >= UZI;
-   if (gun >= BENELLI)
+   bool rifle = !is_pistol(gun);
+   if (is_shotgun(gun))
    {
       // The over/under stays open between shells. Its hinge opens on
       // the initial reload command and closes only after the last feed.

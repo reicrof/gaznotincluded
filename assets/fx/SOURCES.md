@@ -6,7 +6,7 @@ The active files, gains and near distances are in [sound_bank.def](../../src/sou
 
 The reports and mechanical recordings come from Ben Jaszczak and the team behind [The Free Firearm Sound Library](https://github.com/buddingmonkey/FreeFirearmsSFXLibrary/tree/beb2f4041f3d6740fa0aeaf0e71159bd65a78c1b). The [library license](https://github.com/buddingmonkey/FreeFirearmsSFXLibrary/blob/beb2f4041f3d6740fa0aeaf0e71159bd65a78c1b/LICENSE) is CC0 1.0. Track names refer to the prepared and master sheets in that collection.
 
-Each report uses a single microphone channel from one unprocessed shot. The edits reduce boxy midrange and distant range reflections, add a short burst of filtered noise for body and preserve the initial crack. There are no added echo taps or pitched bass oscillators. The table lists the master tracks and the real recording used for each in-game weapon.
+Each report in the table uses a single microphone channel from one unprocessed shot. The edits reduce boxy midrange and distant range reflections, add a short burst of filtered noise for body and preserve the initial crack. There are no added echo taps or pitched bass oscillators. The table lists the master tracks and the real recording used for each in-game weapon.
 
 | Game weapon | Files (also with the _b suffix) | Master track | Recorded firearm |
 | --- | --- | --- | --- |
@@ -22,6 +22,8 @@ Each report uses a single microphone channel from one unprocessed shot. The edit
 | Benelli M4 | benelli | O_19 | Benelli Nova |
 | Over / Under | double | H_18 | Charles Daly |
 | Field Shotgun | field | K_19 | Winchester Model 12 |
+
+The Gold Desert Eagle has two alternating reports, `eagle.wav` and `eagle_b.wav`. Each mixes an original Sound effect with the corresponding Snub and M107 takes above. The robot impact in `eagle_hit.wav` layers a separate Sound effect over `metal_hit.wav`. The reload uses the pistol magazine and slide cues below.
 
 | Action | Master tracks |
 | --- | --- |

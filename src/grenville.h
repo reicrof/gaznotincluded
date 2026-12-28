@@ -120,8 +120,18 @@ enum
    GAS,
    REFILL,
    HEAL,
+   EAGLE, // Keep existing item numbers stable in snapshots and recordings.
    ITEMS
 };
+
+static inline bool is_gun(int id) { return (id >= PISTOL && id <= FIELD) || id == EAGLE; }
+static inline bool is_weapon(int id) { return is_gun(id) || id == AXE; }
+static inline bool is_pistol(int id) { return (id >= PISTOL && id <= SNUB) || id == EAGLE; }
+static inline bool is_shotgun(int id) { return id >= BENELLI && id <= FIELD; }
+
+// The first three team upgrade bits are the shop unlocks (GAS through HEAL).
+enum { EYE_CAPTURED = 1 << (HEAL - GAS + 1) };
+enum { MODEL_SLOTS = 240 };
 enum
 {
    ASSAULT,
@@ -189,8 +199,15 @@ enum
    ACT_PROP,
    ACT_REVIVE,
    ACT_RIDE,
-   ACT_EXIT
+   ACT_EXIT,
+   ACT_CAPTURE,
+   ACTION_COUNT
 };
+static inline bool is_control_action(int action)
+{
+   return (action >= ACT_START && action <= ACT_SHOP) || action == ACT_CAPTURE;
+}
+
 enum
 {
    CHAIR,
@@ -269,6 +286,7 @@ typedef struct
    char propNames[PROPS][128], controlNames[CONTROL_COUNT][128], skyName[128];
    V spawn[MAXP];
    fw_authored_id_t propIds[PROPS];
+   fw_part_pose_t eyePose;
    V controls[CONTROL_COUNT];
    fw_authored_id_t controlIds[CONTROL_COUNT];
    fw_interaction_t actions[CONTROL_COUNT][FW_INTERACTION_SLOTS];
@@ -299,7 +317,7 @@ typedef struct
    bool characters, playtest, defense, test, headless, autoPlay, threaded, solo, host, relay, netStats, coopTest,
        continuity, interactions;
    int frames, style;
-   bool offline, joinMenu, managed, loopback, shared;
+   bool offline, joinMenu, managed, loopback, shared, editor;
    bool noHistory, rewind, record, hostViewer, recover;
    const char *playback, *review, *base;
    int lock;
@@ -591,11 +609,12 @@ typedef struct App
    Launch opts;
    Lighting lighting;
    fw_volume_shader_t mist;
+   bool exteriorVolumes;
    char code[26], notice[128];
    int ttl, palette;
    float vol;
    fw_ui_canvas_t ui;
-   const fw_part_t *model[240];
+   const fw_part_t *model[MODEL_SLOTS];
    struct CharacterRig *actors, *authorityRig;
    FallenRobots fallen;
    struct fw_editor_ragdoll_state_t *studio;
@@ -624,7 +643,7 @@ typedef struct App
    bool headphones;
    fw_net_t *net;
    char announcedRoom[FW_NET_ROOM_MAX + 1];
-   bool guest, connected;
+   bool guest, connected, joiningEditor, editorHost;
    bool editing, scrubbing, rewindEnabled;
    int bindingPage, bindingRow, bindingSlot;
    MenuInput pendingMenu;
@@ -867,6 +886,7 @@ int shot_sound(int gun, unsigned count);
 int load_sound(const Gear *gear, float remaining);
 float gust(float t);
 void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
+void atmosphere_resolution(fw_game_t *game, const fw_view_t *view);
 void guest_acoustics(App *g, bool active);
 void mix_scene(App *g, App *scene, fw_camera_t camera);
 void landscape_sound(App *g, App *scene, V listener);
@@ -910,7 +930,7 @@ void projectiles(App *g);
 void enemies(App *g);
 float windup(const Robot *r);
 void begin_wave(App *g);
-extern const fw_interaction_action_t actions[ACT_EXIT + 1];
+extern const fw_interaction_action_t actions[ACTION_COUNT];
 void interaction_contact(fw_game_t *game, const fw_physics_contact_t *contact);
 void interact(App *g, int i);
 void open_supplies(App *g, int i);

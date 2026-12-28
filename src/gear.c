@@ -5,6 +5,7 @@ const char *const faces[] =
 const Spec item[ITEMS] = {
     [EMPTY] = {"Fists", 0},
     [PISTOL] = {"M1911", 2, 7, 4, 1, 3, 1, .24, 1.5, 105, 240, 0, 0, .28, false},
+    [EAGLE] = {"Gold Desert Eagle", 0, 7, 3, 5, 10, 1, .46, 1.85, 145, 470, .8, 0, .285, false},
     [NINE] = {"9mm Pistol", 3, 17, 2, 1, 3, 1, .24, 1.8, 90, 240, 1.4, 0, .28, false},
     [SNUB] = {"Snub Revolver", 3, 6, 4, 2, 3, 1, .45, 2.6, 70, 240, 2.2, 0, .25, false},
     [UZI] = {"Uzi", 5, 25, 3, 1, 3, 1, .1, 1.65, 120, 300, 3, 0, .54, true},
@@ -30,6 +31,7 @@ const Spec item[ITEMS] = {
 // These never move the host's aim or affect a round already in flight.
 const Handling handling[ITEMS] = {
     [PISTOL] = {.147, .035, .30, .18},
+    [EAGLE] = {.274, .061, .23, .38},
     [NINE] = {.105, .025, .33, .09},
     [SNUB] = {.223, .039, .31, .13},
     [UZI] = {.073, .021, .28, .26},
@@ -46,7 +48,7 @@ Gear equip(int t)
    Gear w = {.type = t, .n = t != EMPTY, .ammo = item[t].cap};
    for (int i = 0; i < item[t].mags; i++)
       w.mag[i] = w.ammo;
-   if (t >= BENELLI && t <= FIELD)
+   if (is_shotgun(t))
       w.shells = 20;
    return w;
 }
@@ -63,9 +65,9 @@ int reserve(Player *p, Gear *w)
 }
 int reload_pocket(Player *p, Gear *w)
 {
-   if (!w->type || w->type > FIELD || w->ammo >= item[w->type].cap)
+   if (!is_gun(w->type) || w->ammo >= item[w->type].cap)
       return -1;
-   if (w->type >= BENELLI)
+   if (is_shotgun(w->type))
       return w->shells ? 5 : -1;
    int best = -1, amt = w->ammo;
    for (int i = 0; i < pockets(p, w); i++)
@@ -101,10 +103,10 @@ bool refill(Player *p, bool one)
    for (int j = 0; j < slots(p); j++)
    {
       Gear *w = &p->gear[j];
-      if (!w->type || w->type > FIELD)
+      if (!is_gun(w->type))
          continue;
       int cap = item[w->type].cap, old = reserve(p, w), budget = one ? cap : 999;
-      if (w->type >= BENELLI)
+      if (is_shotgun(w->type))
          w->shells = clamp(w->shells + budget, 0, 20);
       for (int i = 0; i < pockets(p, w); i++)
       {
@@ -143,7 +145,7 @@ static const char *order(Match *m, Player *p, int t)
 {
    if (!p->hp || (!m->debug && p->action != ACT_SHOP))
       return "Move closer";
-   if (t <= EMPTY || t >= ITEMS || t == CORE)
+   if (t <= EMPTY || t >= ITEMS || t == CORE || t == EAGLE)
       return "Unavailable";
    if (t >= GAS)
    {

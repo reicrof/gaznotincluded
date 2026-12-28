@@ -34,7 +34,7 @@ typedef struct { V color, direction; float intensity; } Moon;
 typedef struct { float density; } Fog;
 
 static const char *const groups[] = {"Geometry", "Colliders", "Props", "SpawnPoints", "Lighting", "Environment", "Controls"};
-static const char *const controls[] = {"button", "store", "breaker", "generator"};
+static const char *const controls[] = {"button", "store", "breaker", "generator", "eye"};
 static const char *const tiles[] = {"concrete", "panel", "hazard", "signal"};
 static const char *const kinds[] = {"chair", "table", "barrel", "crate", "shelf", "couch", "canoe", "woodpile", "log"};
 static const char *const circuits[] = {"grid", "always"};
@@ -57,7 +57,8 @@ static const fw_component_field_t control_fields[] = {CHOICE(Role, role, control
 static const fw_component_field_t surface_fields[] = {
     FIELD(Surface, layouts, UINT, 1, 7), CHOICE(Surface, tile, tiles), FIELD(Surface, tint, COLOR, 0, 16),
     FIELD(Surface, lamp, REFERENCE, 0, 0), FIELD(Surface, breaker, BOOL, 0, 1), CHOICE(Surface, body, bodies)};
-static const char *const control_links[] = {"none", "button", "store", "breaker", "generator"};
+static const char *const control_links[] = {"none", "button", "store", "breaker", "generator", "eye"};
+_Static_assert(COUNT(control_links) == CONTROL_COUNT + 1, "Missing control link");
 static const fw_component_field_t collider_fields[] = {
     FIELD(Collider, layouts, UINT, 1, 7), CHOICE(Collider, control, control_links)};
 static const fw_component_field_t scenery_fields[] = {
@@ -605,6 +606,14 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
                V p = column(node.local + 12);
                if (!READ(file, &node, CONTROL_DATA, key) || control[key.role] || !playable(p))
                   return false;
+               if (key.role == CONTROL_EYE)
+               {
+                  fw_instance_t eye = {0};
+                  if (!box_transform(&node, &eye) || eye.tilt || eye.size.x < .25f || eye.size.x > 10 ||
+                      fabsf(eye.size.x - eye.size.y) > .0001f || fabsf(eye.size.x - eye.size.z) > .0001f)
+                     return false;
+                  map->eyePose = fw_box_pose(eye);
+               }
                control[key.role] = true;
                map->controls[key.role] = p;
                map->controlIds[key.role] = node.uid;
@@ -615,13 +624,17 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
                   if (!fw_map_file_read(file, node.index, NULL, fw_interaction_schema_at(slot), r, sizeof *r))
                      continue;
                   // Only Use is carried as an interaction button on the ordered command stream.
-                  if (r->action > ACT_SHOP || (!r->no_input && (r->binding != INTERACT || !r->range)) ||
-                      (r->action == ACT_SHOP && (r->hit || r->proximity || r->collision || r->timer)))
+                  bool capture = key.role == CONTROL_EYE;
+                  if ((capture ? r->action != ACT_CAPTURE || r->no_input : r->action > ACT_SHOP) ||
+                      (!r->no_input && (r->binding != INTERACT || !r->range)) ||
+                      ((r->action == ACT_SHOP || capture) && (r->hit || r->proximity || r->collision || r->timer)))
                      return false;
                   map->proximity |= r->proximity;
                   map->timers |= r->timer;
                   map->contacts[key.role] |= r->collision;
                }
+               if (key.role == CONTROL_EYE && !map->actions[CONTROL_EYE][0].action)
+                  return false;
                break;
             }
          }

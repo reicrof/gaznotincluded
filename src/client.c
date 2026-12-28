@@ -97,7 +97,7 @@ void guest_actions_tick(App *g, bool sameRun)
          *a = (GuestActions){.generation = p->generation, .slot = p->sel, .item = id};
       if (!p->hp)
          continue;
-      bool shell = id >= BENELLI && id <= FIELD;
+      bool shell = is_shotgun(id);
       float load = shell && p->aim ? 0 : p->load;
       bool nextShell = fw_net_animation_timer(&a->reload, load, load_duration(id), FW_NET_TIMER_REMAINING);
       a->feeding = shell && load > 0 && (a->feeding || nextShell);
@@ -308,7 +308,7 @@ static Player replay(App *g, fw_net_prediction_window_t window)
 void local_flash(App *g, Player *p)
 {
    int gun = held(p)->type;
-   if (gun < PISTOL || gun > FIELD)
+   if (!is_gun(gun))
       return;
    V muzzle = add(eye(p), mul(look(p), .42f));
    int count = g->mp.prediction.shownShots + 1;
@@ -391,17 +391,17 @@ void client_tick(App *g, Cmd c)
    p->yaw = c.yaw;
    p->pitch = c.pitch;
    int gun = held(p)->type;
-   bool firearm = gun >= PISTOL && gun <= FIELD && p->seat != 1 && !p->hold;
+   bool firearm = is_gun(gun) && p->seat != 1 && !p->hold;
    pr->kick = fmaxf(0, pr->kick - DT);
    pr->cooldown = fmaxf(0, pr->cooldown - DT);
    bool trigger = (c.actions & DOWN) || (c.fire && item[gun].automatic);
    int pending = pr->shownShots - p->shots;
    bool firing = firearm && trigger && !pr->cooldown && !p->blocked && !c.slot &&
-                 !(c.actions & (BASH | RELOAD | CANCEL | USE | DROP_WEAPON)) && (!p->load || gun >= BENELLI) &&
+                 !(c.actions & (BASH | RELOAD | CANCEL | USE | DROP_WEAPON)) && (!p->load || is_shotgun(gun)) &&
                  held(p)->ammo > pending;
    // Match the host's interruption of a shell insertion while the shot
    // is in flight. Inventory and the reload timer still come from the host.
-   bool interrupt = gun >= BENELLI && (firing || (pending > 0 && pr->kick > 0));
+   bool interrupt = is_shotgun(gun) && (firing || (pending > 0 && pr->kick > 0));
    p->aim = firearm && c.ads && (!p->load || interrupt);
    if (firing)
    {

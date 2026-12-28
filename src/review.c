@@ -439,7 +439,9 @@ static void review_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *out)
 
 static void hands(void *state, const fw_view_t *view, fw_frame_overlay_t *out)
 {
-   viewmodel(state, view, 1.f, out);
+   App *scene = state;
+   atmosphere_resolution(scene->game, view);
+   viewmodel(scene, view, 1.f, out);
    combat_overlay(state, out);
 }
 

@@ -1,4 +1,4 @@
-#include "poses.h"
+#include "character_internal.h"
 
 _Static_assert(FALLS <= FW_RAGDOLL_MAX_INSTANCES, "Rebuild Fieldwork with support for all robot falls");
 
@@ -312,15 +312,17 @@ static fw_ragdoll_scene_t *lodge_scene(const Lodge *l)
 static void spawn_fall(App *g, int i)
 {
    const RobotFall *f = g->sim->falls + i;
-   fw_alloc_tmp_t scope = fw_alloc_tmp_begin(g->game->frame);
-   fw_ragdoll_spawn_t spawn = {.rig = robot_rig(g), .pose = robot_release_pose(g, f, g->game->frame),
-       .fallback_velocity = mul(f->travel, f->speed)};
    FallenRobots *r = &g->fallen;
+   Gait gait = {.travel = f->travel, .speed = f->speed, .stride = f->stride, .weight = f->weight, .air = f->air};
+   Robot robot = {.pos = f->pos, .yaw = f->yaw, .timer = f->timer, .rest = f->rest, .flash = f->flash,
+                  .kind = f->kind, .hp = 1};
+   Character c = robot_character(MAXP + f->slot, &robot, gait, f->time);
+   fw_animated_actor_t source = character_actor(&c, &g->actors[AVATARS]);
+   fw_ragdoll_spawn_t spawn = {.rig = robot_rig(g), .animation = &source, .frame = g->game->frame,
+       .fallback_velocity = mul(f->travel, f->speed), .impact = {.point = f->hit, .impulse = f->impulse, .part = -1}};
    if (fw_ragdoll_spawn(r->scene, &spawn, r->id + i) == FW_RAGDOLL_OK)
    {
       r->serial[i] = f->serial;
-      if (dot(f->impulse, f->impulse) > 0)
-         fw_ragdoll_push(r->scene, r->id[i], f->impulse, f->hit);
       // An unreliable blast packet may arrive before this robot's release.
       // Catch up just the late robot without kicking its neighbours twice.
       if (g->guest)
@@ -331,7 +333,6 @@ static void spawn_fall(App *g, int i)
                fw_ragdoll_radial_impulse(r->scene, r->id[i], frag_field(e->origin));
          }
    }
-   fw_alloc_tmp_end(&scope);
 }
 
 void tick_falls(App *g)

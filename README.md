@@ -42,6 +42,24 @@ Use `./grenville --solo --rewind` to enable rewind for a solo run. Live rooms ne
 
 ## Shared F12 playtests
 
+Start a dedicated server with editing enabled, then join using the code it prints.
+
+```sh
+./grenville --dedicated --editor
+# On each player's machine, including the server machine
+./grenville --join CODE
+```
+
+The first player to join controls **F12** and saving. Join first if you want that role, then share the code with people you trust. The dedicated server runs the game, keeps the draft and writes its own `grenville.glb` when the controller saves. In a development build the path can point into the source checkout. Use a disposable copy for experiments.
+
+Press **F12** to pause everyone and open the editor. Everyone can fly around and edit independently. The controller can save with **Ctrl+S** or press **F12** again and choose **P** to play the unsaved draft, **S** to save and play, or **Esc** to keep editing. Playing the draft starts a new round. Shared playtests disable match recording, rewind and personal lighting overrides. Use plain `--dedicated` for a regular game with recordings.
+
+If the controller quits, control passes to the earliest remaining connected player. A lost connection reserves the role during the 60-second reconnect window. If nobody remains, the next player takes control. Bots never get control. The draft stays on the server until it shuts down. A departure during confirmation or preparation returns everyone to editing so the new controller can review the draft.
+
+Room editing works with matching collaboration-enabled builds, including ReleaseFast, and with direct `--connect` clients. Only the dedicated server passes `--editor`.
+
+### Separate editor credentials
+
 Use matching Debug builds of Grenville and Fieldwork. In a live game the SDK enables the F12 key in Debug builds. Run the **game** on each machine. A standalone editor can join as an extra author but has no running match to resume.
 
 For a local two-player check, build the SDK and tools, then set up a temporary map and a separate identity for each player. Run these commands from the Grenville checkout with the current Fieldwork checkout alongside it.
@@ -103,7 +121,7 @@ On macOS the source build and package share `~/Library/Application Support/Grenv
 
 Run `zig build solo` from a source checkout. Open **F12**, choose **Local layer / Edit GLB** in the upper left, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. It starts with **Input → Use / grab → Press**. Enable **Hit** on the same entry to let a shot start the wave too. Use **+** to give another trigger a different action. Find all hit targets with `trigger=hit`.
 
-Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. The four lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies requires a host-confirmed Use and cannot run on hit, contact, proximity or a timer. The game attaches pickup, revive and the two ATV seats at runtime.
+Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. The five lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies and Capture the eye require a host-confirmed Use and cannot run on hit, contact, proximity or a timer. The game attaches pickup, revive and the two ATV seats at runtime.
 
 ### Map contents
 
@@ -121,7 +139,7 @@ The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenv
 | SpawnPoints | `grenville.spawn` identifies the ten player starts by slot. |
 | Lighting | `fieldwork.light` supplies the light settings. The **Lighting** panel controls the 18 `grenville.lamp` lights. Use the GLB inspector for the two porch searchlights, hearth and campfire lights, and two beacons. Keep one `grenville.fixture` per role. Lamp housings and glass have their own transforms. |
 | Environment | `fieldwork.environment` supplies fog color. `grenville.sky` identifies the powered or blackout mode and its ambient multiplier. `grenville.moon` and `grenville.fog` supply moonlight and density. |
-| Controls | `grenville.control` sets the interaction point for each role, one each for `button`, `store`, `breaker` and `generator`. Attach `fieldwork.interaction` entries here. Moving a marker leaves its art and solid in place. |
+| Controls | `grenville.control` sets the interaction point for each role, one each for `button`, `store`, `breaker`, `generator` and `eye`. Attach `fieldwork.interaction` entries here. The gold eye and its two lights follow the `eye` marker. Keep its scale uniform and move the pedestal and collider separately. |
 
 The lodge binds its 18 lamps and one sky entity to the `grenville.grid` tag when the level loads. At five seconds the mains fail. Resetting the breaker brings the generator control online. Starting the generator restores power. Only a change in supply switches the group between `powered` and `blackout`. Lamps on the always-on circuit stay lit. F12 previews and personal lighting saves affect your view only.
 
@@ -194,7 +212,7 @@ Every three ticks the host publishes a complete player and robot update for each
 - Keep received timers intact. Advance Fieldwork animation clocks at the fixed tick rate and sample them with the render fraction. The hands, weapon and progress bar share one reload phase. The same rule keeps a robot’s windup aligned with the warning bar. The display can lead the last confirmation by up to 100 ms. Only the host completes an action.
 - Keep player identities, inventory, damage and purchases discrete. Reset presentation history on a new occupant, respawn, seat transition, reconnect or map change. Sample the vehicle and its passengers together. Keep the local look direction responsive.
 
-`zig build test` covers stationary contact, input history wrap, all twelve firearms, irregular update timing, seat changes, reused player slots and robot windups. Use `test-shared` for two offscreen views of the same reload and `test-network -- 9 --impaired --threaded` for packet loss and reordering.
+`zig build test` covers stationary contact, input history wrap, all thirteen firearms, eye capture and pickup, irregular update timing, seat changes, reused player slots and robot windups. Use `test-shared` for two offscreen views of the same reload and `test-network -- 9 --impaired --threaded` for packet loss and reordering.
 
 Use `--net-stats` to log round-trip time, jitter, bytes transferred and sampled queue depth. On a guest, `ack` is the mean delay from sending movement to receiving a host acknowledgment. `age` and `maxGap` measure ticks since the last update and the longest gap between updates. `maxCorrection` measures blended position corrections in metres. `snaps` counts larger position adjustments, including test teleports.
 
@@ -285,15 +303,39 @@ The host resolves Use with the aim in the ordered command. A guest opens supplie
 
 Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4912`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
 
-## Volume sampling
+## Ambient occlusion
 
-The four ground mist banks take 3–8 samples per clipped ray at a target spacing of 1.8 m. The two porches use 4–8 samples at 1.5 m to keep detail in moving searchlight cones. Plumes and moonbeams keep eight fixed samples. Rebuild the Fieldwork SDK and Grenville shaders together.
+Grenville enables Fieldwork GTAO with a 0.6 m radius and 0.85 strength. Compare the same view with `render gtao off` and `render gtao on` in the console. The effect applies to the world before ground mist and the first-person weapon.
+
+To measure the effect, build with the matching Fieldwork SDK described below. On macOS use a ReleaseFast SDK. The benchmark runs offscreen with worker physics, temporary preferences and fixed ticks.
+
+```sh
+FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast bench-gtao -- --output build/gtao-720 --capture
+FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast bench-gtao -- --height 1080 --output build/gtao-1080
+```
+
+The driver compares the lodge during a blackout, the exterior and a robot attack. After 60 warmup frames, each run switches every 12 frames for 240 frames. It drops the first two intervals of each block to clear the previous GPU submission. A second run uses the opposite order so each retained tick has a matched pair. Four rounds give 800 pairs per scene. The driver checks draw counts and volume counts and writes `frames.csv`. Optional PNGs come from separate untimed runs. The reported frame intervals include simulation and rendering and exclude display presentation.
+
+Before optimizing the ground mist, a MacBook Neo (A18 Pro, Metal, AC power, ReleaseFast) measured a paired median GTAO cost of 0.41–0.47 ms at 720p and 0.86–1.15 ms at 1080p across the three views.
+
+### Exterior frame budget
+
+At 1920 × 1080 or more pixels, exterior cameras render local volumes at one quarter of the width and height. Indoor cameras and smaller targets use half size. The world, shadows and GTAO keep their original settings. This applies to all local volumes in an exterior view, including smoke and light shafts. The lower sampling rate can soften small details. Use `render volume_resolution half` outside to compare, and `render volume_resolution quarter` to restore the exterior setting.
+
+The four ground mist banks take 3–8 samples per clipped ray at a target spacing of 1.8 m. The two porches use 4–8 samples at 1.5 m to keep detail in moving searchlight cones. Plumes and moonbeams keep eight fixed samples. The shader skips noise lookups above the maximum possible mist height except where the porch has suspended haze. Rebuild the Fieldwork SDK and Grenville shaders together.
 
 Open **F12 → View → Volume sampling** to select a named effect, adjust its sampling and compare it in play. **Show heatmap** isolates that effect and shows samples per ray on the blue-to-red scale. Close the panel to restore the lighting inspector. Sampling changes last for the session. **Reset** restores one effect and **Reset all** restores every effect. To ship new defaults, update [atmosphere.c](src/atmosphere.c).
 
+For a 60 fps check, keep GTAO enabled throughout preview 27. The fixed camera faces the lodge. The sweep turns 360 degrees from the same position and tilts down toward the snow. Each round measures 600 consecutive frames after 60 warmup frames. The summary counts intervals longer than 1/60 second. Compare runs at similar system load.
+
+```sh
+FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast bench-gtao -- --height 1080 --exterior fixed --output build/exterior-fixed --capture
+FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast bench-gtao -- --height 1080 --exterior sweep --output build/exterior-sweep --capture
+```
+
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 72 with `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 73 with the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
 
 With an extracted SDK, run `zig build -j4 -Dfieldwork-sdk=/path/to/engine`. The game, its shaders, the analyzer and `package` use the installed SDK. Shared F12 tests need the separate server tools.
 

@@ -12,9 +12,9 @@ const fw_ragdoll_rig_t *robot_rig(const App *g)
    return g->charactersReady > AVATARS ? g->actors[AVATARS].physics : NULL;
 }
 
-static bool decode_physics(CharacterRig *a, const void *data, size_t size, fw_alloc_t *frame, const char *path)
+static bool decode_physics(CharacterRig *a, const void *data, size_t size, fw_alloc_t *assets, fw_alloc_t *frame, const char *path)
 {
-   const char *error = fw_ragdoll_asset_decode(data, size, a->rig, frame, &a->definition);
+   const char *error = fw_ragdoll_bind_glb(data, size, a->rig, assets, frame, &a->physics, &a->definition);
    const fw_ragdoll_part_t *parts = a->definition.parts;
    // Replication and hit reactions address these parts by index.
    if (!error && (a->definition.count != LIMBS || strcmp(parts[0].bone, "Hips") ||
@@ -42,7 +42,8 @@ static bool bind_actor(fw_alloc_t *arena, CharacterRig *a, const char *path, boo
          fprintf(stderr, "%s lacks %s\n", path, names[i]);
          return false;
       }
-   if (!arms && !bind_physics(a, arena))
+   a->animation = (fw_animation_set_t){.rig = a->rig, .clips = a->clip, .count = ClipCount};
+   if (!arms && !a->physics && !bind_physics(a, arena))
       return false;
    a->root = fw_rig_joint(a->rig, "Root");
    a->hips = fw_rig_joint(a->rig, "Hips");
@@ -114,7 +115,7 @@ static bool read_character(App *g, CharacterRig *a, const char *path)
    fclose(file);
    if (ok && !a->rig)
       ok = !fw_rig_decode(data, size, g->game->engine, frame, &a->rig);
-   ok = ok && decode_physics(a, data, size, frame, path);
+   ok = ok && decode_physics(a, data, size, g->game->engine, frame, path);
    fw_alloc_tmp_end(&tmp);
    return ok;
 }
@@ -140,8 +141,6 @@ bool load_survivor_rig(App *g)
          if (!a->motion || !bind_actor(assets, a, path, false))
             return false;
       }
-      else if (!bind_physics(a, assets))
-         return false;
    }
    return true;
 }
@@ -210,7 +209,7 @@ bool check_character(
       return false;
    }
    a.motion = fw_motion_create(a.rig, arena);
-   if (!a.motion || (!arms && !decode_physics(&a, bytes, size, frame, path)) ||
+   if (!a.motion || (!arms && !decode_physics(&a, bytes, size, arena, frame, path)) ||
        !bind_actor(arena, &a, path, arms))
       return false;
    for (int i = 0; i < ClipCount; i++)

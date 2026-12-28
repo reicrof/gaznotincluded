@@ -1,4 +1,8 @@
 #include "grenville.h"
+#include <fieldwork/features.h>
+#if FW_HAS_COLLABORATION
+#include <fieldwork/collaboration.h>
+#endif
 
 enum { ROOM_FULL = 1, OPEN_SUPPLIES = 2 };
 
@@ -208,7 +212,7 @@ static void state(Wire *b, Match *m, int me)
          I(p->blocked);
          I(p->action);
          I(p->target);
-         VALID((unsigned)p->action <= ACT_EXIT);
+         VALID((unsigned)p->action < ACTION_COUNT);
          for (int j = 0; j < 5; j++)
             gear(b, p->gear + j);
       }
@@ -218,9 +222,9 @@ static void state(Wire *b, Match *m, int me)
          // Replicate only visible reload cues, never the ammunition counts.
          _Static_assert(ITEMS <= 64, "Reserve the high two bits for reload appearance");
          unsigned appearance = w->type;
-         if (p->load && w->type >= PISTOL && w->type <= FIELD)
+         if (p->load && is_gun(w->type))
          {
-            bool more = w->type >= BENELLI && w->ammo + 1 < item[w->type].cap && w->shells > 1;
+            bool more = is_shotgun(w->type) && w->ammo + 1 < item[w->type].cap && w->shells > 1;
             appearance |= (!!w->ammo << 6) | (more << 7);
          }
          appearance = number(b, appearance, 1);
@@ -361,7 +365,7 @@ static void objects(Wire *b, Match *m, int page, Round *shots)
          r->dir.y = fixed(b, r->dir.y, 32767);
          r->dir.z = fixed(b, r->dir.z, 32767);
          F(r->left);
-         VALID(r->serial && r->gun >= PISTOL && r->gun <= HUNT && r->left > 0 &&
+         VALID(r->serial && is_gun(r->gun) && item[r->gun].speed > 0 && r->left > 0 &&
                r->left <= item[r->gun].range && fabsf(dot(r->dir, r->dir) - 1) < .01f);
       }
    }
@@ -1145,10 +1149,34 @@ static void poll_session(App *g, bool editing)
    int i;
    while (fw_players_poll(g->net, &g->input.players, &e, &i))
    {
+#if FW_HAS_COLLABORATION
+      if (e.kind == FW_NET_EDITOR || e.kind == FW_NET_LOST || e.kind == FW_NET_LEFT)
+      {
+         bool attached = fw_game_editor_message(g->game, g->net, &e);
+         if (g->guest && e.kind == FW_NET_EDITOR && !attached)
+         {
+            // A client with an already-open private workspace cannot vote
+            // on this draft. Release its seat instead of stalling the room.
+            fprintf(stderr, "Could not join shared F12. Close any private editor and rejoin the room.\n");
+            fw_game_exit(g->game, g->opts.headless ? 2 : OPEN_HOME);
+            return;
+         }
+         if (attached && g->guest && !g->opts.shared)
+         {
+            g->opts.shared = g->joiningEditor = true;
+            g->connected = false;
+            stop_scene_sound(g);
+            guest_acoustics(g, false);
+            release_world(g);
+         }
+         if (e.kind == FW_NET_EDITOR)
+            continue;
+      }
+#endif
       // Consume stale traffic while the simulation is frozen. Roster events
       // still use the normal join, leave and reservation paths.
-      if (editing && (e.kind == FW_NET_SNAPSHOT || e.kind == FW_NET_INPUT ||
-                      e.kind == FW_NET_DATAGRAM || e.kind == FW_NET_EVENT))
+      if ((editing || g->joiningEditor) &&
+          (e.kind == FW_NET_SNAPSHOT || e.kind == FW_NET_INPUT || e.kind == FW_NET_DATAGRAM || e.kind == FW_NET_EVENT))
          continue;
       if (g->guest)
       {
@@ -1204,7 +1232,12 @@ static void poll_session(App *g, bool editing)
          // locked. Defer its late arrival until the frozen roster starts.
          if (!loading(g) && !g->sim->m.player[i].in && !arrive(g, i, e.kind == FW_NET_RESUMED))
             fw_players_refuse(g->net, &e, (uint8_t[]){ROOM_FULL}, 1);
-         update_lock(g);
+#if FW_HAS_COLLABORATION
+         else if (g->opts.editor)
+            fw_game_editor_message(g->game, g->net, &e);
+#endif
+         if (!editing || !g->opts.editor)
+            update_lock(g);
       }
       else if (e.kind == FW_NET_LEFT || e.kind == FW_NET_LOST)
          drop_player(g, i, e.kind == FW_NET_LEFT);
@@ -1219,7 +1252,19 @@ static void poll_session(App *g, bool editing)
          if (mp->path[i] == FW_NET_PATH_NONE || g->sim->now % 30 == 0)
             observe(g, i);
       }
+   // At results the simulation normally unlocks an empty room on the next
+   // tick. A frozen editor has no such tick until a new controller joins.
+   if (editing && g->opts.editor && g->input.players.closed && fw_net_server_idle(g->net))
+      fw_players_lock(g->net, &g->input.players, false);
    fw_net_stats_t stats = fw_net_session_stats(g->net);
+#if FW_HAS_COLLABORATION
+   if (g->guest && g->opts.shared && !g->editorHost && fw_game_editor_status(g->game).host)
+   {
+      g->editorHost = true;
+      message(g, "You control F12 and map saves");
+      fprintf(stderr, "F12 host control granted\n");
+   }
+#endif
    if (dedicated(g) && stats.listing == FW_NET_LISTED)
    {
       const char *code = fw_net_room_name(g->net);
@@ -1233,6 +1278,11 @@ static void poll_session(App *g, bool editing)
    {
       fprintf(stderr, "Session failed: %s\n", stats.reason);
       message(g, stats.reason);
+      if (g->opts.shared)
+      {
+         fw_game_exit(g->game, g->opts.headless ? 2 : OPEN_HOME);
+         return;
+      }
       close_net(g);
       g->sim->m = (Match){0};
       lobby(g);
@@ -1392,6 +1442,8 @@ static bool check_wire(App *g)
    for (int i = 0; i < FIELDS; i++)
       m.area[i] = (Field){.serial = i + 1, .type = FIRE, .time = 3};
    m.bike = (Quad){.pitch = .234f, .roll = -.147f, .slip = .75f, .powering = true};
+   m.upgrades |= EYE_CAPTURED;
+   m.loot[0].gear = equip(EAGLE);
    m.deposits = 371;
    m.purchases = 12;
    m.lastBuyer = 8;
@@ -1419,6 +1471,7 @@ static bool check_wire(App *g)
    snapshot(g, &msg, 1);
    VERIFY(g->connected && g->input.me == 1 && g->sim->m.player[9].avatar == 9);
    VERIFY(!g->sim->grid.powered && g->sim->m.powerTick == 64);
+   VERIFY(g->sim->m.upgrades & EYE_CAPTURED);
    VERIFY(g->sim->m.enemy[39].kind == DRONE && g->sim->m.enemy[39].target == MAXP - 1);
    VERIFY(
        g->sim->m.bike.powering && fabsf(g->sim->m.bike.slip - .75f) < .01f && g->sim->m.bike.pitch == .234f &&
@@ -1447,6 +1500,7 @@ static bool check_wire(App *g)
       VERIFY(g->mp.pages[i].tick == 101);
    }
    VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
+   VERIFY(g->sim->m.loot[0].gear.type == EAGLE);
    // The authority owns control bodies and physical survivor limbs.
    unsigned spare = LODGE_NODES - g->level->lodge.fixedCount + CONTROL_COUNT + LIMB_CAPACITY;
    VERIFY(fw_entity_registry_available(g->reg) == spare);

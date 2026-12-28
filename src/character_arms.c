@@ -46,12 +46,27 @@ static float uncurl(const HandPose *h, int digit)
 
 static void gun_fingers(fw_layers_t *layers, const CharacterRig *a, const HandPose *h)
 {
-   bool pinch = h->item == SNUB || h->item >= BENELLI;
+   bool pinch = h->item == SNUB || is_shotgun(h->item);
    float freeIndex = fmaxf(h->lift, h->draw);
    float press = clamp(h->kick * 1.8f, 0, 1);
    V trigger = fw_lerp(v(.47f, .79f, .44f), v(.69f, 1.03f, .7f), press);
    curl(layers, a, 0, 0, fw_lerp(trigger, v(.02f, .12f, .09f), freeIndex), -.062f * freeIndex);
-   fw_layers_override(layers, character_phase(a, Idle, 0, .76f * freeIndex), a->thumb[0]);
+   if (h->item == EAGLE)
+   {
+      // Wrap the thumb around the deep backstrap, below the moving slide.
+      const float thumb[][4] = {{-.24446f, .22252f, -.46414f, .82177f},
+                                {.24908f, -.38838f, .52189f, .71746f}};
+      for (int j = 0; j < 2; j++)
+      {
+         int bone = fw_rig_joint(a->rig, j ? "Thumb_02_R" : "Thumb_01_R");
+         fw_joint_pose_t local;
+         fw_layers_joint(layers, bone, &local);
+         memcpy(local.orientation, thumb[j], sizeof thumb[j]);
+         fw_layers_edit(layers, bone, local, 1);
+      }
+   }
+   else
+      fw_layers_override(layers, character_phase(a, Idle, 0, .76f * freeIndex), a->thumb[0]);
    fw_layers_override(layers, character_phase(a, Grip, 1, h->reach), a->thumb[1]);
    fw_layers_override(layers, character_phase(a, Idle, 0, uncurl(h, 0)), a->thumb[1]);
 
@@ -61,7 +76,7 @@ static void gun_fingers(fw_layers_t *layers, const CharacterRig *a, const HandPo
       float squeeze = .07f * press + .036f * d;
       if (d)
          curl(layers, a, 0, d, v(1.02f + squeeze, 1.16f + squeeze, .74f + squeeze), -.025f);
-      V hold = h->item <= SNUB ? v(.79f, 1.03f, .75f) : v(.90f, .58f, .34f);
+      V hold = is_pistol(h->item) ? v(.79f, 1.03f, .75f) : v(.90f, .58f, .34f);
       if (h->item == SAW || h->item == BENELLI)
          hold = mul(hold, .85f);
       V grasp = pinch && d < 2 ? v(.91f, 1.31f, .84f) : v(.97f, .98f, .67f);
@@ -80,14 +95,14 @@ void skin_arms(App *g, const fw_view_t *view, const HandPose *h, fw_frame_overla
    fw_alloc_t *frame = g->game->frame;
    const CharacterRig *a = g->actors + ACTORS;
    int id = h->item;
-   bool gun = id >= PISTOL && id <= FIELD;
+   bool gun = is_gun(id);
    enum Clip grip = Grip;
    fw_clip_sample_t base = {a->clip[Idle], g->sim->time, 1, true};
    fw_layers_t *layers = fw_layers_sample(a->motion, &base, 1, frame);
    if (gun)
    {
-      enum Clip aim = id <= SNUB ? PistolAim : id <= SAW ? AutoAim : LongAim;
-      grip = id <= SNUB ? Grip : id <= SAW ? AutoGrip : LongGrip;
+      enum Clip aim = is_pistol(id) ? PistolAim : id <= SAW ? AutoAim : LongAim;
+      grip = is_pistol(id) ? Grip : id <= SAW ? AutoGrip : LongGrip;
       fw_layers_override(layers, (fw_clip_sample_t){a->clip[aim], g->sim->time, .45f, true}, a->upper);
       if (h->reload > 0)
          fw_layers_override(layers, character_phase(a, aim + 2, h->reload, .58f * sinf(PI * h->reload)), a->upper);

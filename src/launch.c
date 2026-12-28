@@ -17,6 +17,8 @@ void launch_help(void)
         "  --solo                Start a single-player game\n"
         "  --host                Host a multiplayer room and play\n"
         "  --dedicated           Host a server without a window or local player\n"
+        "  --editor              With --dedicated, let the first player control shared F12\n"
+        "                        Control passes to the longest-connected player on leave\n"
         "  --join CODE           Join a room by code\n"
         "  --connect HOST        Connect directly to a server by hostname or IP\n"
         "\n"
@@ -116,6 +118,8 @@ bool parse_launch(Launch *out, int argc, char **argv)
          o.test = o.headless = true;
       else if (!strcmp(a, "--dedicated"))
          dedicatedRequested = o.host = o.headless = true;
+      else if (!strcmp(a, "--editor"))
+         o.editor = true;
       else if (!strcmp(a, "--headless"))
          o.headless = true;
       else if (!strcmp(a, "--threaded"))
@@ -182,6 +186,11 @@ bool parse_launch(Launch *out, int argc, char **argv)
          fprintf(stderr, "Unknown or incomplete option %s\n", a);
          return false;
       }
+   }
+   if (o.editor && !dedicatedRequested)
+   {
+      fprintf(stderr, "--editor requires --dedicated. Clients join normally.\n");
+      return false;
    }
    if ((dedicatedRequested && (o.autoPlay || o.playtest)) || !valid_mode(&o, legacyMatchFlag))
    {

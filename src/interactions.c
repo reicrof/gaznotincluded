@@ -141,6 +141,8 @@ static bool available(const fw_game_t *game, fw_interaction_event_t event)
       case ACT_START: return m->phase == PREP || m->phase == BREAK;
       case ACT_POWER: return m->power == POWER_BREAKER;
       case ACT_GEN: return m->power == POWER_GENERATOR;
+      case ACT_CAPTURE:
+         return event.source == FW_INTERACT_INPUT && event.actor.value && !(m->upgrades & EYE_CAPTURED);
       case ACT_SHOP: return event.source == FW_INTERACT_INPUT && event.actor.value;
       default: return false;
    }
@@ -162,6 +164,13 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
       at = p ? eye(p) : fw_entity_position(g->reg, event.target);
    switch (event.action)
    {
+      case ACT_CAPTURE:
+         // Reserve the loot slot first. A full pool leaves the eye available.
+         if (!p || !p->hp || (m->upgrades & EYE_CAPTURED) ||
+             !drop_item(g, equip(EAGLE), at, up(.65f), -1, false))
+            return;
+         m->upgrades |= EYE_CAPTURED;
+         break;
       case ACT_SHOP:
          open_supplies(g, i);
          break;
@@ -229,12 +238,13 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
          return;
    }
    static const int sounds[] = {
-       [ACT_SHOP] = S_SWITCH, [ACT_START] = S_SWITCH, [ACT_POWER] = S_BREAKER,
+       [ACT_CAPTURE] = S_BUY, [ACT_SHOP] = S_SWITCH, [ACT_START] = S_SWITCH, [ACT_POWER] = S_BREAKER,
        [ACT_GEN] = S_GENERATOR, [ACT_GET] = S_PICKUP, [ACT_REVIVE] = S_HEAL, [ACT_RIDE] = S_RIDE};
    cue(g, at, at, 0, sounds[event.action]);
 }
 
-const fw_interaction_action_t actions[ACT_EXIT + 1] = {
+const fw_interaction_action_t actions[ACTION_COUNT] = {
+    [ACT_CAPTURE] = {"Capture the eye", activate, available},
     [ACT_START] = {"Start wave", activate, available},
     [ACT_POWER] = {"Reset breaker", activate, available},
     [ACT_GEN] = {"Start generator", activate, available},
@@ -296,7 +306,7 @@ void interact(App *g, int i)
    if (c->actions & DROP_WEAPON)
    {
       Gear *weapon = held(p);
-      if (p->hold || !weapon->type || weapon->type > AXE || (c->actions & CANCEL))
+      if (p->hold || !is_weapon(weapon->type) || (c->actions & CANCEL))
          return;
       // Release at waist height, shortening the reach beside a wall or prop.
       // Transfer the exact loaded weapon only after a loot slot is secured.
@@ -327,7 +337,7 @@ void interact(App *g, int i)
    fw_game_interact(g->game, query, &links->use, use, &prompt);
    p->action = prompt.pick.action;
    p->target = prompt.pick.slot;
-   if (p->action && p->action <= ACT_SHOP)
+   if (is_control_action(p->action))
    {
       // Only a compact, map-stable prompt index travels to the guest.
       const Wall *wall = fw_entity_lookup(g->reg, (Id){prompt.pick.target}).object;

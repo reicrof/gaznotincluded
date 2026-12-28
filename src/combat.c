@@ -23,14 +23,13 @@ void damage_player(App *g, int i, int dmg, V from)
    Player *p = &g->sim->m.player[i];
    if (!p->in || !p->hp || p->shield > 0 || g->sim->m.invulnerable)
       return;
-   p->hp = fmaxf(0, p->hp - dmg);
+   float remaining = fmaxf(0, p->hp - dmg);
    p->shield = 1;
    p->flash = .65;
    V dir = sub(from, p->pos);
    p->hitDir = atan2f(dir.x, -dir.z);
-   if (!p->hp)
+   if (!remaining)
    {
-      p->hold = p->load = p->charge = p->throwTime = p->gripTime = 0;
       PlayerLinks *links = player_links(g, i);
       if (links)
          links->use = (fw_interaction_button_t){0};
@@ -48,9 +47,12 @@ void damage_player(App *g, int i, int dmg, V from)
             p->pos = add(ground.point, up(.92f));
       }
       p->seat = 0;
+      // Release the upright pose before switching actions to the downed state.
       release_survivor(g, i, from);
+      p->hold = p->load = p->charge = p->throwTime = p->gripTime = 0;
       fw_entity_teleport(g->reg, g->sim->pawn[i], v(-48 + i, -5, 0), &ZERO);
    }
+   p->hp = remaining;
    cue(g, p->pos, p->pos, FX_DAMAGE, p->hp ? S_HURT : S_DOWN);
 }
 void damage_bot(App *g, int i, int dmg, int owner)
@@ -134,14 +136,14 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee, bool audible)
    if (h.what == PROP)
    {
       fw_body_t *b = body(g, g->level->furn[h.index].id);
-      fw_body_push(b, mul(look(&g->sim->m.player[owner]), fw_body_mass(b) * (melee ? 1.65f : .58f)), h.point);
+      fw_body_push(b, mul(look(&g->sim->m.player[owner]), fw_body_mass(b) * (melee ? 1.65f : gun == EAGLE ? 2.45f : .58f)), h.point);
    }
    if (h.what == BOT)
    {
       damage_bot_at(g, h.index, melee ? melee : h.part ? item[gun].head : item[gun].body, owner,
-                    h.point, mul(look(&g->sim->m.player[owner]), melee ? 48 : 29));
-      int id = melee ? S_CLASH : h.part ? S_CRITICAL : S_SPARKS;
-      cue(g, h.point, h.point, FX_SPARK, audible && g->sim->m.enemy[h.index].hp ? id : -1);
+                    h.point, mul(look(&g->sim->m.player[owner]), melee ? 48 : gun == EAGLE ? 78 : 29));
+      int id = melee ? S_CLASH : gun == EAGLE ? S_EAGLE_HIT : h.part ? S_CRITICAL : S_SPARKS;
+      cue(g, h.point, h.point, FX_SPARK, audible && (g->sim->m.enemy[h.index].hp || id == S_EAGLE_HIT) ? id : -1);
    }
    else if (h.what == MAP && !melee)
       cue(g, h.point, h.normal, FX_BULLET, audible ? surface_sound(g, h) : -1);
@@ -292,8 +294,8 @@ void projectiles(App *g)
             continue;
          }
          // Ignore resting contacts and the small final rebounds.
-         if (ds > 2.2f * DT && (d->armed || d->thrown || (d->born && d->gear.type <= AXE)))
-            cue(g, c, c, 0, d->gear.type <= AXE ? S_DROP : S_BOUNCE);
+         if (ds > 2.2f * DT && (d->armed || d->thrown || (d->born && is_weapon(d->gear.type))))
+            cue(g, c, c, 0, is_weapon(d->gear.type) ? S_DROP : S_BOUNCE);
          if (fabsf(d->vel.y) > 1.5)
             d->vel.y *= -.32f;
          else
@@ -353,7 +355,7 @@ void weapons(App *g, int i)
    {
       int id = load_sound(w, p->load);
       bool interrupt = !p->hold && !p->cool && ((c->actions & BASH) ||
-                       (gun >= BENELLI && gun <= FIELD && w->ammo && !p->blocked && (c->actions & DOWN)));
+                       (is_shotgun(gun) && w->ammo && !p->blocked && (c->actions & DOWN)));
       if (id >= 0 && !interrupt)
          cue(g, o, o, 0, id);
    }
@@ -374,7 +376,7 @@ void weapons(App *g, int i)
       if (gun == DOUBLE)
          cue(g, o, o, 0, S_HINGE_OPEN);
    }
-   p->aim = c->ads && gun > 0 && gun < AXE && !p->load;
+   p->aim = c->ads && is_gun(gun) && !p->load;
    if (p->hold || p->cool > 0)
       return;
    if (p->blocked && !(c->actions & BASH))
@@ -430,9 +432,9 @@ void weapons(App *g, int i)
       }
       return;
    }
-   if (down && gun <= FIELD && !w->ammo && !p->load)
+   if (down && is_gun(gun) && !w->ammo && !p->load)
       cue(g, o, o, 0, S_DRY);
-   if (gun > FIELD || !w->ammo || (p->load > 0 && gun < BENELLI))
+   if (!is_gun(gun) || !w->ammo || (p->load > 0 && !is_shotgun(gun)))
       return;
    p->load = 0;
    p->cool = s->delay;

@@ -8,7 +8,7 @@ static const fw_component_field_t players[] = {
     LINK(PlayerLinks, slot, UINT, 0, MAXP - 1), LINK(PlayerLinks, generation, UINT, 0, UINT16_MAX),
     LINK(PlayerLinks, grip, VEC3, -100, 100),
     LINK(PlayerLinks, previous, VEC3, -1024, 1024), LINK(PlayerLinks, positioned, BOOL, 0, 1),
-    LINK(PlayerLinks, use.action, UINT, 0, ACT_EXIT), LINK(PlayerLinks, use.target, ENTITY, 0, 0),
+    LINK(PlayerLinks, use.action, UINT, 0, ACTION_COUNT - 1), LINK(PlayerLinks, use.target, ENTITY, 0, 0),
     LINK(PlayerLinks, use.slot, UINT, 0, FW_INTERACTION_SLOTS - 1), LINK(PlayerLinks, use.elapsed, FLOAT, 0, 86400),
     LINK(PlayerLinks, carried, ENTITY, 0, 0), LINK(PlayerLinks, vehicle, ENTITY, 0, 0),
     LINK(PlayerLinks, active, BOOL, 0, 1)};

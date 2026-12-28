@@ -79,6 +79,8 @@ static void check_owners(const App *g, const fw_scene_draw_t *scene)
       REQUIRE(light.type == (i <= SOUTH_SEARCH ? FW_LIGHT_SPOT : FW_LIGHT_POINT));
    }
    int scenery = 0;
+   bool captured = (s->m.upgrades & EYE_CAPTURED) != 0;
+   unsigned eyes = 0, frames = 0, magazines = 0, slides = 0;
    bool props[PROPS] = {0}, players[MAXP] = {0}, robots[ENEMIES] = {0};
    bool atv = false, gun = false, core = false, drone = false;
    fw_component_type_t furniture = fw_component_find(g->reg, "grenville.furniture");
@@ -112,6 +114,18 @@ static void check_owners(const App *g, const fw_scene_draw_t *scene)
       for (unsigned j = 0; j < count; ++j)
       {
          Id id = ids[j];
+         if (batch && batch->part == g->model[GOLD_EYE])
+         {
+            REQUIRE(id.value && id.value == s->control[CONTROL_EYE].value);
+            REQUIRE(len(sub(batch->poses[j].origin, g->map->controls[CONTROL_EYE])) < .001f);
+            ++eyes;
+         }
+         if (batch && id.value && id.value == s->pool.drops[2].value)
+         {
+            frames += batch->part == g->model[GOLD_EAGLE];
+            magazines += batch->part == g->model[GOLD_MAGAZINE];
+            slides += batch->part == g->model[GOLD_SLIDE];
+         }
          if (!id.value)
             continue;
          const LodgeProp *prop = fw_component_read(g->reg, id, furniture);
@@ -140,6 +154,7 @@ static void check_owners(const App *g, const fw_scene_draw_t *scene)
    for (int i = 1; i < s->m.count; ++i)
       REQUIRE(players[i]);
    REQUIRE(scenery == g->level->lodge.nm && robots[0] && drone && atv && gun && core);
+   REQUIRE(eyes == !captured && frames == captured && magazines == captured && slides == captured);
 }
 
 static void next_scene(App *g)
@@ -164,6 +179,13 @@ static void next_scene(App *g)
       m->enemy[1].kind = DRONE;
       REQUIRE(drop_item(g, equip(M4), v(-1, .5, 1), ZERO, -1, false));
       REQUIRE(drop_item(g, equip(CORE), v(1, .5, 1), ZERO, -1, false));
+      sync_actors(g);
+   }
+   // Check both sides of the capture in every roster layout, including outages.
+   if (!strcmp(mode, "entities") && step % 4 == 2)
+   {
+      g->sim->m.upgrades |= EYE_CAPTURED;
+      REQUIRE(drop_item(g, equip(EAGLE), g->map->controls[CONTROL_EYE], ZERO, -1, false));
       sync_actors(g);
    }
    grid_set_stage(g, step++ % 4);
@@ -752,7 +774,8 @@ static void preview_editor(fw_game_t *game, const fw_view_t *view)
 static void (*game_update)(fw_game_t *, bool);
 enum
 {
-   GUN_FRAMES = FIELD * 9,
+   GUN_COUNT = FIELD + 1,
+   GUN_FRAMES = GUN_COUNT * 9,
    HAND_FRAMES = GUN_FRAMES + 15
 };
 
@@ -760,7 +783,14 @@ enum
 // beyond their arm length during attacks.
 static bool checkingHands;
 static int wrists;
-static float openSpan[FIELD + 1][4];
+static float openSpan[ITEMS][4];
+
+static int sample_gun(int frame)
+{
+   int id = frame % GUN_COUNT + 1;
+   return id <= FIELD ? id : EAGLE;
+}
+
 fw_ik_result_t test_solve_two_bone(fw_pose_t *pose, fw_ik_binding_t chain, fw_ik_target_t target)
 {
    fw_ik_result_t result = fw_pose_solve_two_bone(pose, chain, target);
@@ -768,7 +798,7 @@ fw_ik_result_t test_solve_two_bone(fw_pose_t *pose, fw_ik_binding_t chain, fw_ik
       return result;
    REQUIRE(result.status == FW_IK_REACHED && result.error < .001f);
    wrists++;
-   int sample = step / FIELD, id = step % FIELD + 1;
+   int sample = step / GUN_COUNT, id = sample_gun(step);
    if ((sample == 3 || sample == 5) && chain.tip == (unsigned)fw_rig_joint(chain.rig, "Hand_L"))
    {
       const char *fingers[] = {"IndexFinger", "Finger", "Ring", "Little"};
@@ -799,18 +829,18 @@ static void hands_update(fw_game_t *game, bool paused)
    Player *p = self(g);
    int extra = step - GUN_FRAMES;
    const int other[] = {AXE, AXE, AXE, FRAG, SMOKE, FIRE, APPLE, APPLE, CORE, CORE, EMPTY, EMPTY, EMPTY, M4, HUNT};
-   int id = step < GUN_FRAMES ? step % FIELD + 1 : other[extra];
+   int id = step < GUN_FRAMES ? sample_gun(step) : other[extra];
    p->gear[0] = equip(id);
    p->sel = 0;
-   p->aim = step >= FIELD && step < 3 * FIELD;
+   p->aim = step >= GUN_COUNT && step < 3 * GUN_COUNT;
    g->sim->ads = p->aim;
-   p->kick = step >= 2 * FIELD && step < 3 * FIELD ? .15f : 0;
+   p->kick = step >= 2 * GUN_COUNT && step < 3 * GUN_COUNT ? .15f : 0;
    p->load = extra == 7 ? 1 : 0;
    if (step < GUN_FRAMES)
    {
       // Open, extract, seat, cycle, regrip, then reload with a round left.
       const float progress[] = {0, 0, 0, .11f, .37f, .56f, .825f, .93f, .81f};
-      int sample = step / FIELD;
+      int sample = step / GUN_COUNT;
       if (sample >= 3)
       {
          p->load = item[id].reload * (1 - progress[sample]);
@@ -869,21 +899,33 @@ static void hands_overlay(fw_game_t *game, const fw_view_t *view, const fw_scene
       REQUIRE(front == 1 && rear == 1);
    }
    int id = held(self(g))->type;
-   if (self(g)->load && (id == PISTOL || id == NINE || id == DOUBLE))
+   if (self(g)->load && (id == PISTOL || id == NINE || id == DOUBLE || id == EAGLE))
    {
-      // The sights must stay attached to a moving slide or hinged barrel.
+      // Only the rear sight of the Eagle rides the slide.
+      WeaponParts parts = weapon_parts(id);
+      const Pose3 *slide = NULL, *mag = NULL;
       const Pose3 *base = NULL, *front = NULL, *rear = NULL;
       for (unsigned i = 0; i < out->parts.count; i++)
       {
          const fw_part_batch_t *b = out->parts.batches + i;
-         if (b->part == g->model[id + 66])
+         if (b->part == g->model[parts.magazine])
+            mag = b->poses;
+         if (b->part == g->model[parts.slide])
+            slide = b->poses;
+         if (b->part == g->model[id == EAGLE ? parts.frame : parts.slide])
             base = b->poses;
          if (b->part == g->model[FRONT_BLADE])
             front = b->poses;
          if (b->part == g->model[id == DOUBLE ? REAR_RING : REAR_NOTCH])
             rear = b->poses;
       }
-      REQUIRE(base && front && rear);
+      REQUIRE(base && front && rear && slide);
+      if (id == EAGLE)
+      {
+         REQUIRE(mag);
+         float depth = dot(sub(rear->origin, slide->origin), unit(slide->z)) / len(slide->z);
+         REQUIRE(fabsf(depth + .19f) < .001f);
+      }
       REQUIRE(len(add(unit(sub(front->origin, rear->origin)), unit(base->z))) < .0001f);
       float distance = dot(sub(front->origin, base->origin), unit(base->z)) / len(base->z);
       REQUIRE(distance < -.9f && distance > -1);
@@ -921,7 +963,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(info.skin_pose_bytes);
       if (++step == HAND_FRAMES)
       {
-         puts("Rendered all twelve guns at rest, aimed, firing and reloading, plus melee, items and switching");
+         puts("Rendered all guns at rest, aimed, firing and reloading, plus melee, items and switching");
          fw_game_exit(game, 0);
       }
       return;
@@ -1535,6 +1577,7 @@ bool test_window_capture(fw_game_window_t *window, bool enabled)
    return !enabled && fw_window_capture(window, false);
 }
 
+int bench_gtao(fw_game_display_t *, const fw_game_config_t *, const fw_game_module_t *, const void *);
 void shared_test_setup(fw_game_module_t *module);
 void replay_test_setup(fw_game_module_t *module, const char *scenario);
 int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *config, const fw_game_module_t *module, const void *launch)
@@ -1542,6 +1585,8 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
    mode = getenv("GREN_EDITOR_TEST");
    const char *replay = getenv("GREN_REPLAY_TEST");
    REQUIRE(getenv("XDG_DATA_HOME") && getenv("FW_TEST_OFFSCREEN"));
+   if (getenv("GREN_GTAO_BENCH"))
+      return bench_gtao(display, config, module, launch);
    if (getenv("GREN_SHARED_TEST"))
    {
       fw_game_module_t shared = *module;

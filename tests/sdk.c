@@ -8,7 +8,7 @@
 #if FW_HAS_COLLABORATION
 #include <fieldwork/collaboration.h>
 #endif
-#include <fieldwork/ragdoll.h>
+#include <fieldwork/animator.h>
 
 #if !FW_GAME_INPUT_INJECTION || !FW_GAME_MANAGED_MATCHES || !FW_HAS_NETWORK || !FW_HAS_MATCHES || \
     !FW_HAS_IK || !FW_HAS_EDITOR || !FW_HAS_NAVIGATION
@@ -43,11 +43,15 @@ int main(void)
    {
       size_t n = 0;
       const void *bytes = fw_editor_map_data(game, &n);
+      fw_game_host_editor(game, "map.glb");
+      fw_game_editor_message(game, NULL, NULL);
+      fw_game_editor_status(game);
       fw_map_file_close(fw_map_file_decode(bytes, n, (fw_component_catalog_t){0}));
    }
 #endif
    if (game)
-      return fw_game_add_gameplay_revision(game, 1) && fw_ragdoll_activate(NULL, NULL, NULL, 0, 0, NULL) &&
+      return fw_game_add_gameplay_revision(game, 1) && fw_renderer_set_gtao(game->renderer, .6f, .85f) &&
+             fw_animator_pose(NULL, 1, NULL) && fw_ragdoll_activate(NULL, NULL, NULL, 0, 0, NULL) &&
              fw_entity_set_name(game->entities, (fw_entity_id_t){0}, "Chair") &&
              fw_entity_name(game->entities, (fw_entity_id_t){0}) &&
              fw_physics_radial_impulse(NULL, (fw_radial_impulse_t){0}) &&

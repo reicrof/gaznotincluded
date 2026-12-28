@@ -1,5 +1,6 @@
 #pragma once
 #include "grenville.h"
+#include <fieldwork/animator.h>
 
 fw_ragdoll_config_t character_physics(void);
 
@@ -9,14 +10,14 @@ typedef struct
    fw_part_batch_t *batch;
    Pose3 *poses;
    Id owner, *owners;
-   int count[240], offset[240], id[2200];
+   int count[MODEL_SLOTS], offset[MODEL_SLOTS], id[2200];
    int n, capacity;
    const App *g;
    float alpha;
    fw_alloc_t *frame;
    fw_scene_draw_t *scene;
    fw_model_batch_t *batches;
-   struct ActorBatch *actors[ACTORS];
+   fw_animator_batch_t *actors[ACTORS];
 } Models;
 enum
 {
@@ -24,8 +25,23 @@ enum
    REAR_RING,
    FRONT_BLADE,
    FRONT_PAINT,
-   REAR_PAINT
+   REAR_PAINT,
+   GOLD_EYE,
+   GOLD_EAGLE,
+   GOLD_MAGAZINE,
+   GOLD_SLIDE
 };
+_Static_assert((int)GOLD_SLIDE < (int)MODEL_SLOTS, "Increase model slots for weapon parts");
+
+// The lodge library numbers weapon pieces relative to the item ID. Standalone
+// weapons have named nodes and must not alias the scenery sharing their ID.
+typedef struct { int frame, magazine, slide; } WeaponParts;
+static inline WeaponParts weapon_parts(int id)
+{
+   if (id == EAGLE)
+      return (WeaponParts){GOLD_EAGLE, GOLD_MAGAZINE, GOLD_SLIDE};
+   return (WeaponParts){id, id + 50, id + 66};
+}
 typedef struct
 {
    fw_ik_target_t wrists[2];
@@ -47,7 +63,8 @@ typedef struct
 {
    int index, avatar;
    Gait gait;
-   float time;
+   fw_animator_t animation;
+   const struct CharacterRig *rig;
    Pose3 *weapon;
    int weaponParts;
    fw_model_instance_t body;
@@ -59,12 +76,14 @@ typedef struct
    bool armed;
 } Character;
 bool draw_fall(Models *m, int i, float alpha, RobotPose *mounts);
+Character survivor_character(const Simulation *s, Models *equipment, int index, V feet, float yaw, float height,
+                             const Player *p, int avatar);
 Character robot_character(int index, const Robot *robot, Gait gait, float time);
 const fw_ragdoll_rig_t *robot_rig(const App *g);
-fw_pose_t *robot_release_pose(const App *g, const RobotFall *fall, fw_alloc_t *frame);
+fw_animated_actor_t character_actor(Character *c, const struct CharacterRig *rig);
 unsigned character_joints(const App *g, int avatar);
 const fw_ragdoll_rig_t *character_rig(const App *g, int avatar);
-void skin_character(Models *m, const Character *actor, RobotPose *mounts);
+void skin_character(Models *m, Character *actor, RobotPose *mounts);
 void inspect_character(Models *m);
 RobotPose automaton(Models *m, int index, const Robot *r);
 V drone_pose(Models *m, const Robot *r);

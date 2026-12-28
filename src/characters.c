@@ -10,38 +10,20 @@ const fw_ragdoll_rig_t *character_rig(const App *g, int avatar)
    return (unsigned)avatar < (unsigned)g->charactersReady ? g->actors[avatar].physics : NULL;
 }
 
-// Keep frame-owned palettes and transforms together, one batch per distinct mesh.
-typedef struct ActorBatch
-{
-   fw_model_batch_t *draw;
-   fw_model_instance_t *instances;
-   Id *owners;
-   const fw_skin_pose_t **solved;
-} ActorBatch;
-
 void submit_character(Models *m, int avatar, fw_model_instance_t body, fw_pose_t *pose)
 {
-   ActorBatch *batch = m->actors[avatar];
-   if (!batch)
+   if (!m->actors[avatar])
    {
       const CharacterRig *a = m->g->actors + avatar;
-      int capacity = avatar == AVATARS ? ENEMIES + FALLS : MAXP;
-      batch = m->actors[avatar] = fw_alloc_push_struct(m->frame, ActorBatch);
-      batch->instances = fw_alloc_push_struct_array(m->frame, fw_model_instance_t, capacity);
-      batch->owners = fw_alloc_push_struct_array(m->frame, Id, capacity);
-      batch->solved = fw_alloc_push_struct_array(m->frame, const fw_skin_pose_t *, capacity);
+      unsigned capacity = avatar == AVATARS ? ENEMIES + FALLS : MAXP;
       if (!m->batches)
          m->scene->models = m->batches = fw_alloc_push_struct_array(m->frame, fw_model_batch_t, ACTORS);
-      batch->draw = m->batches + m->scene->model_batch_count++;
-      *batch->draw = (fw_model_batch_t){
-          .model = a->model, .instances = batch->instances, .pick_entities = batch->owners,
-          .pick_skin = a->pick, .solved = batch->solved};
+      fw_model_batch_t *draw = m->batches + m->scene->model_batch_count++;
+      *draw = (fw_model_batch_t){.model = a->model, .pick_skin = a->pick};
+      m->actors[avatar] = fw_animator_batch(draw, capacity, true, m->frame);
    }
-   unsigned slot = batch->draw->count++;
-   batch->owners[slot] = m->owner;
-   batch->instances[slot] = body;
-   batch->solved[slot] = fw_pose_finish(pose, m->frame);
-   assert(batch->solved[slot]);
+   if (!fw_animator_submit(m->actors[avatar], m->owner, body, pose))
+      assert(false && "Invalid character pose or full batch");
 }
 
 fw_clip_sample_t character_phase(const CharacterRig *a, enum Clip clip, float t, float weight)
@@ -49,14 +31,16 @@ fw_clip_sample_t character_phase(const CharacterRig *a, enum Clip clip, float t,
    return (fw_clip_sample_t){a->clip[clip], clamp(t, 0, 1) * a->clip[clip]->duration, weight, false};
 }
 
-static fw_layers_t *locomotion(const CharacterRig *a, const Character *c, const Gait *g, float time, fw_alloc_t *frame)
+static fw_layers_t *locomotion(const CharacterRig *a, const Character *c, const Gait *g, fw_clip_sample_t idle, fw_alloc_t *frame)
 {
    // A common distance phase keeps footfalls aligned on direction and speed changes.
    float yaw = -c->body.yaw, speed = clamp((g->speed - 2.6f) / 2.5f, 0, 1);
    float f = dot(g->travel, forward(yaw)), s = dot(g->travel, right(yaw));
    float norm = fabsf(f) + fabsf(s);
    float move = norm > .001f ? g->weight : 0, progress = g->stride / (2 * PI);
-   fw_clip_sample_t blend[5] = {{a->clip[Idle], time + c->index * .19f, 1 - move, true}};
+   idle.time += c->index * .19f;
+   idle.weight = 1 - move;
+   fw_clip_sample_t blend[5] = {idle};
    int n = 1;
    if (move > 0)
    {
@@ -92,9 +76,9 @@ static void action(const CharacterRig *a, fw_layers_t *layers, const Character *
       return;
    }
    int id = p->gear[p->sel].type;
-   if (c->armed && id < AXE)
+   if (c->armed && is_gun(id))
    {
-      enum Clip aim = id <= SNUB ? PistolAim : id <= SAW ? AutoAim : LongAim;
+      enum Clip aim = is_pistol(id) ? PistolAim : id <= SAW ? AutoAim : LongAim;
       fw_layers_override(layers, (fw_clip_sample_t){a->clip[aim], time, 1, true}, a->upper);
       if (p->load > 0)
          fw_layers_override(layers, character_phase(a, aim + 2, c->reload, clamp(sinf(PI * c->reload) * 6, 0, 1)), a->upper);
@@ -169,18 +153,13 @@ void release_survivor(App *g, int i, V from)
       remove_survivor(g, i);
       drain_removals(g);
    }
-   fw_alloc_tmp_t tmp = fw_alloc_tmp_begin(g->game->frame);
-   Character c = {.index = i, .body = {.scale = 1, .yaw = -p->yaw, .position = sub(p->pos, up(.9f))}};
-   fw_layers_t *layers = locomotion(a, &c, s->gait + i, s->time, g->game->frame);
-   fw_pose_t *pose = fw_layers_evaluate(layers, c.body, g->game->frame);
-   fw_ragdoll_spawn_t spawn = {.rig = a[p->avatar].physics, .pose = pose,
-                              .fallback_velocity = flat(fw_entity_velocity(g->reg, s->pawn[i]))};
-   if (fw_ragdoll_activate(actor, g->level->world, g->reg, ENTITY_LIMB, 2, &spawn))
-   {
-      V push = add(mul(unit(flat(sub(p->pos, from))), 22), up(4));
-      fw_body_push(body(g, actor->bodies[1]), push, add(p->pos, up(.35f)));
-   }
-   fw_alloc_tmp_end(&tmp);
+   Character c = survivor_character(s, NULL, i, sub(p->pos, up(.9f)), p->yaw, 1.8f, p, p->avatar);
+   fw_animated_actor_t source = character_actor(&c, a);
+   fw_ragdoll_spawn_t spawn = {.rig = a[p->avatar].physics, .animation = &source, .frame = g->game->frame,
+       .fallback_velocity = flat(fw_entity_velocity(g->reg, s->pawn[i])),
+       .impact = {.part = SPINE_PART, .point = add(p->pos, up(.35f)),
+                  .impulse = add(mul(unit(flat(sub(p->pos, from))), 22), up(4))}};
+   fw_ragdoll_activate(actor, g->level->world, g->reg, ENTITY_LIMB, 2, &spawn);
 }
 
 void sync_survivors(App *g)
@@ -215,10 +194,13 @@ void sync_survivors(App *g)
 
 static void robot_mounts(const CharacterRig *a, const fw_pose_t *pose, RobotPose *mounts);
 
-static fw_pose_t *solve_character(const CharacterRig *a, const Character *c, fw_alloc_t *frame)
+static fw_pose_t *solve_character(const void *context, fw_model_instance_t root,
+                                  fw_clip_sample_t idle, fw_alloc_t *frame)
 {
-   fw_layers_t *layers = locomotion(a, c, &c->gait, c->time, frame);
-   action(a, layers, c, &c->gait, c->time);
+   const Character *c = context;
+   const CharacterRig *a = c->rig;
+   fw_layers_t *layers = locomotion(a, c, &c->gait, idle, frame);
+   action(a, layers, c, &c->gait, idle.time);
    fw_joint_pose_t hips;
    if (dot(c->hipOffset, c->hipOffset) > 0 && fw_layers_joint(layers, a->hips, &hips))
    {
@@ -241,7 +223,9 @@ static fw_pose_t *solve_character(const CharacterRig *a, const Character *c, fw_
       q[3] = co * w - s * x;
       fw_layers_edit(layers, a->head, head, 1);
    }
-   fw_pose_t *pose = fw_layers_evaluate(layers, c->body, frame);
+   fw_pose_t *pose = fw_layers_evaluate(layers, root, frame);
+   if (!pose)
+      return NULL;
    V offset = c->armed ? fit_grips(c, a, pose) : ZERO;
    for (int i = 0; i < 4; i++)
    {
@@ -254,19 +238,17 @@ static fw_pose_t *solve_character(const CharacterRig *a, const Character *c, fw_
    return pose;
 }
 
-fw_pose_t *robot_release_pose(const App *g, const RobotFall *f, fw_alloc_t *frame)
+fw_animated_actor_t character_actor(Character *c, const CharacterRig *rig)
 {
-   Gait gait = {.travel = f->travel, .speed = f->speed, .stride = f->stride, .weight = f->weight, .air = f->air};
-   Robot robot = {.pos = f->pos, .yaw = f->yaw, .timer = f->timer, .rest = f->rest, .flash = f->flash,
-                  .kind = f->kind, .hp = 1};
-   Character c = robot_character(MAXP + f->slot, &robot, gait, f->time);
-   return solve_character(g->actors + AVATARS, &c, frame);
+   c->rig = rig;
+   return (fw_animated_actor_t){.set = &rig->animation, .state = c->animation, .root = c->body,
+       .solve = solve_character, .context = c};
 }
 
-void skin_character(Models *m, const Character *c, RobotPose *mounts)
+void skin_character(Models *m, Character *c, RobotPose *mounts)
 {
    const CharacterRig *a = m->g->actors + c->avatar;
-   fw_pose_t *pose = solve_character(a, c, m->frame);
+   fw_animated_actor_t actor = character_actor(c, a);
    if (c->player && (m->g->reviewLevel ? m->g->sim->bodies[c->index].count : m->g->level->downed[c->index].count))
    {
       const Simulation *s = m->g->sim;
@@ -277,11 +259,15 @@ void skin_character(Models *m, const Character *c, RobotPose *mounts)
       if (physical)
       {
          if (c->player->hp)
-            fw_ragdoll_recover(physical, pose, 1 - (float)s->recovery[c->index] / RECOVERY_TICKS);
+            fw_ragdoll_recover(physical, fw_animator_pose(&actor, 1, m->frame),
+                               1 - (float)s->recovery[c->index] / RECOVERY_TICKS);
          submit_character(m, c->avatar, body, physical);
          return;
       }
    }
+   fw_pose_t *pose = fw_animator_pose(&actor, 1, m->frame);
+   if (!pose)
+      return;
    if (mounts)
       robot_mounts(a, pose, mounts);
    submit_character(m, c->avatar, c->body, pose);

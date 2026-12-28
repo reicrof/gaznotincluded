@@ -168,6 +168,11 @@ static void mark(App *g, int id, float x, float y, float size, Color c)
 }
 static void glyph(App *g, int id, float x, float y, float w, float h, Color c)
 {
+   if (id == EAGLE)
+   {
+      id = PISTOL;
+      c = 0xffcc55ff;
+   }
    if (id > 0 && id <= APPLE)
    {
       fw_ui_stamp(&g->ui, (fw_ui_rect_t){x, y, w, h}, (fw_ui_rect_t){192 * (id % 5), 454 + 96 * (id / 5), 192, 96}, c);
@@ -850,7 +855,7 @@ static void hud(App *g, const fw_view_t *view)
    {
       const char *label = p->action == ACT_PROP ? "Grab" : p->action == ACT_EXIT ? "Dismount" : actions[p->action].name;
       const char *gesture = p->action == ACT_PROP ? "Hold " : "";
-      if (p->action && p->action <= ACT_SHOP && (unsigned)p->target < CONTROL_COUNT * FW_INTERACTION_SLOTS)
+      if (is_control_action(p->action) && (unsigned)p->target < CONTROL_COUNT * FW_INTERACTION_SLOTS)
       {
          const fw_interaction_t *r = &g->map->actions[p->target / FW_INTERACTION_SLOTS][p->target % FW_INTERACTION_SLOTS];
          if (r->action == (unsigned)p->action)
@@ -923,7 +928,7 @@ static void hud(App *g, const fw_view_t *view)
       glyph(g, b.type, px + 4, by + 26, size - 12, 32, sel ? c : b.type ? PAPER : 0xbac7c897);
    }
    rect(g, w - 207, h - 86, 183, 63, 3, 0x08151cdb);
-   if (gun && gun <= FIELD)
+   if (is_gun(gun))
    {
       title(g, w - 194, h - 84, 30, a->ammo ? PAPER : WARN, "%02d", a->ammo);
       title(g, w - 138, h - 72, 17, MUTE, "/ %d", reserve(p, a));
@@ -1062,6 +1067,7 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
 {
    (void)scene;
    App *g = game->state;
+   atmosphere_resolution(game, view);
    fw_game_ui_begin(game, &g->ui);
    // The larger quad buffer resets the canvas clock. Preserve the session
    // timestamp so the highlight cooldown can expire in every menu.

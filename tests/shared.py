@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -35,7 +36,7 @@ def moved(data, name, x):
                        len(body), b"JSON") + body + data[end:]
 
 
-def check(work, stack):
+def check(work, stack, room):
     game_port, edit_port = port(), port()
     while game_port == edit_port:
         edit_port = port()
@@ -43,7 +44,7 @@ def check(work, stack):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
                     "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve",
                     "-nodes", "-days", "1", "-subj", "/CN=localhost",
-                    "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout", key, "-out", cert],
+                    "-addext", "subjectAltName=DNS:localhost,DNS:directory.test,IP:127.0.0.1", "-keyout", key, "-out", cert],
                    check=True, stderr=subprocess.DEVNULL)
     original = (root / "maps/grenville.glb").read_bytes()
     path = work / "lodge.glb"
@@ -51,9 +52,30 @@ def check(work, stack):
     access = work / "access"
     access.mkdir()
     native = tools / "fieldwork-f12"
-    subprocess.run([native, "init", access, path, str(edit_port), cert, key,
-                    "host:host", "player:guest", "agent:builder"], check=True)
     running = {}
+    directory = Path(os.environ.get("ROOM_DIRECTORY", root.parent / "RoomDirectory/target/release/room-directory"))
+    listed = room and directory.is_file()
+    if room:
+        # Resolve the server map relative to a disposable executable. The
+        # installed development map-source link points at the actual project.
+        shutil.copy2(bin_dir / "grenville", work / "grenville")
+        for name in ("assets", "shaders", "character-source"):
+            if (bin_dir / name).exists():
+                (work / name).symlink_to(bin_dir / name, target_is_directory=True)
+        path = work / "map-source/grenville.glb"
+        path.parent.mkdir()
+        original = moved(original, "Hall_north", 1.25)
+        path.write_bytes(original)
+        if listed:
+            config = work / "directory.toml"
+            config.write_text(f'listen="127.0.0.1:{game_port}"\nroom_limit=1\n'
+                              'certificate="cert.pem"\nprivate_key="key.pem"\n')
+            service = stack.enter_context(subprocess.Popen([directory.resolve(), config], cwd=work))
+            stack.callback(service.terminate)
+            time.sleep(.3)
+    else:
+        subprocess.run([native, "init", access, path, str(edit_port), cert, key,
+                        "host:host", "player:guest", "agent:builder"], check=True)
 
     def spawn(role):
         server = role == "server"
@@ -63,11 +85,22 @@ def check(work, stack):
                    DHOP="0", SDL_AUDIO_DRIVER="dummy", FW_TEST_OFFSCREEN="1", GREN_SHARED_TEST=str(home))
         for k in ("FW_F12_SERVER", "FW_SHARED_F12"):
             env.pop(k, None)
-        env["FW_F12_SERVER" if server else "FW_SHARED_F12"] = str(access / (role + ".f12"))
-        args = ([bin_dir / "grenville", "--dedicated", "--loopback", "--cert", cert, "--key", key]
-                if server else [bin_dir / "editor_test", "--connect", "127.0.0.1", "--ca", cert])
+        if not room:
+            env["FW_F12_SERVER" if server else "FW_SHARED_F12"] = str(access / (role + ".f12"))
+        folder = work if server and room else bin_dir
+        args = [folder / "grenville", "--dedicated"] if server else [bin_dir / "editor_test"]
+        if server and room:
+            args.append("--editor")
+        if listed:
+            args += ["--local-directory", str(game_port), "--ca", cert]
+            if not server:
+                args += ["--join", code]
+        else:
+            args += ["--port", str(game_port)]
+            args += (["--loopback", "--cert", cert, "--key", key] if server
+                     else ["--connect", "127.0.0.1", "--ca", cert])
         with (home / "log").open("wb") as log:
-            p = subprocess.Popen(args + ["--threaded", "--port", str(game_port)], env=env, cwd=bin_dir,
+            p = subprocess.Popen(args, env=env, cwd=folder,
                                  stdout=log, stderr=subprocess.STDOUT)
         running[role] = p
 
@@ -105,10 +138,74 @@ def check(work, stack):
 
     spawn("server")
     wait(lambda: "Grenville loaded" in log("server"), "server")
+    if listed:
+        code = wait(lambda: re.search(r"Room code: (\w+)", log("server")), "room registration")[1]
+        assert "./grenville --join " + code in log("server")
     clients = ("host", "guest")
     for role in clients:
         spawn(role)
         wait(lambda: "PLAY 0" in log(role), role + " lobby")
+    if room:
+        def leave(role):
+            process = running.pop(role)
+            tap("q", role)
+            assert process.wait(timeout=15) == 0
+
+        def phase(key, role, target):
+            before = log("server").count("F12 " + target + " r")
+            for _ in range(5):
+                tap(key, role)
+                for _ in range(15):
+                    if log("server").count("F12 " + target + " r") > before:
+                        return
+                    time.sleep(.05)
+            raise RuntimeError(f"{role} did not reach {target}")
+
+        wait(lambda: "F12 host control granted" in log("host"), "first controller")
+        assert "F12 host control granted" not in log("guest")
+        tap("f", "guest")
+        time.sleep(.4)
+        assert "F12 enter" not in log("server")
+        phase("f", "host", "edit")
+        wait(lambda: "EDITING" in log("guest"), "guest editor")
+        tap("m", "guest")
+        time.sleep(.2)
+        tap("n", "guest")
+        wait(lambda: "DRAFT UPDATED" in log("guest"), "accepted guest lamp edit")
+        phase("f", "host", "ask")
+        tap("s", "guest")
+        time.sleep(.4)
+        assert "F12 prepare" not in log("server") and path.read_bytes() == original
+        leave("host")
+        wait(lambda: "F12 host control granted" in log("guest"), "promoted controller")
+        assert log("server").count("F12 edit r") >= 2
+        spawn("late")
+        wait(lambda: "EDITING" in log("late"), "join during F12")
+        assert "F12 host control granted" not in log("late")
+        phase("f", "guest", "ask")
+        phase("p", "guest", "play")
+        for role in ("guest", "late"):
+            wait(lambda: "PLAY 1 player" in log(role), role + " restart")
+            assert "lamp 1.50" in log(role)
+        assert path.read_bytes() == original
+        leave("guest")
+        wait(lambda: "F12 host control granted" in log("late"), "second transfer")
+        phase("f", "late", "edit")
+        phase("f", "late", "ask")
+        phase("s", "late", "play")
+        wait(lambda: "PLAY 2 player" in log("late"), "saved restart")
+        saved = path.read_bytes()
+        assert saved != original
+        doc = json.loads(saved[20:20 + struct.unpack_from("<I", saved, 12)[0]])
+        lamp = next(n for n in doc["nodes"] if n["name"] == "Hall_north")
+        assert (lamp["translation"][0] if "translation" in lamp else lamp["matrix"][12]) == 1.5
+        leave("late")
+        spawn("next")
+        wait(lambda: "F12 host control granted" in log("next"), "new host in empty room")
+        print("PASS first player controls F12, unauthorized keys ignored, automatic handoff, "
+              "join during editing, unsaved and saved play, empty room" + (" by room code" if listed else ""), flush=True)
+        return
+
     # A dedicated host has no pawn or Start button. One ready player waits
     # for the second, then both must see the same stationary reload.
     tap("r")
@@ -223,11 +320,22 @@ def check(work, stack):
     wait(lambda: "PLAY 8 " in log("host"), "remaining player retry")
     print("PASS disconnect during loading and fresh single-player vote")
 
-with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-    work = Path(tmp)
-    try:
-        check(work, stack)
-    except Exception:
-        for log in work.glob("*/log"):
-            print(log.parent.name, log.read_text(errors="replace")[-1800:], file=sys.stderr)
-        raise
+
+def run(room):
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        work = Path(tmp)
+        try:
+            check(work, stack, room)
+        except Exception:
+            for log in work.glob("*/log"):
+                print(log.parent.name, log.read_text(errors="replace")[-2400:], file=sys.stderr)
+            raise
+
+
+if __name__ == "__main__":
+    help_text = subprocess.check_output([bin_dir / "grenville", "-h"], text=True)
+    assert "--editor" in help_text and "--dedicated" in help_text
+    for args in (["--editor"], ["--host", "--editor"], ["--dedicated", "--editor", "--record"]):
+        assert subprocess.run([bin_dir / "grenville", *args], timeout=5, stderr=subprocess.PIPE).returncode == 2
+    run(True)
+    run(False)

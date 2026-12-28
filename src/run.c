@@ -232,7 +232,7 @@ static void player_tick(App *g, int i)
    {
       p->sel = c->slot - 1;
       p->load = p->charge = p->throwTime = 0;
-      cue(g, p->pos, p->pos, 0, held(p)->type && held(p)->type <= AXE ? S_DRAW : S_LOWER);
+      cue(g, p->pos, p->pos, 0, is_weapon(held(p)->type) ? S_DRAW : S_LOWER);
    }
    if (!c->fire)
       p->blocked = 0;

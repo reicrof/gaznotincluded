@@ -35,6 +35,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "lib/libfieldwork_tls.a",
         "lib/libSDL3.a",
         "include/fieldwork/game.h",
+        "include/fieldwork/animator.h",
         "include/fieldwork/ragdoll.h",
         "include/fieldwork/editor_ragdoll.h",
         "include/fieldwork/interaction.h",
@@ -197,6 +198,7 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: [4]Path, test
     for (game) |obj| m.addObjectFile(obj);
     if (testing) {
         m.addObjectFile(object(b, engine, optimize, "editor", &.{"tests/editor.c"}, true));
+        m.addObjectFile(object(b, engine, optimize, "gtao", &.{"tests/gtao.c"}, true));
         m.addObjectFile(object(b, engine, optimize, "shared", &.{"tests/shared.c"}, true));
         m.addObjectFile(object(b, engine, optimize, "replay", &.{"tests/replay.c"}, true));
     }
@@ -335,6 +337,12 @@ pub fn build(b: *Build) void {
     const verified = gameCode(b, engine, optimize, true);
     const driver = executable(b, engine, optimize, verified, true);
     const installed_driver = b.addInstallArtifact(driver, .{});
+    const bench = b.addSystemCommand(&.{ "python3", "-B", "tests/gtao.py" });
+    bench.step.dependOn(install);
+    bench.step.dependOn(&installed_driver.step);
+    bench.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
+    if (b.args) |args| bench.addArgs(args);
+    b.step("bench-gtao", "Measure Grenville offscreen with GTAO toggled or continuously enabled").dependOn(&bench.step);
     for ([_][]const u8{ "editor", "replay" }) |suite| {
         const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });
         test_cmd.step.dependOn(install);
