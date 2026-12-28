@@ -6,7 +6,7 @@ The ten survivors and ground robot use Fieldwork skinning, layers, masks, two-bo
 
 Fieldwork includes independent gain and pitch ramps. The ATV and generator change pitch without restarting their loops. The wind, ambient bed, generator, hearth, ATV and individual fires share one ambience bus. Grenville keeps the playback IDs in presentation state and updates the mix from the local listener and match state.
 
-The Linux build has been verified against Fieldwork ABI 63. Fieldwork manages session identities, the public recorder, review and room streaming. Both solo and multiplayer publish the same player roster for replay cameras and star attribution. Grenville signals round boundaries, projects poses, marks gameplay events and renders a separate scene.
+The Linux build has been verified against Fieldwork ABI 71. Fieldwork manages session identities, the public recorder, review and room streaming. Both solo and multiplayer publish the same player roster for replay cameras and star attribution. Grenville records the generated simulation, indexes player cameras and marks gameplay events. The viewer decodes the simulation into a separate scene. Physical controls, session routes and local UI state stay outside the shared file.
 The [recording guide](README.md#recording-recovery-and-match-review) covers the private and visual outputs.
 Grenville registers its actions and supplies the lodge file and validation callback to F12. Fieldwork handles input selection, gesture timing, cooldowns and trigger dispatch. Grenville supplies moving positions and applies the results on the host. The F12 test edits a private GLB with injected input and fires at the button after restarting.
 
