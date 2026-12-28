@@ -6,7 +6,7 @@ This is the implementation plan for Grenville against Fieldwork main `b5026f8`. 
 
 ## Implementation update
 
-The [player guide](README.md#recording-recovery-and-match-review) describes the current controls. The rollout below records the original plan. Solo and hosted runs open Fieldwork’s viewer automatically at the end. Both use the same managed Fieldwork API. In a room only the host writes the recording. Private recovery remains local. With optional solo rewind, 36 MiB goes to rewind and 108 MiB to combined capture. Live sessions have no rewind. The settings screen uses Fieldwork actions and saves both binding slots across room changes.
+The [player guide](README.md#recording-recovery-and-match-review) describes the current controls. The rollout below records the original plan. Solo and hosted runs open Fieldwork’s viewer automatically at the end. Both use the same managed Fieldwork API. In a room only the host writes the recording. Private recovery remains local. With optional solo rewind, 40 MiB goes to rewind and 128 MiB to combined capture. Live sessions have no rewind. The settings screen uses Fieldwork actions and saves both binding slots across room changes.
 
 ## Scope and decisions
 

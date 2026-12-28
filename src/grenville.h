@@ -346,11 +346,15 @@ typedef struct
    V p, sz;
    float tilt;
    unsigned control; // One-based control role for confirmed hits and solid contacts.
+   bool authored; // The map entity creates its collider. Test racks have no source.
 } Wall;
+enum { LODGE_NODES = 4096 }; // Fieldwork's source document limit.
 typedef struct
 {
    fw_instance_t art[4300];
+   uint16_t artNode[4300], meshNode[620]; // One-based indices, zero for debug racks.
    int n, ns, doors, windows;
+   unsigned fixedCount;
    struct
    {
       int box, source;
@@ -359,16 +363,23 @@ typedef struct
    Wall solid[680];
    int mesh[620];
    V xyz[620];
-   float scale[620], angle[620];
+   V scale[620];
+   float angle[620];
    int nm;
 } Lodge;
 
 typedef struct { uint32_t slot, kind; } LodgeProp;
 enum { CONTROL_BUTTON, CONTROL_STORE, CONTROL_BREAKER, CONTROL_GENERATOR, CONTROL_COUNT };
+enum { NORTH_SEARCH, SOUTH_SEARCH, HEARTH_GLOW, CAMP_GLOW, BREAKER_BEACON, GENERATOR_BEACON, FIXTURES };
 typedef struct
 {
    Lodge layouts[3]; // Two, three or four entrances, selected by the starting roster.
+   struct LodgeNode *nodes;
+   unsigned count;
+   unsigned fixtureNodes[FIXTURES];
+   fw_light_settings_t fixtures[FIXTURES];
    Furniture props[PROPS];
+   char propNames[PROPS][128], controlNames[CONTROL_COUNT][128], skyName[128];
    V spawn[MAXP];
    fw_authored_id_t propIds[PROPS];
    V controls[CONTROL_COUNT];
@@ -422,7 +433,9 @@ typedef struct
 } Gait;
 
 // Small, seekable presentation records. No solver objects or transient pose pointers.
-enum { FALLS = 128, FALL_TICKS = 210, FALL_BLASTS = 16, FALL_IMPACTS = FALL_BLASTS + 32 };
+// The other half of the ring holds the previous generation during the fade.
+enum { FALL_LIMIT = 64, FALLS = FALL_LIMIT * 2, FALL_FADE = 4 * FW_TICK_RATE,
+       IMPACT_TICKS = 210, FALL_BLASTS = 16, FALL_IMPACTS = FALL_BLASTS + 32 };
 // The gameplay ragdoll API creates limbs in FW_PHYSICS_CATEGORY_DEFAULT.
 enum { CONTACT_UPRIGHT = 1u << 1, CONTACT_FURNITURE = 1u << 2 };
 enum { FALL_SHOT = 1, FALL_BLAST, FALL_PROP };
@@ -443,6 +456,8 @@ typedef struct
    fw_ragdoll_scene_t *scene;
    fw_ragdoll_id_t id[FALLS];
    unsigned serial[FALLS], tick;
+   unsigned ended_at;
+   bool ending;
    unsigned applied[FALL_IMPACTS];
 } FallenRobots;
 
@@ -610,7 +625,7 @@ typedef struct
 // across quickload and level relocation. Personal settings stay in Lighting.
 typedef struct
 {
-   Id lamps[LAMP_COUNT], sky;
+   Id lamps[LAMP_COUNT], sky, fixtures[FIXTURES];
    fw_tag_t tag;
    bool powered;
 } PowerGrid;
@@ -648,9 +663,11 @@ typedef struct
 // Bind directly to the existing simulation records. Components hold local
 // links and gameplay state that cannot be sent as slot numbers.
 enum { ENTITY_FURNITURE = 1, ENTITY_PLAYER, ENTITY_ROBOT, ENTITY_GRID, ENTITY_ATV,
-       ENTITY_LOOT, ENTITY_SHOT, ENTITY_AREA, ENTITY_CONTROL, ENTITY_LIMB, ENTITY_KINDS };
+       ENTITY_LOOT, ENTITY_SHOT, ENTITY_AREA, ENTITY_CONTROL, ENTITY_LIMB,
+       ENTITY_SURFACE, ENTITY_COLLIDER, ENTITY_SCENERY, ENTITY_KINDS };
 enum { LIMBS = 13, LIMB_CAPACITY = MAXP * LIMBS };
-enum { ENTITY_CAPACITY = CONTROL_COUNT + LAMP_COUNT + 1 + MAXP + ENEMIES + PROPS + 1 + DROPS + BULLETS + FIELDS + LIMB_CAPACITY };
+enum { LIGHT_ENTITIES = LAMP_COUNT + 1 + FIXTURES };
+enum { ENTITY_CAPACITY = LODGE_NODES + CONTROL_COUNT + LIGHT_ENTITIES + MAXP + ENEMIES + PROPS + 1 + DROPS + BULLETS + FIELDS + LIMB_CAPACITY };
 typedef struct
 {
    uint32_t slot, generation;
@@ -709,6 +726,7 @@ typedef struct
    Id pawn[MAXP];
    Furniture furn[PROPS];
    Id atv, control[CONTROL_COUNT];
+   Id fixed[LODGE_NODES + 1];
    fw_component_type_t type[ENTITY_KINDS];
    fw_tag_t tag[ENTITY_KINDS];
    Lodge lodge;
@@ -861,7 +879,7 @@ void mark_objective(App *g);
 App *test_app(void);
 bool replay_init(App *g, fw_alloc_t *level, fw_entity_registry_t *entities);
 extern const fw_game_map_ops_t lodge_maps;
-bool lodge_decode(App *g, LodgeMap *map, const void *bytes, size_t size);
+bool lodge_decode(App *g, fw_alloc_t *storage, const void *bytes, size_t size);
 void maintain_session(fw_game_t *game, bool restarted);
 bool build_round(App *g, fw_alloc_t *level);
 void publish_round(App *g);
@@ -875,6 +893,8 @@ void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t 
 const char *lodge_file(void);
 fw_component_catalog_t lodge_catalog(void);
 bool lodge_bind_prop(App *g, int slot, Id id);
+bool lodge_bind_static(App *g);
+bool lodge_bind_lights(App *g);
 bool lodge_load(App *g, const void *bytes, size_t length);
 static inline fw_nav_agent_t *bot_agent(App *g, int i)
 {
@@ -953,7 +973,7 @@ static inline V shot_origin(Player *p)
    V at = add(eye(p), mul(look(p), .42f));
    return p->aim ? at : add(at, add(mul(right(p->yaw), .105f), up(-.1f)));
 }
-static inline fw_body_t *body(App *g, Id id)
+static inline fw_body_t *body(const App *g, Id id)
 {
    return fw_entity_lookup(g->reg, id).body;
 }
@@ -1068,6 +1088,8 @@ bool refill(Player *p, bool one);
 bool give(Player *p, Gear w);
 bool check_fall_isolation(App *g);
 void record_fall(App *g, int i, V hit, V impulse);
+bool fall_visible(const Simulation *s, int i, unsigned tick);
+float fall_fade(const App *g, int i, float alpha);
 void fall_shot(App *g, V from, V to);
 void fall_props(App *g);
 void frag_impulse(App *g, V origin);

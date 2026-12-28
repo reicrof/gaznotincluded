@@ -499,7 +499,13 @@ static void send_objects(App *g)
       unsigned index = release ? i : i - FALLS;
       unsigned serial = release ? s->falls[index].serial : s->impacts[index].serial;
       unsigned tick = release ? s->falls[index].tick : s->impacts[index].tick;
-      if (!serial || s->m.ticks - tick >= 4 * SEND_INTERVAL)
+      if (!serial)
+         continue;
+      // Refresh four ring slots per snapshot for late joins and lost releases.
+      // Rotating through the full ring takes 1.6 seconds at 20 snapshots/s.
+      bool refresh = release && s->now / SEND_INTERVAL % (FALLS / 4) == index / 4 &&
+                     fall_visible(s, index, s->m.ticks);
+      if (!refresh && s->m.ticks - tick >= 4 * SEND_INTERVAL)
          continue;
       uint8_t data[128];
       Wire w = {{data, sizeof data, 0, false}, false};
@@ -1366,7 +1372,8 @@ static bool check_wire(App *g)
    }
    VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
    // The authority owns control bodies and physical survivor limbs.
-   VERIFY(fw_entity_registry_available(g->reg) == CONTROL_COUNT + LIMB_CAPACITY);
+   unsigned spare = LODGE_NODES - g->sim->lodge.fixedCount + CONTROL_COUNT + LIMB_CAPACITY;
+   VERIFY(fw_entity_registry_available(g->reg) == spare);
    for (unsigned j = 0; j < 4; j++)
    {
       unsigned slot = FALLS - 1;
@@ -1570,7 +1577,7 @@ static bool check_wire(App *g)
    VERIFY(!self(g)->kills && !self(g)->hits && !self(g)->shots);
    VERIFY(!g->mp.prediction.feedbackCount && !g->mp.pages[0].tick && !g->sim->m.loot[1].gear.type);
    VERIFY(!fw_entity_lookup(g->reg, stable).object && !fw_entity_lookup(g->reg, bike).object);
-   VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS + CONTROL_COUNT + LIMB_CAPACITY);
+   VERIFY(fw_entity_registry_available(g->reg) == BULLETS + DROPS + FIELDS + spare);
 
    // A reservation from the lobby is not a participant in a finished
    // round. Its guest can see results without getting a synthetic pawn.

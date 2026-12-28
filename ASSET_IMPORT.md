@@ -38,7 +38,7 @@ The Blender script generates intermediate art. Always send its output to a stagi
 
 | Game output | Source and processing |
 | --- | --- |
-| `maps/grenville.glb` | The authored lodge, collision boxes, reusable part placements, furniture slots, spawn points, lamp markers and environment. The art converter leaves this file alone. |
+| `maps/grenville.glb` | Named Fieldwork entities for the lodge surfaces, colliders, scenery, movable props, controls, spawn points, lights and environment. The art converter leaves this file alone. |
 | `assets/grenville.glb` | 59 named rigid parts, including all twelve firearms, the axe, moving weapon parts, three pines, scenery, lodge props, the ATV, pickups and four drone components. |
 | `assets/actor00.glb` through `actor09.glb` | Ten survivor meshes from Polygon Generic and Polygon Shops, head attachments, original skin weights and retargeted female or male animation clips. Their order matches the wardrobe. |
 | `assets/actor10.glb` | Ground robot mesh and the common 50-joint rig. The game adds attack poses, the visor, armor and weapons. The flying drone keeps its rigid rotors. |

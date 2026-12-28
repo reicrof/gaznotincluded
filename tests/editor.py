@@ -129,24 +129,26 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     validate(authored)
     doc, tail = decode(authored.read_bytes())
     nodes = {n.get("name"): n for n in doc["nodes"]}
+    assert len(nodes) == len(doc["nodes"]) and all(nodes)
+    assert not any(name.lower() == "furniture" or name.startswith(("Box_", "Solid_", "Part_")) for name in nodes)
     components(nodes["Moonlight"])["grenville.moon"]["intensity"] = 1
     components(nodes["Powered"])["grenville.sky"]["ambient"] = 1
-    north = components(nodes["Hall_north"])
+    north = components(nodes["Hall north light"])
     north["grenville.lamp"].update(circuit="grid", flicker=True)
     north["fieldwork.light"].update(cast_shadows=False, intensity=0)
-    button = components(nodes["Control_button"])
+    button = components(nodes["Wave button"])
     for key in list(button):
         if key.startswith("fieldwork.interaction."):
             del button[key]
     button["fieldwork.interaction"] = dict(version=1, action=1, binding=6, range=2.01, radius=.37)
-    center = nodes["Hall_center"]
+    center = nodes["Hall center light"]
     for field in ("matrix", "rotation", "scale"):
         center.pop(field, None)
     center["translation"] = [0, 3, 0]
     components(center)["grenville.lamp"].update(circuit="grid", pulse=0, phase=0)
     components(center)["fieldwork.light"].update(cast_shadows=True, notes={"author": ["keep", 12]})
     # Preserve unrelated fields both inside and outside the typed namespace.
-    nodes["Hall_south"]["extras"].update({f"custom_{i}": "keep" for i in range(6)})
+    nodes["Hall south light"]["extras"].update({f"custom_{i}": "keep" for i in range(6)})
     original = encode(doc, tail)
     # Neither display names nor traversal order determine identity. Exercise
     # fixture references, control roles and lighting slots after rearrangement.
@@ -170,6 +172,22 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
 """)
     run("tags", profile=panel)
     run("volumes", profile=panel)
+    run("scenery-edit", profile=panel)
+    changed, _ = decode(source.read_bytes())
+    pine, = [n for n in changed["nodes"] if n.get("name") == "Trail pine"]
+    assert pine["extras"]["fieldwork"] == nodes["Pine tree 01"]["extras"]["fieldwork"]
+    # Exercise all three body modes on isolated markers above the forest.
+    markers = {n["name"]: n for n in changed["nodes"]}
+    for name, key, body, x in [("Fern bush 01", "grenville.scenery", "solid", 37),
+                               ("Floorboard 01", "grenville.surface", "sensor", 38)]:
+        node = markers[name]
+        node.pop("matrix", None)
+        node.update(translation=[x, 15, 0], scale=[1, 1, 1])
+        components(node)[key]["body"] = body
+    components(markers["Hall center light"])["grenville.lamp"]["body"] = "none"
+    source.write_bytes(encode(changed, tail))
+    run("scenery-reload", profile=panel)
+    source.write_bytes(original)
     run("sound", profile=panel)
     assert "Test booth" in rooms.read_text() and source.read_bytes() == original
     run("sound-reload", profile=panel)
@@ -180,7 +198,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     # Edit a private GLB through the actual F12 inspector and launch it again.
     run("interaction-edit", profile=panel)
     changed, _ = decode(source.read_bytes())
-    button, = [n for n in changed["nodes"] if n.get("name") == "Control_button"]
+    button, = [n for n in changed["nodes"] if n.get("name") == "Wave button"]
     rule = components(button)["fieldwork.interaction"]
     assert rule["hit"] and not rule.get("no_input") and rule["action"] == 1
     spawn, = [n for n in changed["nodes"]
@@ -241,8 +259,8 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
 
     # Moving furniture, changing unrelated metadata and reformatting JSON
     # must preserve a compatible local save and survive publication.
-    moved = modify(original, "Chair_1", lambda n: n.update(translation=[-1.37, *n["translation"][1:]]))
-    moved = modify(moved, "Hall_center", lambda n: n["extras"].update(note="keep this"))
+    moved = modify(original, "Chair 01", lambda n: n.update(translation=[-1.37, *n["translation"][1:]]))
+    moved = modify(moved, "Hall center light", lambda n: n["extras"].update(note="keep this"))
     source.write_bytes(moved)
     run("restart")
     other = root / "other.glb"
@@ -252,19 +270,19 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     merged, tail = decode(source.read_bytes())
     assert tail == decode(original)[1]
     index = {n["name"]: n for n in merged["nodes"]}
-    assert index["Chair_1"]["translation"][0] == -1.37
-    assert index["Hall_center"]["extras"]["note"] == "keep this"
+    assert index["Chair 01"]["translation"][0] == -1.37
+    assert index["Hall center light"]["extras"]["note"] == "keep this"
     assert components(index["Moonlight"])["grenville.moon"]["intensity"] == 3
     assert components(index["Powered"])["grenville.sky"]["ambient"] == 1
-    assert index["Hall_south"] == nodes["Hall_south"]
+    assert index["Hall south light"] == nodes["Hall south light"]
 
-    changed = modify(original, "Hall_center", lambda n: components(n)["fieldwork.light"].update(cast_shadows=False))
+    changed = modify(original, "Hall center light", lambda n: components(n)["fieldwork.light"].update(cast_shadows=False))
     source.write_bytes(original)
     other.write_bytes(changed)
     run("conflict")
     assert source.read_bytes() == changed
     run("stale")
-    source.write_bytes(modify(original, "Hall_center", lambda n: n.update(rotation=[0, 1, 0, 0])))
+    source.write_bytes(modify(original, "Hall center light", lambda n: n.update(rotation=[0, 1, 0, 0])))
     run("stale")
 
     # Both earlier lighting formats can be imported explicitly.
@@ -286,10 +304,11 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         if a["name"] not in {"Powered", "Blackout", "Moonlight", "Fog"} and "grenville.lamp" not in components(a):
             assert a == b
     index = {n["name"]: n for n in after["nodes"]}
-    assert index["Hall_center"]["matrix"][13] == 7.5
-    assert index["Hall_center"]["extras"]["note"] == "keep this"
-    center = components(index["Hall_center"])
+    assert index["Hall center light"]["matrix"][13] == 7.5
+    assert index["Hall center light"]["extras"]["note"] == "keep this"
+    center = components(index["Hall center light"])
     assert center["grenville.lamp"]["circuit"] == "always" and center["grenville.lamp"]["pulse"] == .5
+    assert center["grenville.lamp"]["body"] == "sensor"
     assert center["fieldwork.light"]["cast_shadows"] is False
     assert center["fieldwork.light"]["notes"] == {"author": ["keep", 12]}
     assert components(index["Powered"])["grenville.sky"]["ambient"] == 3
@@ -305,32 +324,38 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     assert path.read_text() == saved and shipped.read_bytes() == published
     for name, component, fields in [
         ("Moonlight", "grenville.moon", {"intensity": "nan"}),
-        ("Hall_center", "grenville.lamp", {"circuit": "bad"}),
-        ("Hall_center", "fieldwork.light", {"cast_shadows": 3}),
-        ("Hall_center", "grenville.lamp", {"pulse": -1}),
-        ("Hall_center", "grenville.lamp", {"slot": 0}),
-        ("Chair_1", "grenville.furniture", {"slot": 0}),
-        ("Chair_1", "grenville.furniture", {"slot": "1"}),
-        ("Player_0", "grenville.spawn", {"slot": 1}),
-        ("Control_generator", "grenville.control", {"role": "breaker"}),
-        ("Control_button", "fieldwork.interaction", {"action": 5}),  # Runtime-only pickup
-        ("Control_button", "fieldwork.interaction", {"binding": 1}),
-        ("Control_button", "fieldwork.interaction", {"action": 4, "hit": True}),  # Shop requires Use
-        ("Solid_173", "grenville.collider", {"control": "store"}),
+        ("Hall center light", "grenville.lamp", {"circuit": "bad"}),
+        ("Hall center light", "fieldwork.light", {"cast_shadows": 3}),
+        ("Hall center light", "grenville.lamp", {"pulse": -1}),
+        ("Hall center light", "grenville.lamp", {"slot": 0}),
+        ("Chair 01", "grenville.furniture", {"slot": 0}),
+        ("Chair 01", "grenville.furniture", {"slot": "1"}),
+        ("Player spawn 01", "grenville.spawn", {"slot": 1}),
+        ("Generator", "grenville.control", {"role": "breaker"}),
+        ("Wave button", "fieldwork.interaction", {"action": 5}),  # Runtime-only pickup
+        ("Wave button", "fieldwork.interaction", {"binding": 1}),
+        ("Wave button", "fieldwork.interaction", {"action": 4, "hit": True}),  # Shop requires Use
+        ("Button collider 01", "grenville.collider", {"control": "store"}),
         ("Blackout", "grenville.sky", {"mode": "powered"}),
-        ("Solid_000", "grenville.collider", {"layouts": 8}),
-        ("Box_0000", "grenville.surface", {"lamp": index["Chair_1"]["extras"]["fieldwork"]["id"]}),
-        ("Part_26_000", "grenville.scenery", {"part": 32}),
+        ("Floor collider 01", "grenville.collider", {"layouts": 8}),
+        ("Snowfield 01", "grenville.surface", {"lamp": index["Chair 01"]["extras"]["fieldwork"]["id"]}),
+        ("Stove 01", "grenville.scenery", {"part": 32}),
+        ("Pine tree 01", "grenville.scenery", {"body_size": [0, 4, .5]}),
+        ("Fern bush 01", "grenville.scenery", {"body": "bad"}),
+        ("Camp crate 01", "fieldwork.box", {"half_extents": [-1, 1, 1]}),
+        ("Hall center light", "grenville.lamp", {"body": "bad"}),
+        ("North searchlight", "grenville.fixture", {"role": "south_search"}),
+        ("Campfire glow", "fieldwork.light", {"type": "spot"}),
     ]:
         shipped.write_bytes(modify(published, name, lambda n: components(n)[component].update(fields)))
         validate(shipped, False)
-    duplicate = index["Chair_1"]["extras"]["fieldwork"]["id"]
-    shipped.write_bytes(modify(published, "Box_0000", lambda n: n["extras"]["fieldwork"].update(id=duplicate)))
+    duplicate = index["Chair 01"]["extras"]["fieldwork"]["id"]
+    shipped.write_bytes(modify(published, "Snowfield 01", lambda n: n["extras"]["fieldwork"].update(id=duplicate)))
     validate(shipped, False)
-    shipped.write_bytes(modify(published, "Hall_center", lambda n: components(n).pop("fieldwork.light")))
+    shipped.write_bytes(modify(published, "Hall center light", lambda n: components(n).pop("fieldwork.light")))
     validate(shipped, False)
-    for name, fields in [("Log_40", {"scale": [.001] * 3}), ("Log_40", {"translation": [0, 1, 99]}),
-                         ("Control_store", {"translation": [0, -2, 0]}), ("Player_0", {"translation": [999, .93, 0]})]:
+    for name, fields in [("Log 01", {"scale": [.001] * 3}), ("Log 01", {"translation": [0, 1, 99]}),
+                         ("Supply dispenser", {"translation": [0, -2, 0]}), ("Player spawn 01", {"translation": [999, .93, 0]})]:
         shipped.write_bytes(modify(published, name, lambda n: n.update(fields)))
         validate(shipped, False)
     shipped.write_bytes(published[:-100])

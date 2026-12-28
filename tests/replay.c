@@ -1076,7 +1076,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    {
       fw_game_rewind_info_t h = fw_game_rewind_info(game);
       fw_record_status_t st = fw_game_record_status(game);
-      REQUIRE(h.capacity == 36u << 20 && st.limit == 108u << 20 && st.peak <= st.limit);
+      REQUIRE(h.capacity == 40u << 20 && st.limit == 128u << 20 && st.peak <= st.limit);
       static uint64_t round;
       if (frame == 2)
          round = st.match_id;
@@ -1291,7 +1291,8 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(!fw_entity_find_authored(g->reg, (fw_placement_id_t){1}, g->map->propIds[0]).value);
          start(g);
          verify_furniture(g);
-         REQUIRE(playing(g) && fw_entity_registry_available(g->reg) == ENTITY_CAPACITY - CONTROL_COUNT - PROPS - ENEMIES - 2 - (LAMP_COUNT + 1));
+         REQUIRE(playing(g) && fw_entity_registry_available(g->reg) ==
+                 ENTITY_CAPACITY - s->lodge.fixedCount - CONTROL_COUNT - PROPS - ENEMIES - 2 - LIGHT_ENTITIES);
          REQUIRE(!fw_entity_lookup(g->reg, oldPlayer).object && !fw_entity_lookup(g->reg, oldBot).object);
          REQUIRE(!fw_entity_lookup(g->reg, oldATV).object);
          REQUIRE(drop_item(g, equip(APPLE), v(4, .5, 2), ZERO, 0, false));

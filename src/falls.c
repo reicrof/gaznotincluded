@@ -32,6 +32,41 @@ bool valid_impact(const FallImpact *e)
           len(e->delta) <= 256 && e->radius >= 0 && e->radius <= 5;
 }
 
+// Releases occupy consecutive ring slots, including simultaneous kills. The
+// release 64 places later supplies the exact fade start on hosts, guests and
+// isolated review frames. No wall clock or solver state decides eviction.
+static unsigned fade_ticks(const Simulation *s, int i, unsigned now)
+{
+   const RobotFall *f = &s->falls[i], *next = &s->falls[(i + FALL_LIMIT) % FALLS];
+   if (!f->serial || now - f->tick > INT32_MAX)
+      return FALL_FADE;
+   if (!next->serial || next->serial - f->serial > INT32_MAX || now - next->tick > INT32_MAX)
+      return 0;
+   return now - next->tick;
+}
+
+bool fall_visible(const Simulation *s, int i, unsigned tick)
+{
+   return fade_ticks(s, i, tick) < FALL_FADE;
+}
+
+static unsigned elapsed_fade(const App *g, int i, unsigned tick)
+{
+   unsigned age = fade_ticks(g->sim, i, tick);
+   if (age < FALL_FADE && g->fallen.ending)
+      age += g->sim->now - g->fallen.ended_at;
+   return age;
+}
+
+float fall_fade(const App *g, int i, float alpha)
+{
+   unsigned ticks = elapsed_fade(g, i, g->fallen.tick);
+   if (!ticks)
+      return 0;
+   float t = clamp((ticks - 1 + alpha) / FALL_FADE, 0, 1);
+   return t * t * (3 - 2 * t);
+}
+
 static void remember_impact(Simulation *s, FallImpact e)
 {
    // Keep blasts independent of automatic fire. Do not discard inputs that
@@ -41,7 +76,7 @@ static void remember_impact(Simulation *s, FallImpact e)
    for (int i = start; i < end; ++i)
    {
       FallImpact *old = s->impacts + i;
-      if (old->serial && s->m.ticks - old->tick < FALL_TICKS)
+      if (old->serial && s->m.ticks - old->tick < IMPACT_TICKS)
          continue;
       if (!++s->impactSerial)
          ++s->impactSerial;
@@ -62,7 +97,7 @@ void frag_impulse(App *g, V origin)
    blast.strength = .8f;
    fw_physics_radial_impulse(s->world, blast);
    for (int i = 0; i < FALLS; ++i)
-      if (s->falls[i].serial && s->m.ticks - s->falls[i].tick < FALL_TICKS)
+      if (fall_visible(s, i, s->m.ticks))
       {
          remember_impact(s, (FallImpact){.kind = FALL_BLAST, .origin = origin});
          break;
@@ -109,17 +144,17 @@ static bool robot_shot(App *g, const FallImpact *e, bool apply)
    {
       const RobotFall *f = g->sim->falls + i;
       unsigned age = e->tick - f->tick;
-      if (!f->serial || !age || age >= FALL_TICKS)
+      if (!age || !fall_visible(g->sim, i, e->tick))
          continue;
       if (!r->scene)
       {
          // Conservative filter for a recorder without a presentation scene.
-         if (near_path(f->pos, ray, 3 + 8 * age * DT))
+         if (near_path(f->pos, ray, 3 + 8 * fminf(age, IMPACT_TICKS) * DT))
             return true;
          continue;
       }
       V center;
-      if (!r->serial[i] || !fw_ragdoll_center(r->scene, r->id[i], &center) || !near_path(center, ray, 2))
+      if (r->serial[i] != f->serial || !fw_ragdoll_center(r->scene, r->id[i], &center) || !near_path(center, ray, 2))
          continue;
       fw_debris_shape_t shapes[LIMBS];
       unsigned n = fw_ragdoll_shapes(r->scene, r->id[i], shapes, LIMBS);
@@ -175,7 +210,8 @@ static bool prop_sweep(App *g, const FallImpact *e, bool apply)
    {
       V center;
       unsigned age = e->tick - g->sim->falls[i].tick;
-      if (!r->serial[i] || !age || age >= FALL_TICKS || !fw_ragdoll_center(r->scene, r->id[i], &center))
+      if (!age || !fall_visible(g->sim, i, e->tick) || r->serial[i] != g->sim->falls[i].serial ||
+          !fw_ragdoll_center(r->scene, r->id[i], &center))
          continue;
       fw_instance_t target = {.center = center, .size = mul(v(2, 2, 2), e->radius + .3f)};
       fw_surface_hit_t h;
@@ -222,37 +258,18 @@ static void apply_impacts(App *g)
          prop_sweep(g, e, true);
       else
          for (int j = 0; j < FALLS; ++j)
-            if (r->serial[j] && e->tick - g->sim->falls[j].tick < FALL_TICKS)
+            if (r->serial[j] && fall_visible(g->sim, j, e->tick))
                fw_ragdoll_radial_impulse(r->scene, r->id[j], frag_field(e->origin));
    }
 }
 
-static int fall_slot(const App *g)
-{
-   const Simulation *s = g->sim;
-   for (int i = 0; i < FALLS; i++)
-      if (!s->falls[i].serial || s->m.ticks - s->falls[i].tick >= FALL_TICKS)
-         return i;
-
-   // Only query the solver if the pool is full. Keep moving bodies visible.
-   int pick = -1;
-   for (int i = 0; i < FALLS; i++)
-   {
-      const RobotFall *f = s->falls + i;
-      if ((pick < 0 || s->m.ticks - f->tick > s->m.ticks - s->falls[pick].tick) &&
-          g->fallen.serial[i] == f->serial &&
-          fw_ragdoll_sleeping(g->fallen.scene, g->fallen.id[i]))
-         pick = i;
-   }
-   return pick;
-}
-
 void record_fall(App *g, int slot, V hit, V impulse)
 {
-   int pick = fall_slot(g);
-   if (pick < 0)
-      return;
    Simulation *s = g->sim;
+   // Never cut a fade short if a burst fills both halves of the ring.
+   unsigned pick = s->fallSerial % FALLS;
+   if (fall_visible(s, pick, s->m.ticks))
+      return;
    const Robot *r = s->m.enemy + slot;
    const Gait *a = s->gait + MAXP + slot;
    if (!++s->fallSerial)
@@ -310,7 +327,7 @@ static void spawn_fall(App *g, int i)
          for (int j = 0; j < FALL_BLASTS; ++j)
          {
             const FallImpact *e = g->sim->impacts + j;
-            if (e->serial && r->applied[j] == e->serial && e->tick - f->tick < FALL_TICKS)
+            if (e->serial && r->applied[j] == e->serial && fall_visible(g->sim, i, e->tick))
                fw_ragdoll_radial_impulse(r->scene, r->id[i], frag_field(e->origin));
          }
    }
@@ -332,11 +349,16 @@ void tick_falls(App *g)
       if (r->scene && r->tick - now <= 3)
          now = r->tick;
    }
-   // Unsigned ages work across tick rollover. A backwards seek also
-   // exceeds the lifetime of every solver instance. Recreate the scene
-   // on discontinuities so previous contact ordering cannot affect a hit.
-   if (r->scene && now - r->tick >= FALL_TICKS)
+   // Rebuild on a backwards seek or a jump beyond the available impact history.
+   if (r->scene && now - r->tick > IMPACT_TICKS)
       clear_falls(g);
+   // Match time freezes on the results screen. Finish any ongoing fades
+   // and start fading the remaining bodies using the presentation clock.
+   if (!g->reviewLevel && g->sim->m.phase >= WIN && !r->ending)
+   {
+      r->ending = true;
+      r->ended_at = g->sim->now;
+   }
 
    int pending[FALLS], count = 0;
    unsigned oldest = 0;
@@ -345,7 +367,7 @@ void tick_falls(App *g)
    {
       const RobotFall *f = g->sim->falls + i;
       unsigned age = now - f->tick;
-      bool active = f->serial && age < FALL_TICKS;
+      bool active = elapsed_fade(g, i, now) < FALL_FADE;
       if (r->serial[i] && (!active || r->serial[i] != f->serial))
       {
          fw_ragdoll_remove(r->scene, r->id[i]);
@@ -363,7 +385,8 @@ void tick_falls(App *g)
    }
    if (!retained)
    {
-      r->tick = now - oldest;
+      // Bound reconstruction cost even when the first kill was hours ago.
+      r->tick = now - (oldest < IMPACT_TICKS ? oldest : IMPACT_TICKS);
       if (!count)
          return;
    }
