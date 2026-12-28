@@ -56,6 +56,8 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "include/fieldwork/fw_volume.glsl",
         "include/fieldwork/fw_sun.glsl",
         "include/fieldwork/fw_skylight.glsl",
+        "include/fieldwork/volume_noise.glsl",
+        "tools/fieldwork-shader",
         "include/SDL3/SDL.h",
         if (b.graph.host.result.os.tag == .macos) "bin/shaders/scene.frag.msl" else "bin/shaders/scene.frag.spv",
         if (b.graph.host.result.os.tag == .macos) "bin/shaders/shadow_fade.frag.msl" else "bin/shaders/shadow_fade.frag.spv",
@@ -75,7 +77,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
 }
 
 fn withWorld(b: *Build, source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step, optimize: Optimize) Engine {
-    const translate = world_build.translate(b, b.path("src/grenville.h"), b.graph.host, optimize);
+    const translate = world_build.translate(b, b.path("src/simulation.h"), b.graph.host, optimize);
     translate.addIncludePath(sdk.path(b, "include"));
     translate.step.dependOn(check);
     const world = world_build.generate(b, sdk.path(b, "tools"), translate, "Simulation");
@@ -84,43 +86,17 @@ fn withWorld(b: *Build, source: Path, sdk: Path, check: *Build.Step, analyze: *B
 }
 
 fn groundMist(b: *Build, engine: Engine) *Build.Step {
-    const includes = engine.sdk.path(b, "include/fieldwork");
-    const shaders = engine.source.path(b, "shaders");
-    const source = b.path("shaders/ground_mist.frag");
-    if (b.graph.host.result.os.tag == .macos) {
-        // Use Fieldwork's own SPIRV-Cross bindings for SDL GPU texture and buffer slots.
-        const tool = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "-j4", "-Dshaders-only=true", "-Dclient=true", "--prefix" });
-        tool.setCwd(engine.source);
-        tool.step.dependOn(engine.check);
-        tool.has_side_effects = true; // Let the engine's build graph check its own inputs.
-        const prefix = tool.addOutputDirectoryArg("shader-tool");
-        const compile = Build.Step.Run.create(b, "Compile Grenville ground mist for Metal");
-        compile.addFileArg(prefix.path(b, "bin/fieldwork-shader"));
-        compile.addFileArg(source);
-        const msl = compile.addOutputFileArg("ground_mist.frag.msl");
-        compile.addArg("--depfile");
-        _ = compile.addDepFileOutputArg("includes.d");
-        compile.addDirectoryArg(shaders);
-        compile.addDirectoryArg(includes);
-        return &b.addInstallBinFile(msl, "shaders/ground_mist.frag.msl").step;
-    }
-    const glslc = b.findProgram(&.{"glslc"}, &.{engine.source.path(b, ".sdk/bin").getPath(b)}) catch {
-        const fail = b.addFail("Grenville needs glslc for ground_mist.frag. Install glslc on PATH or provide Fieldwork's .sdk/bin/glslc.");
-        fail.step.dependOn(engine.check);
-        return &fail.step;
-    };
-    const compile = b.addSystemCommand(&.{glslc});
-    compile.setName("Compile Grenville ground mist");
+    const ext = if (b.graph.host.result.os.tag == .macos) "msl" else "spv";
+    const output = b.fmt("ground_mist.frag.{s}", .{ext});
+    const compile = Build.Step.Run.create(b, "Compile Grenville ground mist");
     compile.step.dependOn(engine.check);
-    compile.addPrefixedDirectoryArg("-I", includes);
-    compile.addPrefixedDirectoryArg("-I", shaders);
-    for ([_][]const u8{ "fw_volume.glsl", "fw_sun.glsl", "fw_skylight.glsl" }) |file|
-        compile.addFileInput(includes.path(b, file));
-    compile.addFileInput(shaders.path(b, "volume_noise.glsl"));
-    compile.addFileArg(source);
-    compile.addArg("-o");
-    const spv = compile.addOutputFileArg("ground_mist.frag.spv");
-    return &b.addInstallBinFile(spv, "shaders/ground_mist.frag.spv").step;
+    compile.addFileArg(engine.sdk.path(b, "tools/fieldwork-shader"));
+    compile.addFileArg(b.path("shaders/ground_mist.frag"));
+    const stage = compile.addOutputFileArg(output);
+    compile.addArg("--depfile");
+    _ = compile.addDepFileOutputArg("includes.d");
+    compile.addDirectoryArg(engine.sdk.path(b, "include/fieldwork"));
+    return &b.addInstallBinFile(stage, b.pathJoin(&.{ "shaders", output })).step;
 }
 
 const flags = &.{ "-std=gnu11", "-Wall", "-Wextra", "-Werror=implicit-function-declaration" };
@@ -134,16 +110,19 @@ fn module(b: *Build, optimize: Optimize) *Build.Module {
     });
 }
 
+const schema_sources = &.{ "src/review.c", "src/checks.c" };
+
 // Keep production and test call sites separate. The test driver calls the
 // original SDK functions, so neither executable needs linker interposition.
-fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testing: bool) Path {
+fn object(b: *Build, engine: Engine, optimize: Optimize, name: []const u8, paths: []const []const u8, testing: bool) Path {
     const m = module(b, optimize);
-    const driver = std.mem.startsWith(u8, path, "tests/");
+    const driver = std.mem.startsWith(u8, paths[0], "tests/");
+    const world = for (paths) |path| {
+        if (oneOf(path, schema_sources) or oneOf(path, &.{ "tests/contract.c", "tests/replay.c" })) break true;
+    } else false;
     if (driver) m.addIncludePath(b.path("src"));
     m.addIncludePath(engine.sdk.path(b, "include"));
-    if (std.mem.endsWith(u8, path, "review.c") or std.mem.endsWith(u8, path, "contract.c") or std.mem.eql(u8, path, "tests/replay.c") or std.mem.eql(u8, path, "src/checks.c")) {
-        m.addIncludePath(engine.world.include);
-    }
+    if (world) m.addIncludePath(engine.world.include);
     if (testing) m.addCMacro("FW_VERIFY_WORLD", "1");
     if (testing and !driver) {
         m.addCMacro("fw_game_run_on_display", "test_run_on_display");
@@ -151,65 +130,75 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testi
         m.addCMacro("fw_net_session_stats", "test_net_stats");
         m.addCMacro("fw_pose_solve_two_bone", "test_solve_two_bone");
     }
-    m.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    m.addCSourceFiles(.{ .files = paths, .flags = flags });
     // Check each game source once, plus the separate test drivers.
-    if (!testing or driver) {
+    if (!testing or driver) for (paths) |path| {
         const run = b.addSystemCommand(&.{ "python3", "-B" });
         run.addFileArg(engine.sdk.path(b, "tools/analyze.py"));
         run.addArgs(&.{ "-MMD", "-MT", "analysis", "-MF" });
         _ = run.addDepFileOutputArg("analysis.d");
         if (driver) run.addPrefixedDirectoryArg("-I", b.path("src"));
         run.addPrefixedDirectoryArg("-I", engine.sdk.path(b, "include"));
-        if (std.mem.endsWith(u8, path, "review.c") or std.mem.endsWith(u8, path, "contract.c") or std.mem.eql(u8, path, "tests/replay.c") or std.mem.eql(u8, path, "src/checks.c"))
+        if (world)
             run.addPrefixedDirectoryArg("-I", engine.world.include);
         run.addArgs(flags);
         run.addFileArg(b.path(path));
         run.setName(b.fmt("Analyze {s}", .{path}));
         run.step.dependOn(engine.check);
         engine.analyze.dependOn(&run.step);
-    }
-    const obj = b.addObject(.{ .name = std.fs.path.stem(path), .root_module = m });
+    };
+    const obj = b.addObject(.{ .name = name, .root_module = m });
     obj.step.dependOn(engine.check);
     return obj.getEmittedBin();
 }
 
-fn gameCode(b: *Build, engine: Engine, optimize: Optimize, testing: bool) []const Path {
+fn oneOf(path: []const u8, names: []const []const u8) bool {
+    for (names) |name| if (std.mem.eql(u8, path, name)) return true;
+    return false;
+}
+
+// Zig caches each C file independently within a relocatable object. Keep
+// presentation separate for the import audit and only gate the two schema
+// consumers on world generation. Test drivers call the original SDK symbols.
+fn gameCode(b: *Build, engine: Engine, optimize: Optimize, testing: bool) [4]Path {
+    const presentation = &.{ "src/view.c", "src/motion.c", "src/atmosphere.c", "src/characters.c" };
     var dir = b.build_root.handle.openDir(b.graph.io, "src", .{ .iterate = true }) catch @panic("cannot open src");
     defer dir.close(b.graph.io);
     var sources: std.ArrayList([]const u8) = .empty;
     var it = dir.iterate();
     while (it.next(b.graph.io) catch @panic("cannot enumerate src")) |entry| {
-        if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".c"))
-            sources.append(b.allocator, b.fmt("src/{s}", .{entry.name})) catch @panic("OOM");
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".c")) continue;
+        const path = b.fmt("src/{s}", .{entry.name});
+        if (!oneOf(path, presentation) and !oneOf(path, schema_sources))
+            sources.append(b.allocator, path) catch @panic("OOM");
     }
-    // The headless --test and --check-assets commands exercise the production rig.
-    sources.append(b.allocator, "tests/ragdoll.c") catch @panic("OOM");
     std.mem.sort([]const u8, sources.items, {}, struct {
         fn less(_: void, a: []const u8, c: []const u8) bool {
             return std.mem.lessThan(u8, a, c);
         }
     }.less);
-    const objects = b.allocator.alloc(Path, sources.items.len) catch @panic("OOM");
+    const scenes = object(b, engine, optimize, "presentation", presentation, testing);
     const draw = b.addSystemCommand(&.{ "python3", "-B" });
     draw.addFileArg(engine.sdk.path(b, "tools/audit_world.py"));
     draw.addArg("--presentation");
-    for (sources.items, 0..) |path, i| {
-        objects[i] = object(b, engine, optimize, path, testing);
-        for ([_][]const u8{ "src/view.c", "src/motion.c", "src/atmosphere.c", "src/characters.c" }) |name|
-            if (std.mem.eql(u8, path, name)) draw.addFileArg(objects[i]);
-    }
+    draw.addFileArg(scenes);
     (if (testing) engine.test_draw else engine.draw).dependOn(&draw.step);
-    return objects;
+    return .{
+        object(b, engine, optimize, "game", sources.items, testing),
+        scenes,
+        object(b, engine, optimize, "schema", schema_sources, testing),
+        object(b, engine, optimize, "ragdoll", &.{"tests/ragdoll.c"}, testing),
+    };
 }
 
-fn executable(b: *Build, engine: Engine, optimize: Optimize, game: []const Path, testing: bool) *Build.Step.Compile {
+fn executable(b: *Build, engine: Engine, optimize: Optimize, game: [4]Path, testing: bool) *Build.Step.Compile {
     const name = if (testing) "editor_test" else "grenville";
     const m = module(b, optimize);
     for (game) |obj| m.addObjectFile(obj);
     if (testing) {
-        m.addObjectFile(object(b, engine, optimize, "tests/editor.c", true));
-        m.addObjectFile(object(b, engine, optimize, "tests/shared.c", true));
-        m.addObjectFile(object(b, engine, optimize, "tests/replay.c", true));
+        m.addObjectFile(object(b, engine, optimize, "editor", &.{"tests/editor.c"}, true));
+        m.addObjectFile(object(b, engine, optimize, "shared", &.{"tests/shared.c"}, true));
+        m.addObjectFile(object(b, engine, optimize, "replay", &.{"tests/replay.c"}, true));
     }
     return link(b, engine, m, name);
 }
@@ -285,7 +274,7 @@ pub fn build(b: *Build) void {
         b.graph.environ_map.get("FIELDWORK") orelse defaultFieldwork(b);
     const engine = fieldwork(b, repo, optimize);
     const probe = module(b, optimize);
-    probe.addObjectFile(object(b, engine, optimize, "tests/sdk.c", false));
+    probe.addObjectFile(object(b, engine, optimize, "sdk", &.{"tests/sdk.c"}, false));
     const sdk = link(b, engine, probe, "check-sdk");
     b.step("fieldwork", "Check the Fieldwork SDK and link the required game APIs").dependOn(&sdk.step);
 
@@ -369,7 +358,7 @@ pub fn build(b: *Build) void {
     b.step("test-recording", "Verify host recording, recovery and match review over loopback").dependOn(&recording.step);
 
     const probe_world = module(b, optimize);
-    probe_world.addObjectFile(object(b, engine, optimize, "tests/contract.c", false));
+    probe_world.addObjectFile(object(b, engine, optimize, "contract", &.{"tests/contract.c"}, false));
     const contract_exe = link(b, engine, probe_world, "replay_contract");
     const smoke = b.addSystemCommand(&.{ "python3", "-B" });
     smoke.addFileArg(engine.sdk.path(b, "tools/replay_contract.py"));
@@ -421,8 +410,7 @@ pub fn build(b: *Build) void {
 
     imports(b);
     const package = b.addSystemCommand(&.{ "bash", "tools/package.sh", b.getInstallPath(.bin, "") });
-    package.addDirectoryArg(engine.source);
-    package.addDirectoryArg(engine.sdk.path(b, "bin"));
+    package.addDirectoryArg(engine.sdk);
     package.step.dependOn(install);
     b.step("package", "Validate the map and package Grenville for the host").dependOn(&package.step);
 }

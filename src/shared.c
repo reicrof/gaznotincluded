@@ -25,9 +25,8 @@ static bool prepare(const fw_game_t *game, fw_game_map_t *map)
       fprintf(stderr, "Shared map rejected: invalid Grenville layout or lighting\n");
       return false;
    }
-   next->mapRevision = fw_replay_hash_bytes(UINT64_C(14695981039346656037), bytes, size);
    next->guest = live->guest;
-   if (!replay_init(next, map->level, map->entities) || !grid_bind(next) || !create_effects(map->level, next->sim))
+   if (!init_level(next, map->level, map->entities))
       return false;
    Simulation *s = map->data = next->sim;
    const Simulation *old = live->sim;

@@ -51,17 +51,6 @@ static void preferences(App *g, bool save)
       }
    }
 }
-// The host fingerprints the exact map bytes for checkpoint compatibility.
-// A different layout requires a new session and new physics, including on F9.
-static bool load_lodge(fw_game_t *game, const void *bytes, size_t size)
-{
-   App *g = game->state;
-   if (g->map)
-      return false;
-   g->game = game;
-   g->mapRevision = fw_replay_hash_bytes(UINT64_C(14695981039346656037), bytes, size);
-   return lodge_load(g, bytes, size);
-}
 static bool init(fw_game_t *game)
 {
    App *g = game->state;
@@ -75,8 +64,7 @@ static bool init(fw_game_t *game)
          return false;
    }
 #endif
-   if (!g->opts.shared && (!replay_init(g, game->level, game->entities) ||
-                           !grid_bind(g) || !create_effects(game->level, g->sim)))
+   if (!g->opts.shared && !init_level(g, game->level, game->entities))
       return false;
    if (!load_survivor_rig(g))
       return false;

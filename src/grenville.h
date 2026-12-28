@@ -1,6 +1,6 @@
 #pragma once
 #include <fieldwork/game.h>
-#include <fieldwork/ragdoll.h>
+#include "simulation.h"
 #include <fieldwork/animation.h>
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
@@ -17,8 +17,6 @@
 #include <string.h>
 #include <assert.h>
 
-typedef fw_vec3_t V;
-typedef fw_entity_id_t Id;
 #define v fw_vec3
 #define add fw_add
 #define sub fw_sub
@@ -77,19 +75,12 @@ static inline float noise(unsigned n)
 }
 enum
 {
-   MAXP = 10,
    AVATARS = 10,
    ACTORS = AVATARS + 1,
    CHARACTER_COUNT = ACTORS + 1,  // The first-person arms have their own rig.
-   ENEMIES = 40,
-   PROPS = 44,
-   DROPS = 128,
-   BULLETS = 256,
-   FIELDS = 24,
    SHAPES = 16,
    LOCAL_BUS = 3,
    VEHICLE_BUS = 4,
-   CUE_HISTORY = 1024,
    AUDIO_TICKS = 16,
    MOTOR_LAYERS = 5,
    AMBIENCE_BUS = 2,
@@ -223,116 +214,12 @@ extern const Spec item[ITEMS];
 extern const char *const classes[3], *const faces[10];
 typedef struct
 {
-   unsigned char type, n, ammo, mag[5], shells;
-} Gear;
-typedef struct
-{
-   float yaw, pitch;
-   int8_t move, strafe, run, fire, ads, use, toss, slot, role, avatar, waves, buy;
-   uint16_t actions, wallet, revision, purchases;
-} Cmd;
-typedef struct
-{
-   V pos;
-   float hp, jump, rest, yaw, pitch, stamina, kick, load, charge, throwTime, cool, shield, flash, hitDir, swipe,
-       gripTime;
-   int8_t gripTarget, throwTarget;
-   int16_t kills, shots, hits;
-   uint16_t revision, generation;
-   uint8_t refused;
-   int8_t bot, in, joined, blocked, tired, ready, role, avatar, sel, hold, seat, aim, action, target, walk;
-   Gear gear[5];
-} Player;
-typedef struct
-{
-   V pos;
-   float yaw, timer, rest, flash;
-   int8_t kind, hp, target;
-   // The host owns steering and recoil. Guests only need the pose and attack clocks.
-   V waypoint, goal, recoil, anchor;
-   unsigned repath, stalled, progress, retry;
-   bool navigating;
-} Robot;
-typedef struct
-{
    float reach, stop, speed, charge, recovery;
 } Attack;
 extern const Attack attacks[];
-typedef struct
-{
-   V pos;
-   float q[4];
-} Pose;
-typedef struct
-{
-   V pos, vel;
-   unsigned born;
-   Gear gear;
-   float timer;
-   uint8_t armed, owner, thrown;
-   uint32_t serial;
-} Drop;
-typedef struct
-{
-   V pos;
-   float time;
-   int8_t type, owner;
-   uint32_t serial;
-} Field;
-typedef struct
-{
-   V pos;
-   float yaw, speed, vy;
-   float pitch, roll;
-   float slip;
-   bool powering;
-   bool grounded;
-   int8_t seats[2];
-   float shove, parking, side;
-   float cooldown[ENEMIES];
-   bool contact[ENEMIES];
-} Quad;
-enum { POWER_MAINS, POWER_BREAKER, POWER_GENERATOR, POWER_RESTORED };
-typedef struct
-{
-   unsigned run, ticks, powerTick; // Match tick of the last change in supply.
-   int phase, wave, waves, count, level, clock, power, balance, upgrades, debug, bots, invulnerable, freeze;
-   uint16_t deposits, purchases;
-   uint8_t lastBuyer, lastItem, shotPages;
-   uint8_t loadFailure, failedSlot; // Lobby only, retained across lost snapshots.
-   Quad bike;
-   Player player[MAXP];
-   Robot enemy[ENEMIES];
-   Pose prop[PROPS];
-   Drop loot[DROPS];
-   Field area[FIELDS];
-} Match;
-typedef struct
-{
-   V pos, dir;
-   float left;
-   int gun, owner;
-   bool centered;
-   uint32_t serial;
-} Round;
-// Surface effects carry the contact point in a and its normal in b.
-enum
-{
-   FX_NONE, FX_TRACER, FX_SPARK, FX_DAMAGE, FX_BLAST, FX_MUZZLE, FX_LASER, FX_DEPOSIT,
-   FX_BULLET,
-   FX_FRAG,
-   FX_MOLOTOV,
-   FX_SMOKE, FX_COUNT
-};
 enum { MARK_SECONDS = 90, SOOT_SECONDS = 28, OUTAGE_TICK = 300 };
 #define MUZZLE_LIGHT_TIME .085f
 enum { MUZZLE_SMOKE_MS = 431, MUZZLE_TICKS = (MUZZLE_SMOKE_MS * FW_TICK_RATE + 999) / 1000 };
-typedef struct
-{
-   V a, b;
-   int kind, sound;
-   float time;
-} Effect;
 typedef struct
 {
    V pos, size;
@@ -370,7 +257,6 @@ typedef struct
 } Lodge;
 
 typedef struct { uint32_t slot, kind; } LodgeProp;
-enum { CONTROL_BUTTON, CONTROL_STORE, CONTROL_BREAKER, CONTROL_GENERATOR, CONTROL_COUNT };
 enum { NORTH_SEARCH, SOUTH_SEARCH, HEARTH_GLOW, CAMP_GLOW, BREAKER_BEACON, GENERATOR_BEACON, FIXTURES };
 typedef struct
 {
@@ -426,32 +312,8 @@ Launch launch_defaults(void);
 void launch_help(void);
 bool parse_launch(Launch *out, int argc, char **argv);
 
-typedef struct
-{
-   V last, travel;
-   float stride, weight, air, speed, airborne, landing, down, hurt, health;
-   int foot;
-} Gait;
-
-// Small, seekable presentation records. No solver objects or transient pose pointers.
-// The other half of the ring holds the previous generation during the fade.
-enum { FALL_LIMIT = 64, FALLS = FALL_LIMIT * 2, FALL_FADE = 4 * FW_TICK_RATE,
-       IMPACT_TICKS = 210, FALL_BLASTS = 16, FALL_IMPACTS = FALL_BLASTS + 32 };
 // The gameplay ragdoll API creates limbs in FW_PHYSICS_CATEGORY_DEFAULT.
 enum { CONTACT_UPRIGHT = 1u << 1, CONTACT_FURNITURE = 1u << 2 };
-enum { FALL_SHOT = 1, FALL_BLAST, FALL_PROP };
-typedef struct
-{
-   unsigned serial, tick, kind;
-   V origin, delta;  // Clipped travel this tick. Blasts use just the origin.
-   float radius;     // Moving prop half-width.
-} FallImpact;
-typedef struct
-{
-   unsigned serial, tick, slot, kind;
-   V pos, hit, impulse, travel;
-   float yaw, timer, rest, flash, time, stride, weight, air, speed;
-} RobotFall;
 typedef struct
 {
    fw_ragdoll_scene_t *scene;
@@ -566,16 +428,6 @@ typedef struct
 // Local rendering preferences. Never part of the replicated Match.
 enum
 {
-   LAMP_HALL = 0,
-   LAMP_WING = 3,
-   LAMP_PORCH = 7,
-   LAMP_DISPENSER = 15,
-   LAMP_BUTTON,
-   LAMP_SHED,
-   LAMP_COUNT
-};
-enum
-{
    GRID_AUTO,
    GRID_ON,
    GRID_OFF
@@ -622,50 +474,8 @@ typedef struct
    const char *status;
 } Lighting;
 
-// Once per level, outside the match group. Store handles only, including
-// across quickload and level relocation. Personal settings stay in Lighting.
-typedef struct
-{
-   Id lamps[LAMP_COUNT], sky;
-   fw_tag_t tag;
-   bool powered;
-} PowerGrid;
-
-typedef struct
-{
-   V previous, offset, velocity, travel;
-   float yaw, pitch, kick, load;
-   bool feeding;
-} WeaponMotion;
-
-typedef struct
-{
-   float drawTime;
-   WeaponMotion weaponMotion;
-   struct
-   {
-      int slot, count;
-      float toss, release, swipe;
-      bool leftPunch;
-   } hands;
-   int shown;
-} ViewMotion;
-
-// The host tracks visible transitions for each selectable camera. Only
-// the resulting poses, never item counts or other private inputs, are saved.
-typedef struct
-{
-   ViewMotion view;
-   unsigned generation;
-   int hits, kills;
-   float ads, hitTime, killTime;
-} CameraMotion;
-
 // Bind directly to the existing simulation records. Components hold local
 // links and gameplay state that cannot be sent as slot numbers.
-enum { ENTITY_FURNITURE = 1, ENTITY_PLAYER, ENTITY_ROBOT, ENTITY_GRID, ENTITY_ATV,
-       ENTITY_LOOT, ENTITY_SHOT, ENTITY_AREA, ENTITY_CONTROL, ENTITY_LIMB,
-       SIM_KINDS, ENTITY_SURFACE = SIM_KINDS, ENTITY_COLLIDER, ENTITY_SCENERY, ENTITY_KINDS };
 enum { LIMBS = 13, LIMB_CAPACITY = MAXP * LIMBS };
 enum { LIGHT_ENTITIES = LAMP_COUNT + 1 + FIXTURES };
 enum { ENTITY_CAPACITY = LODGE_NODES + CONTROL_COUNT + LIGHT_ENTITIES + MAXP + ENEMIES + PROPS + 1 + DROPS + BULLETS + FIELDS + LIMB_CAPACITY };
@@ -694,25 +504,6 @@ typedef struct
    uint32_t slot, serial, type;
    Id owner;
 } SpawnLinks;
-typedef struct
-{
-   Id drops[DROPS], shots[BULLETS], fields[FIELDS];
-   uint64_t live[BULLETS / 64];
-} SpawnPool;
-_Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
-
-typedef struct
-{
-   Effect effect;
-   unsigned tick;
-} RecordedCue;
-
-typedef struct
-{
-   V pos;
-   int type;
-   unsigned ended;
-} FieldTail;
 
 // Only the admission and input adapter needs this state. Restart it with
 // private recordings. Keep physical controls and routing out of gameplay.
@@ -729,50 +520,6 @@ typedef struct
    int lastSeat;
 } InputAdapter;
 
-// Ordinary gameplay values reflected for match review. Assets and the
-// local solver are rebuilt or bound separately by each owner.
-typedef struct
-{
-   fw_player_roster_t roster;
-   uint32_t lastPlayer;
-   unsigned teleports;
-   PowerGrid grid;
-   uint64_t effectTick;
-   Gait gait[MAXP + ENEMIES];
-   fw_ragdoll_snapshot_t bodies[MAXP];
-   unsigned recovery[MAXP];
-   RobotFall falls[FALLS];
-   unsigned fallSerial;
-   FallImpact impacts[FALL_IMPACTS];
-   unsigned impactSerial;
-   ViewMotion view;
-   int seenHits, seenKills;
-   unsigned seenRun, seenPurchases, seenDeposits, seenRefused;
-   char receipt[96];
-   float receiptTime;
-   float hitTime, killTime;
-
-   fw_entity_group_id_t group;
-   Id pawn[MAXP];
-   Id atv, control[CONTROL_COUNT];
-   fw_component_type_t type[SIM_KINDS];
-   fw_tag_t tag[SIM_KINDS];
-   Match m;
-   Cmd cmd[MAXP];
-   Round round[BULLETS];
-   SpawnPool pool;
-   uint32_t lastSpawn;
-   Effect fx[160];
-   int nextFx;
-   unsigned now;
-   Id botId[ENEMIES];
-   int oldphase;
-   float yaw, pitch, time, ads;
-   RecordedCue cues[CUE_HISTORY];
-   unsigned nextCue;
-   FieldTail tails[FIELDS];
-   CameraMotion cameras[MAXP];
-} Simulation;
 
 // A route suggests a direction. Movement is always clipped against the current
 // geometry, including furniture still in motion while the navmesh settles.
@@ -923,7 +670,6 @@ void gren_mark(App *g, unsigned kind, unsigned actor, unsigned value, V pos);
 void mark_objective(App *g);
 App *test_app(fw_alloc_t *frame);
 void publish_roster(App *g);
-bool replay_init(App *g, fw_alloc_t *level, fw_entity_registry_t *entities);
 extern const fw_game_map_ops_t lodge_maps;
 bool lodge_decode(App *g, fw_alloc_t *storage, const void *bytes, size_t size);
 void maintain_session(fw_game_t *game, bool restarted);
@@ -944,7 +690,7 @@ fw_component_catalog_t lodge_catalog(void);
 bool lodge_bind_prop(App *g, int slot, Id id);
 bool lodge_bind_static(App *g);
 bool lodge_bind_lights(App *g);
-bool lodge_load(App *g, const void *bytes, size_t length);
+bool load_lodge(fw_game_t *game, const void *bytes, size_t size);
 static inline fw_nav_agent_t *bot_agent(App *g, int i)
 {
    return fw_entity_lookup(g->reg, g->sim->botId[i]).navigation;
@@ -1058,6 +804,7 @@ bool place_pawn(App *g, int i);
 V arrival_point(App *g, int i);
 bool arrive(App *g, int i, bool returning);
 void update_lock(App *g);
+bool init_level(App *g, fw_alloc_t *level, fw_entity_registry_t *entities);
 void release_world(App *g);
 void sync_props(App *g);
 void paths(App *g);

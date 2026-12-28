@@ -668,10 +668,10 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
    return lights->hash != 0;
 }
 
-static fw_map_file_t *open_lodge(const char *path, LodgeMap *map, MapLighting *lights)
+static fw_map_file_t *open_lodge(const char *path, MapLighting *lights)
 {
    fw_map_file_t *file = fw_map_file_open(path, lodge_catalog());
-   if (file && decode(file, map ? map : fw_alloc_push_struct(fw_map_file_arena(file), LodgeMap), lights))
+   if (file && decode(file, fw_alloc_push_struct(fw_map_file_arena(file), LodgeMap), lights))
       return file;
    fprintf(stderr, "%s: invalid lodge layout or lighting\n", path);
    fw_map_file_close(file);
@@ -681,7 +681,7 @@ static fw_map_file_t *open_lodge(const char *path, LodgeMap *map, MapLighting *l
 bool lighting_check_map(const char *path)
 {
    MapLighting lights = {0};
-   fw_map_file_t *file = open_lodge(path, NULL, &lights);
+   fw_map_file_t *file = open_lodge(path, &lights);
    if (!file)
       return false;
    fw_map_file_close(file);
@@ -697,53 +697,44 @@ const char *lodge_file(void)
    return author ? "map-source/grenville.glb" : "maps/grenville.glb";
 }
 
-static void bind_lodge(App *g, LodgeMap *map, const MapLighting *lights)
-{
-   g->map = map;
-   g->lighting.map = lights->defaults;
-   g->lighting.rig = lights->rig;
-   g->lighting.mapHash = lights->hash;
-}
-
-// Live node metadata must outlive the decoded file, including on shared restarts.
-static LodgeMap *new_lodge(fw_alloc_t *storage)
-{
-   LodgeMap *map = fw_alloc_push_struct(storage, LodgeMap);
-   map->nodes = fw_alloc_push_struct_array(storage, LodgeNode, LODGE_NODES + 1);
-   return map;
-}
-
+// Local startup and shared F12 both supply an immutable snapshot. Decode
+// those bytes once, keeping live node records in the receiving map's arena.
 bool lodge_decode(App *g, fw_alloc_t *storage, const void *bytes, size_t size)
 {
-   LodgeMap *map = new_lodge(storage);
    fw_map_file_t *file = fw_map_file_decode(bytes, size, lodge_catalog());
+   if (!file)
+      return false;
+   LodgeMap *map = fw_alloc_push_struct(storage, LodgeMap);
+   map->nodes = fw_alloc_push_struct_array(storage, LodgeNode, LODGE_NODES + 1);
    MapLighting lights = {0};
-   bool ok = file && decode(file, map, &lights);
-   fw_map_file_close(file);
+   bool ok = decode(file, map, &lights);
    if (ok)
-      bind_lodge(g, map, &lights);
+   {
+      g->mapRevision = fw_map_source_hash(fw_map_file_asset(file));
+      g->map = map;
+      g->lighting.map = lights.defaults;
+      g->lighting.rig = lights.rig;
+      g->lighting.mapHash = lights.hash;
+   }
+   fw_map_file_close(file);
    return ok;
 }
 
-bool lodge_load(App *g, const void *bytes, size_t length)
+// Local layouts require a new session. Only the authoring panel needs
+// the on-disk path, for a later explicit save with conflict detection.
+bool load_lodge(fw_game_t *game, const void *bytes, size_t size)
 {
-   const char *fileName = lodge_file();
-   char path[4096];
-   if (!fw_game_asset_path(fileName, path, sizeof path))
+   App *g = game->state;
+   if (g->map)
       return false;
-   LodgeMap *map = new_lodge(g->game->engine);
-   MapLighting lights = {0};
-   fw_map_file_t *file = open_lodge(path, map, &lights);
-   if (!file)
+   const char *name = lodge_file();
+   if (!strncmp(name, "map-source/", 11) &&
+       !fw_game_asset_path(name, g->lighting.source, sizeof g->lighting.source))
       return false;
-   bool matches = !bytes || fw_map_file_matches(file, bytes, length);
-   fw_map_file_close(file);
-   if (!matches)
-      return false;
-   bind_lodge(g, map, &lights);
-   if (!strncmp(fileName, "map-source/", 11))
-      strcpy(g->lighting.source, path);
-   return true;
+   if (lodge_decode(g, game->engine, bytes, size))
+      return true;
+   fprintf(stderr, "%s: invalid lodge layout or lighting\n", name);
+   return false;
 }
 
 static bool scalar(fw_map_file_t *file, int node, const fw_component_schema_t *schema,
@@ -821,7 +812,7 @@ bool lighting_save_map(Lighting *l)
    uint64_t hash = lighting_hash(&l->draft, &l->rig);
    if (!l->source[0] || !hash)
       return false;
-   fw_map_file_t *file = open_lodge(l->source, NULL, &before);
+   fw_map_file_t *file = open_lodge(l->source, &before);
    if (!file)
       return false;
    bool saved = false;

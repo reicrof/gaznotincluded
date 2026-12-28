@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 bin=$1
-engine=$2
-sdk=$3
+sdk=$2
 case "$(uname -s)" in
     Darwin) platform=macos; suffix=msl; export COPYFILE_DISABLE=1 ;;
     Linux)  platform=linux; suffix=spv ;;
@@ -16,27 +15,16 @@ mkdir -p dist
 stage=$(mktemp -d "$PWD/dist/.package.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 game="$stage/Grenville"
-mkdir -p "$game"/{maps,licenses/SDL3}
+mkdir -p "$game/maps"
 install -m644 maps/grenville.glb maps/grenville.rooms "$game/maps/"
 "$bin/grenville" --check-lighting "$game/maps/grenville.glb"
 cp "$bin/grenville" README.md ENGINE_NOTES.md ASSET_IMPORT.md "$game/"
 cp -R assets "$game/"
 # A development prefix may contain stale shaders for another backend.
 mkdir -p "$game/shaders"
-cp "$sdk"/shaders/*."$suffix" "$bin/shaders/ground_mist.frag.$suffix" "$game/shaders/"
-cp -R "$sdk"/assets/{ui,audio} "$game/assets/"
-
-(
-    cd "$engine/vendor"
-    for file in lzfse/LICENSE.txt picoquic/LICENSE opus/COPYING stb/LICENSE.txt ltc/LICENSE.txt pcg/LICENSE.txt \
-        qu3e/LICENSE.txt recastnavigation/License.txt picoquic_mbedtls/{LICENSE,MBEDTLS-LICENSE}; do
-        mkdir -p "$game/licenses/${file%/*}"
-        cp "$file" "$game/licenses/$file"
-    done
-    sed -n '/cgltf is distributed under MIT license/,$p' cgltf/cgltf.h > "$game/licenses/cgltf.txt"
-    sed -n '1,/^ \*\//p' picotls/include/picotls.h > "$game/licenses/picotls.txt"
-)
-cp -R "$engine"/zig-pkg/sdl-*/{LICENSE.txt,LICENSES} "$game/licenses/SDL3/"
+cp "$sdk"/bin/shaders/*."$suffix" "$bin/shaders/ground_mist.frag.$suffix" "$game/shaders/"
+cp -R "$sdk"/bin/assets/{ui,audio} "$game/assets/"
+cp -R "$sdk/licenses" "$game/"
 tar --exclude=Grenville/assets/motion.glb -C "$stage" -czf "$stage/$archive" Grenville
 cp -R "$game" dist/
 # Clean up the obsolete generated sidecar when refreshing an older package.

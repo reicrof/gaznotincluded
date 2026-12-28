@@ -18,6 +18,8 @@
 int main(void)
 {
    fw_game_t *volatile game = NULL;
+   if (fw_map_source_hash(NULL))
+      return 1;
    fw_match_version_t version = {1, 1, 1, 1};
    fw_net_animation_t clock = {0};
    fw_net_animation_tick(&clock, .5f, 1, false);

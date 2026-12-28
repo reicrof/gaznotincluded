@@ -293,13 +293,15 @@ Open **F12 → View → Volume sampling** to select a named effect, adjust its s
 
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching Fieldwork source checkout. Rebuild the SDK and shaders together for Fieldwork plugin ABI 72. Grenville uses per-instance fades on skins and boxes, live entity names, the lobby, prediction and animation helpers, and shared F12 map APIs. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 72 with `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+
+With an extracted SDK, run `zig build -j4 -Dfieldwork-sdk=/path/to/engine`. The game, its shaders, the analyzer and `package` use the installed SDK. Shared F12 tests need the separate server tools.
 
 Set `-Dfieldwork=/path/to/Fieldwork` or the `FIELDWORK` environment variable to select a checkout. Otherwise the build tries an ignored `build/fieldwork` link, then the sibling `../Fieldwork` or `../fieldwork`. Linux prefers the uppercase spelling and macOS prefers lowercase.
 
 ### Linux
 
-Install `glslc` on PATH or provide Fieldwork’s `.sdk/bin/glslc`. Run these commands in Grenville to build the game, run the headless checks and make an optimized package.
+Run these commands in Grenville to build the game, run the headless checks and make an optimized package.
 
 ```sh
 zig build -j4
@@ -339,7 +341,7 @@ zig build solo
 
 The first command builds `zig-out/bin/grenville`. The second opens the menu. The third starts solo play. Pass game options after `--`, for example `zig build run -- --preview 24`. To launch an existing build, change into `zig-out/bin` and run `./grenville` or `./grenville --solo`.
 
-Grenville links Fieldwork statically and stages its shaders and runtime assets. Keep the checkout and SDK together for the shader includes, analysis tools and license files. Source builds link `zig-out/bin/map-source` to `maps/` and `character-source` to `assets/` for F12 saves. Packages ship validated runtime copies.
+Grenville links Fieldwork statically and stages its shaders and runtime assets. Source builds link `zig-out/bin/map-source` to `maps/` and `character-source` to `assets/` for F12 saves. Packages ship validated runtime copies.
 
 Grenville’s scripted players use Fieldwork action IDs. A press, release or tap reaches the next fixed update. Tests wait for the host’s interaction prompt when a button has multiple uses. The editor, binding and viewer tests use Fieldwork’s window input helpers to exercise physical controls. Scripted scenarios still own setup, aiming and unbound lobby or purchase commands.
 
@@ -444,7 +446,7 @@ Select **Settings → Spatial sound → Headphones** to enable Fieldwork binaura
 
 Near the generator, listen for the motor to drop an octave as it fades out during a power cut. It spins back up after a repair. The generator reuses the ATV idle recording. Wind rises outdoors, the hearth is louder in the hall, and each fire grows quieter during its final two seconds. These sounds share the effects volume setting and fade independently.
 
-Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and grid-connected lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with `glslc`. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
+Two powered spotlights sweep the north and south approaches. During a blackout the spotlights and grid-connected lanterns go out, the sky and moonlight dim, and the hearth, repair beacon and Engineer's flashlight stay visible. Wind moves the mist through the trees. The build compiles `shaders/ground_mist.frag` with the SDK's shader compiler. To regenerate the impact atlas, run `python3 -B tools/bake_impacts.py`.
 
 ## Playtest scope
 

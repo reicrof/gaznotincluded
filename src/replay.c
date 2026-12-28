@@ -10,23 +10,6 @@ void publish_roster(App *g)
       s->roster.slots[0] = (fw_player_t){0};
 }
 
-bool replay_init(App *g, fw_alloc_t *level, fw_entity_registry_t *entities)
-{
-   g->reg = entities;
-   g->level = fw_world_new(level, Level);
-   Simulation *s = g->sim = g->level ? &g->level->sim : NULL;
-   if (!s || !g->reg || !fw_world_watch_pointer(level, g->level->world) || !fw_world_watch_pointer(level, g->level->routes))
-      return false;
-   for (int i = 0; i < COUNT(g->level->nav); ++i)
-      if (!fw_world_watch_pointer(level, g->level->nav[i]))
-         return false;
-   if (!fw_players_init(&g->input.players, MAXP, FW_PLAYERS_HOST))
-      return false;
-   publish_roster(g);
-   fw_world_set_root(level, s);
-   return true;
-}
-
 void replay_capture(fw_game_t *game, void *root)
 {
    App *g = game->state;

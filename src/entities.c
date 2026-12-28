@@ -340,17 +340,6 @@ static bool timeline_bounds(const fw_game_t *game, Id id, fw_box_geometry_t *out
    V center, size = v(.3f, .3f, .3f);
    switch (ref.kind)
    {
-      case ENTITY_SURFACE:
-      case ENTITY_COLLIDER:
-      case ENTITY_SCENERY:
-      {
-         const fw_box_t *box = fw_box_get(game->entities, id);
-         if (!box)
-            return false;
-         center = box->center;
-         size = mul(box->half_extents, 2);
-         break;
-      }
       case ENTITY_ROBOT:
       {
          const Robot *robot = ref.object;
@@ -371,14 +360,6 @@ static bool timeline_bounds(const fw_game_t *game, Id id, fw_box_geometry_t *out
       case ENTITY_LOOT: center = ((const Drop *)ref.object)->pos; break;
       case ENTITY_SHOT: center = ((const Round *)ref.object)->pos; break;
       case ENTITY_AREA: center = ((const Field *)ref.object)->pos; break;
-      case ENTITY_GRID:
-      {
-         fw_light_t light;
-         if (!fw_light_output(game->entities, id, &light) || light.type != FW_LIGHT_POINT)
-            return false;
-         center = light.position;
-         break;
-      }
       default: return false;
    }
    *out = (fw_box_geometry_t){.center = center, .size = size};

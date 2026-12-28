@@ -1,5 +1,24 @@
 #include "grenville.h"
 
+// Both the initial local level and an unpublished shared replacement
+// must bind every persistent record to their own arena and registry.
+bool init_level(App *g, fw_alloc_t *level, fw_entity_registry_t *entities)
+{
+   g->reg = entities;
+   g->level = fw_world_new(level, Level);
+   Simulation *s = g->sim = g->level ? &g->level->sim : NULL;
+   if (!s || !g->reg || !fw_world_watch_pointer(level, g->level->world) || !fw_world_watch_pointer(level, g->level->routes))
+      return false;
+   for (int i = 0; i < COUNT(g->level->nav); ++i)
+      if (!fw_world_watch_pointer(level, g->level->nav[i]))
+         return false;
+   if (!fw_players_init(&g->input.players, MAXP, FW_PLAYERS_HOST))
+      return false;
+   publish_roster(g);
+   fw_world_set_root(level, s);
+   return grid_bind(g) && create_effects(level, s);
+}
+
 void release_world(App *g)
 {
    clear_falls(g);
