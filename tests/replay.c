@@ -640,11 +640,13 @@ static fw_replay_observation_t submissions(App *app, fw_alloc_t *level, const fw
 // Release 4 adds per-camera hands and body records to the older pose layout.
 static void legacy_frames(App *g, fw_match_view_t view)
 {
-   enum { bike = ROBOTS + ENEMIES, hands = bike + 1 + PROPS + DROPS + FIELDS };
+   // File offsets from the pose-era releases, independent of today's pools.
+   enum { bike = 51, drops = 96, fields = 224, hands = 248, body = 258,
+          falls = 272, cues = 41232, impacts_base = 42256 };
    fw_match_pose_t poses[6] = {
        {.id = CREW, .flags = FW_MATCH_PLAYER, .attributes = {3, PISTOL}},
        {.id = bike, .generation = 1, .score = 121, .attributes = {0, 121, WAVE | 1u << 16}},
-       {.id = hands, .pitch = .125f}, {.id = hands + MAXP, .eye_height = 3}};
+       {.id = hands, .pitch = .125f}, {.id = body, .eye_height = 3}};
    fw_match_info_t info = *view.info;
    fw_match_frame_t sample = {.tick = 121, .poses = poses};
    view.info = &info;
@@ -668,8 +670,8 @@ static void legacy_frames(App *g, fw_match_view_t view)
    info.id++;
    info.version.release = 7;
    sample.pose_count = 6;
-   poses[4] = (fw_match_pose_t){.id = hands - FIELDS - DROPS, .position = {1, 2, 3}, .score = PISTOL};
-   poses[5] = (fw_match_pose_t){.id = hands - FIELDS, .yaw = 5, .score = 120, .attributes = {0, FIRE, SMOKE}};
+   poses[4] = (fw_match_pose_t){.id = drops, .position = {1, 2, 3}, .score = PISTOL};
+   poses[5] = (fw_match_pose_t){.id = fields, .yaw = 5, .score = 120, .attributes = {0, FIRE, SMOKE}};
    fw_match_scene_t packed = {0};
    REQUIRE(match_render().prepare(g->game, &view, &packed));
    REQUIRE(g->matchScene->sim->m.loot[0].gear.type == PISTOL && g->matchScene->sim->m.loot[0].pos.z == 3);
@@ -678,12 +680,26 @@ static void legacy_frames(App *g, fw_match_view_t view)
    info.id++;
    info.version.release = 8;
    sample.pose_count = 5;
-   poses[4] = (fw_match_pose_t){.id = hands + 24 + 2 * FALLS * ENEMIES * DRONE + CUE_HISTORY,
+   poses[4] = (fw_match_pose_t){.id = impacts_base,
        .generation = 3, .score = 120, .attributes = {FALL_BLAST}, .eye_height = 2};
    fw_match_scene_t impacts = {0};
    REQUIRE(match_render().prepare(g->game, &view, &impacts));
    const FallImpact *impact = g->matchScene->sim->impacts;
    REQUIRE(impact->serial == 3 && impact->kind == FALL_BLAST && impact->tick == 120 && impact->radius == 2);
+   // A corrupt late row must not replace the last valid scene, change the
+   // power grid, or discard its camera and fall history.
+   uint64_t previous = g->matchScene->reviewId;
+   bool powered = g->matchScene->sim->grid.powered;
+   info.id++;
+   poses[1].score = 122;
+   poses[1].attributes[2] = WAVE | POWER_BREAKER << 4 | 7u << 16;
+   poses[4].eye_height = 1000;
+   REQUIRE(!match_render().prepare(g->game, &view, &impacts));
+   REQUIRE(g->matchScene->reviewId == previous && g->matchScene->sim->m.ticks == 121 &&
+           g->matchScene->sim->m.count == 1 && g->matchScene->level->lodge.doors == 2 &&
+           g->matchScene->sim->grid.powered == powered && impact->serial == 3);
+   poses[1].score = 121;
+   poses[1].attributes[2] = WAVE | 1u << 16;
    info.id++;
    poses[1].attributes[1] = 0;
    info.version.release = 3;
@@ -693,8 +709,8 @@ static void legacy_frames(App *g, fw_match_view_t view)
    REQUIRE(match_render().prepare(g->game, &view, &audio));
    for (unsigned release = 3; release <= 6; ++release)
    {
-      unsigned slots = release == 4 ? 64 : FALLS;
-      unsigned id = release == 3 ? hands : hands + 24 + 2 * (slots * (ENEMIES - 1) + slots - 1);
+      unsigned slots = release == 4 ? 64 : 128;
+      unsigned id = release == 3 ? hands : falls + 2 * (slots * 40 - 1);
       info.id++;
       info.version.release = release;
       poses[2] = (fw_match_pose_t){.id = id, .generation = 2, .score = 120, .position = {1, 1, 1}};
@@ -703,12 +719,12 @@ static void legacy_frames(App *g, fw_match_view_t view)
       if (release == 3)
          poses[sample.pose_count++] = (fw_match_pose_t){.id = id + 2, .generation = 2};
       if (release == 6)
-         poses[sample.pose_count++] = (fw_match_pose_t){.id = hands + 24 + 2 * FALLS * ENEMIES * DRONE,
+         poses[sample.pose_count++] = (fw_match_pose_t){.id = cues,
              .generation = 1, .score = 121, .attributes = {S_BUY}};
       fw_match_scene_t scene = {0};
       REQUIRE(match_render().prepare(g->game, &view, &scene));
       RobotFall f = g->matchScene->sim->falls[release == 3 ? 0 : slots - 1];
-      REQUIRE(f.serial == 2 && f.tick == 120 && (release == 3 || f.slot == ENEMIES - 1));
+      REQUIRE(f.serial == 2 && f.tick == 120 && (release == 3 || f.slot == 39));
    }
    puts("OBSERVE legacy viewer releases 1 through 8 including both layouts of releases 3 and 4");
 }
