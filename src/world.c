@@ -7,6 +7,7 @@ void release_world(App *g)
    if (g->sim)
    {
       memset(g->sim->falls, 0, sizeof g->sim->falls);
+      g->sim->fallSerial = 0;
       memset(g->sim->impacts, 0, sizeof g->sim->impacts);
    }
    if (!g->sim || (!g->sim->group.value && !g->matchScope.alloc))
@@ -23,6 +24,7 @@ void release_world(App *g)
    memset(g->sim->botId, 0, sizeof g->sim->botId);
    g->sim->atv = (Id){0};
    memset(g->sim->control, 0, sizeof g->sim->control);
+   memset(g->sim->fixed, 0, sizeof g->sim->fixed);
    g->sim->pool = (SpawnPool){0};
    for (int i = 0; i < PROPS; i++)
       g->sim->furn[i].id = (Id){0};
@@ -59,7 +61,7 @@ bool build_world(App *g, fw_alloc_t *level)
    if (!open_match(g))
       goto failed;
    g->sim->world = fw_physics_create(level);
-   if (!g->sim->world)
+   if (!g->sim->world || !lodge_bind_static(g))
       goto failed;
    fw_nav_box_t boxes[680];
    Lodge *l = &g->sim->lodge;
@@ -69,7 +71,7 @@ bool build_world(App *g, fw_alloc_t *level)
       boxes[i] = (fw_nav_box_t){w.p, w.sz, w.tilt};
       if (!w.control)
       {
-         if (!fw_physics_box(g->sim->world, w.p, w.sz, w.tilt, false))
+         if (!w.authored && !fw_physics_box(g->sim->world, w.p, w.sz, w.tilt, false))
             goto failed;
          continue;
       }
@@ -79,7 +81,8 @@ bool build_world(App *g, fw_alloc_t *level)
           .group = g->sim->group, .object = l->solid + i, .kind = ENTITY_CONTROL, .world = g->sim->world,
           .collider = {.center = w.p, .dimensions = w.sz, .tilt = w.tilt, .surface_tag = w.control,
                        .report_contacts = g->map->contacts[k]}});
-      if (!id.value || !fw_entity_bind_authored(g->reg, id, (fw_placement_id_t){1}, g->map->controlIds[k]))
+      if (!id.value || !fw_entity_bind_authored(g->reg, id, (fw_placement_id_t){1}, g->map->controlIds[k]) ||
+          !fw_entity_set_name(g->reg, id, g->map->controlNames[k]))
          goto failed;
       for (unsigned slot = 0; slot < FW_INTERACTION_SLOTS; ++slot)
       {

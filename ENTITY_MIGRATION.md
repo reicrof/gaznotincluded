@@ -120,11 +120,11 @@ recordings with the original game and map. Current builds use a separate
 `quicksave-v6.bin` slot.
 
 
-## Migrating an edited lodge
+## Original ABI 56 lodge migration
 
-The checked-in lodge is already converted. To bring forward a separate
-pre-migration lodge with the original groups and lamp names, run these
-commands from the checkout after rebuilding the game.
+The following commands apply to that historical checkout. The converter
+predates editable surface boxes, scenery bodies and the six fixture roles.
+For the current map, use the [F12 map editor](README.md#map-contents).
 
 ```sh
 python3 tools/migrate_lodge.py old-lodge.glb converted.glb
