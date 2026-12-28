@@ -3,7 +3,7 @@
 #include <fieldwork/features.h>
 #include <fieldwork/game.h>
 #include <fieldwork/network.h>
-#include <fieldwork/lobby.h>
+#include <fieldwork/match_flow.h>
 #include <fieldwork/map_file.h>
 #if FW_HAS_COLLABORATION
 #include <fieldwork/collaboration.h>
@@ -29,8 +29,12 @@ int main(void)
    if (fw_net_animation_seconds(&clock, 1) != .5f || !fw_net_prediction_window(0, 1, 2, 2).valid)
       return 1;
    fw_players_t players;
+   fw_match_flow_t flow = {0};
    if (!fw_players_init(&players, 1, FW_PLAYERS_HOST) ||
-       !fw_lobby_evaluate(&(fw_lobby_t){0}, &players, true).start)
+       !fw_lobby_evaluate(&(fw_lobby_t){0}, &players, true).start ||
+       !fw_match_flow_begin(&flow, &players, &(fw_lobby_t){0}, 1, version.map, 60) ||
+       !fw_match_flow_reply(&flow, players.local, (fw_match_reply_t){.run = 1, .map = version.map, .success = true}) ||
+       !fw_match_flow_tick(&flow, &players) || !fw_match_flow_finish(&flow))
       return 1;
 #if FW_HAS_COLLABORATION
    if (game)

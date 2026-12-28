@@ -244,6 +244,7 @@ static uint64_t adapter_digest(const InputAdapter *s, uint64_t h)
 {
    const Authority *a = &s->host;
    h = fw_players_hash(&s->players, h);
+   h = fw_match_flow_hash(&s->flow, h);
    MIX(a->lastRun);
    for (int i = 1; i < MAXP; i++)
    {
@@ -300,6 +301,8 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    for (int i = 0; i < PROPS; i++)
       MIX(level->furn[i].id);
    MIX(m->run);
+   MIX(m->loadFailure);
+   MIX(m->failedSlot);
    MIX(m->ticks);
    MIX(m->phase);
    MIX(m->wave);

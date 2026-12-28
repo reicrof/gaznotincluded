@@ -232,7 +232,12 @@ static void state(Wire *b, Match *m, int me)
       }
    }
    if (!m->phase)
+   {
+      I(m->loadFailure);
+      I(m->failedSlot);
+      VALID(m->loadFailure <= FW_MATCH_LOAD_TIMEOUT && m->failedSlot < MAXP);
       return;
+   }
    I(m->shotPages);
    P(m->bike.pos);
    F(m->bike.yaw);
@@ -385,6 +390,7 @@ void close_net(App *g)
    memset(&g->mp, 0, sizeof g->mp);
    g->mp.lastRole = g->mp.lastAvatar = -1;
    g->input.host = (Authority){0};
+   g->input.flow = (fw_match_flow_t){0};
    memset(g->sim->cmd, 0, sizeof g->sim->cmd);
 }
 bool network(App *g)
@@ -393,7 +399,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e4911,
+       .protocol = 0x474e4912,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -625,11 +631,15 @@ static void receive_objects(App *g, fw_net_message_t *e)
 
 // The publication clock outlives a run. On loss, the next complete snapshot
 // supersedes this one without blocking on any reliable traffic.
-static size_t pack_frame(Match *m, int seat, float vy, bool grounded, uint8_t data[FW_NET_PAYLOAD])
+enum { FRAME_GROUNDED = 1, FRAME_LOADING = 2 };
+static size_t pack_frame(Match *m, int seat, float vy, bool grounded, const fw_match_load_t *load,
+                         uint8_t data[FW_NET_PAYLOAD])
 {
    Wire w = {{data, FW_NET_PAYLOAD, 0, false}, false};
    scalar(&w, vy);
-   number(&w, grounded, 1);
+   number(&w, load ? FRAME_LOADING : grounded, 1);
+   if (load)
+      fw_match_load_write(&w.stream, *load);
    Match copy = *m;
    state(&w, &copy, seat);
    return w.stream.bad ? 0 : w.stream.pos;
@@ -659,7 +669,8 @@ void transmit(App *g)
             grounded |= touches.items[j].normal.y > .62f;
       }
       uint8_t data[FW_NET_PAYLOAD];
-      size_t n = pack_frame(&g->sim->m, i, vy, grounded, data);
+      const fw_match_load_t *load = loading(g) ? &g->input.flow.load : NULL;
+      size_t n = pack_frame(&g->sim->m, i, vy, grounded, load, data);
       if (n && fw_player_publish(g->net, &g->input.players, i, g->sim->now, g->input.host.input[i], data, n))
          sent = true;
       else
@@ -679,6 +690,19 @@ static void reset_guest_motion(Multiplayer *mp)
    memset(mp->robots, 0, sizeof mp->robots);
 }
 
+// The reliable channel handles packet loss. Repeat only if a later baseline
+// still needs this seat (e.g. maintenance drained an event while F12 was open).
+static void reply_load(App *g, fw_match_load_t load, bool success)
+{
+   if (!g->net || (g->mp.loadReplyTick && g->sim->now - g->mp.loadReplyTick < FW_TICK_RATE))
+      return;
+   uint8_t bytes[FW_MATCH_REPLY_BYTES];
+   fw_net_buffer_t stream = {.data = bytes, .size = sizeof bytes};
+   fw_match_reply_write(&stream, (fw_match_reply_t){.map = load.map, .run = load.run, .success = success});
+   if (fw_net_done(stream) && fw_players_send_host(g->net, &g->input.players, bytes, sizeof bytes))
+      g->mp.loadReplyTick = g->sim->now;
+}
+
 static void snapshot(App *g, fw_net_message_t *e, int seat)
 {
    Multiplayer *mp = &g->mp;
@@ -686,7 +710,12 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
       return;
    Wire w = {{e->data, e->size, 0, false}, true};
    float vertical = scalar(&w, 0);
-   bool grounded = number(&w, 0, 1);
+   unsigned flags = number(&w, 0, 1);
+   bool grounded = flags == FRAME_GROUNDED;
+   bool preparing = flags == FRAME_LOADING;
+   fw_match_load_t load = {0};
+   if (flags > FRAME_LOADING || (preparing && !fw_match_load_read(&w.stream, &load)))
+      return;
    Match next = {0};
    state(&w, &next, seat);
    if (!fw_net_done(w.stream) || seat < 1 || seat >= MAXP || !receives_frame(&next, seat))
@@ -694,11 +723,21 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
    // Frames still in flight when F12 closed belong to the retired round.
    if (g->opts.shared && next.run < g->sim->m.run)
       return;
+   if (preparing && (load.run != next.run || next.phase != PREP || next.ticks ||
+                     load.required >> MAXP || !(load.required & (1u << seat))))
+      return;
+   if (preparing && load.map != g->mapRevision)
+   {
+      reply_load(g, load, false);
+      message(g, "Map differs from the host. Check the installed map.");
+      return;
+   }
    bool rebuild = next.run != g->sim->m.run || (next.phase == LOBBY) != (g->sim->m.phase == LOBBY);
    bool change = rebuild || !g->connected || seat != g->input.me;
    if (change)
    {
-      if (!g->connected && g->input.me > 0)
+      mp->loadReplyTick = 0;
+      if (!preparing && !g->connected && g->input.me > 0)
       {
          message(g, next.phase == WAVE ? "Reconnected. A teammate can revive you." : "Reconnected");
          if (next.phase >= PREP && next.phase < WIN)
@@ -797,10 +836,18 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
       next.bike.roll = g->sim->m.bike.roll;
    }
    g->sim->m = next;
+   g->input.flow.stage = preparing ? FW_MATCH_STAGE_LOADING :
+                        !next.phase ? FW_MATCH_STAGE_LOBBY :
+                        next.phase >= WIN ? FW_MATCH_STAGE_RESULTS : FW_MATCH_STAGE_PLAYING;
+   g->input.flow.load = load;
+   if (change && next.loadFailure)
+      report_load_failure(g);
    if (next.phase)
    {
       if (!guest_entities(g))
       {
+         if (preparing)
+            reply_load(g, load, false);
          // Discard an incomplete scene. Retry from a clean snapshot.
          release_world(g);
          guest_acoustics(g, false);
@@ -824,6 +871,12 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
    grid_sync(g);
    g->input.me = seat;
    g->connected = true;
+   if (preparing)
+   {
+      if (!(load.loaded & (1u << seat)) && (g->opts.headless || g->charactersReady == CHARACTER_COUNT))
+         reply_load(g, load, true);
+      return;
+   }
    mp->blend = SEND_INTERVAL;
    mp->prediction.vertical = vertical;
    mp->prediction.grounded = grounded;
@@ -845,9 +898,14 @@ bool gameplay_message(const fw_net_message_t *event)
 {
    if (event->kind != FW_NET_INPUT && event->kind != FW_NET_EVENT)
       return false;
+   Wire w = {{(uint8_t *)event->data, event->size, 0, false}, true};
+   if (event->kind == FW_NET_EVENT && event->size == FW_MATCH_REPLY_BYTES)
+   {
+      fw_match_reply_t reply;
+      return fw_match_reply_read(&w.stream, &reply) && fw_net_done(w.stream);
+   }
    if (event->kind == FW_NET_INPUT ? event->size != 10 : (event->size != 30 && event->size != 36))
       return false;
-   Wire w = {{(uint8_t *)event->data, event->size, 0, false}, true};
    if (event->kind == FW_NET_INPUT)
    {
       Cmd c = {0};
@@ -904,7 +962,14 @@ static void host_command(App *g, int i, fw_net_message_t *e)
       g->input.host.continuous[i] = c;
       g->input.host.heard[i] = g->sim->now;
    }
-   else if (e->kind == FW_NET_EVENT)
+   else if (e->size == FW_MATCH_REPLY_BYTES)
+   {
+      fw_match_reply_t reply;
+      const fw_player_t *sender = fw_player_at(&g->input.players.roster, i);
+      if (sender && fw_match_reply_read(&w.stream, &reply) && fw_net_done(w.stream))
+         fw_match_flow_reply(&g->input.flow, sender->id, reply);
+   }
+   else
    {
       Request r = {0};
       request(&w, &r);
@@ -953,7 +1018,7 @@ static void apply_command(App *g, int i)
 void update_lock(App *g)
 {
    if (g->net && !g->guest)
-      fw_players_lock(g->net, &g->input.players, g->sim->m.phase >= WIN);
+      fw_players_lock(g->net, &g->input.players, loading(g) || g->sim->m.phase >= WIN);
 }
 // A seat can be assigned again after the transport releases its reservation.
 // Never award the new occupant credit for an earlier player's projectiles.
@@ -981,6 +1046,8 @@ static void detach_attacks(App *g, int i)
 }
 static void drop_player(App *g, int i, bool left)
 {
+   // The registry has already removed the player on LEFT.
+   fw_match_flow_lost(&g->input.flow, g->input.flow.participants[i]);
    Player *p = g->sim->m.player + i;
    g->sim->cmd[i] = (Cmd){0};
    g->input.host.requests[i] = (Requests){0};
@@ -1122,7 +1189,9 @@ static void poll_session(App *g, bool editing)
       }
       if (e.kind == FW_NET_JOIN || e.kind == FW_NET_RESUMED)
       {
-         if (!g->sim->m.player[i].in && !arrive(g, i, e.kind == FW_NET_RESUMED))
+         // A previously reserved lobby seat can resume while new joins are
+         // locked. Defer its late arrival until the frozen roster starts.
+         if (!loading(g) && !g->sim->m.player[i].in && !arrive(g, i, e.kind == FW_NET_RESUMED))
             fw_players_refuse(g->net, &e, (uint8_t[]){ROOM_FULL}, 1);
          update_lock(g);
       }
@@ -1217,7 +1286,7 @@ void send_cmd(App *g, Cmd c)
       g->sim->cmd[0] = c;
       return;
    }
-   if (!g->connected)
+   if (!g->connected || loading(g))
       return;
    if (c.ads)
       sight_angles(&c);
@@ -1327,9 +1396,9 @@ static bool check_wire(App *g)
    m.shotPages = 255;
    m.power = POWER_BREAKER;
    m.powerTick = m.ticks + 1;
-   VERIFY(!pack_frame(&m, 1, 0, true, msg.data));
+   VERIFY(!pack_frame(&m, 1, 0, true, NULL, msg.data));
    m.powerTick = 64;
-   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   msg.size = pack_frame(&m, 1, 0, true, NULL, msg.data);
    VERIFY(msg.size > 0 && msg.size <= FW_NET_PAYLOAD);
    printf("Full multiplayer snapshot: %zu/%d bytes\n", msg.size, FW_NET_PAYLOAD);
    msg.size--;
@@ -1454,7 +1523,7 @@ static bool check_wire(App *g)
    msg.tick++;
    msg.acknowledged = 1;
    m.power = POWER_GENERATOR;
-   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   msg.size = pack_frame(&m, 1, 0, true, NULL, msg.data);
    snapshot(g, &msg, 1);
    VERIFY(!g->sim->grid.powered && g->sim->m.power == POWER_GENERATOR && g->sim->m.powerTick == 64);
    client_tick(g, (Cmd){0});
@@ -1534,7 +1603,7 @@ static bool check_wire(App *g)
    g->sim->m.run--;
    m.power = POWER_RESTORED;
    m.powerTick = m.ticks;
-   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   msg.size = pack_frame(&m, 1, 0, true, NULL, msg.data);
    snapshot(g, &msg, 1);  // Repeated stamp must not change the active grid.
    VERIFY(!g->sim->grid.powered);
    msg.tick++;
@@ -1545,7 +1614,7 @@ static bool check_wire(App *g)
    Id seat = g->sim->pawn[9], bike = g->sim->atv;
    m.player[9].in = 0;
    msg.tick++;
-   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   msg.size = pack_frame(&m, 1, 0, true, NULL, msg.data);
    snapshot(g, &msg, 1);
    const PlayerLinks *links = player_links(g, 9);
    VERIFY(g->sim->pawn[9].value == seat.value && links && !links->active);
@@ -1554,7 +1623,7 @@ static bool check_wire(App *g)
    g->sim->gait[9].speed = 4;
    g->mp.actions[9].reload.active = true;
    msg.tick++;
-   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   msg.size = pack_frame(&m, 1, 0, true, NULL, msg.data);
    snapshot(g, &msg, 1);
    links = player_links(g, 9);
    VERIFY(!fw_entity_lookup(g->reg, seat).object && links && links->active);
@@ -1566,7 +1635,7 @@ static bool check_wire(App *g)
    m.powerTick = 0;
    m.player[1].kills = m.player[1].hits = m.player[1].shots = 0;
    msg.tick++;
-   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   msg.size = pack_frame(&m, 1, 0, true, NULL, msg.data);
    snapshot(g, &msg, 1);
    VERIFY(g->sim->grid.powered && !g->sim->m.powerTick);
    VERIFY(!self(g)->kills && !self(g)->hits && !self(g)->shots);
@@ -1580,7 +1649,7 @@ static bool check_wire(App *g)
    m.player[1] = (Player){0};
    m.count--;
    msg.tick++;
-   msg.size = pack_frame(&m, 1, 0, true, msg.data);
+   msg.size = pack_frame(&m, 1, 0, true, NULL, msg.data);
    snapshot(g, &msg, 1);
    VERIFY(g->connected && g->sim->m.phase == ENDED && !g->sim->pawn[1].value);
    VERIFY(arrive(g, 1, true) && !self(g)->joined && !self(g)->in);
@@ -1632,6 +1701,36 @@ static bool check_wire(App *g)
    VERIFY(current(g, vote));
    room->phase = PREP;
    VERIFY(!current(g, vote));
+
+   // The same decoder admits private replay events and live replies. A
+   // sender cannot acknowledge a different slot or a retired load.
+   fw_match_flow_t *flow = &g->input.flow;
+   fw_match_flow_reset(flow);
+   fw_lobby_t lobby = {0};
+   lobby.spectators[0] = g->input.players.local;
+   VERIFY(fw_match_flow_begin(flow, &g->input.players, &lobby, room->run, g->mapRevision, 20));
+   VERIFY(flow->load.required == (1u << 2) && !playing(g));
+   fw_match_reply_t reply = {.map = g->mapRevision, .run = room->run - 1, .success = true};
+   input = (fw_net_message_t){.kind = FW_NET_EVENT, .size = FW_MATCH_REPLY_BYTES};
+   fw_net_buffer_t stream = {.data = input.data, .size = input.size};
+   fw_match_reply_write(&stream, reply);
+   VERIFY(fw_net_done(stream) && gameplay_message(&input));
+   host_command(g, 2, &input);
+   VERIFY(!flow->load.loaded);
+   stream.pos = 0;
+   reply.run++;
+   fw_match_reply_write(&stream, reply);
+   input.size--;
+   VERIFY(!gameplay_message(&input));
+   input.size++;
+   input.data[input.size - 1] = 2;
+   VERIFY(!gameplay_message(&input));
+   input.data[input.size - 1] = 1;
+   host_command(g, 3, &input);
+   VERIFY(!flow->load.loaded && !fw_match_flow_tick(flow, &g->input.players));
+   host_command(g, 2, &input);
+   VERIFY(fw_match_flow_tick(flow, &g->input.players) && playing(g));
+   VERIFY(!fw_match_flow_tick(flow, &g->input.players));
 #undef VERIFY
    return true;
 }

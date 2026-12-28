@@ -98,8 +98,8 @@ static void activate(fw_game_t *game, const fw_game_map_t *map)
    {
       if (g->audio)
          fw_audio_configure_occlusion(g->audio, g->level->world, NULL);
-      publish_round(g);
-      go(g, GAME);
+      load_round(g);
+      go(g, playing(g) ? GAME : ROOM);
    }
 }
 

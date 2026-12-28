@@ -165,6 +165,12 @@ For an existing direct server certificate setup, run `zig build run -- --host --
 
 To test relay routing, run `zig build run -- --join CODE --relay --net-stats` with the host’s actual code. The console reports the path Fieldwork established for each peer. Leave out `--relay` for normal room-code routing. Everyone needs the updated game because the network protocol changed.
 
+### Loading a round
+
+After the ready vote or a shared F12 restart, the loading screen names the players still preparing the lodge. The preparation minute, physics and match recording begin once every participating human has confirmed the same run and map. Bots, spectators, disconnected reservations and the dedicated control seat never hold up the start.
+
+New joins pause during loading. If a participant disconnects, reports a different map or fails to load within 30 seconds of simulation time, everyone returns to the ready room. The message identifies the affected player. Resolve any map mismatch and vote again. Each attempt has a fresh run number, so an old reply cannot start the next run.
+
 ### Late arrivals and reconnection
 
 A room accepts up to ten survivors including the host, reserved seats and any debug crew. Join during preparation or intermission to start alive. Join during a wave to appear downed in the hall, where a teammate can revive you with E. New arrivals use Support and receive the starting loadout. The original roster fixes the entrances and wave size until the next run.
@@ -248,11 +254,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v11.bin` | F5 and F6 solo save slot |
-| `solo-v11.replay`, `host-v8.replay` | Last completed manual recordings |
+| `quicksave-v12.bin` | F5 and F6 solo save slot |
+| `solo-v12.replay`, `host-v9.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v11-*.fwm`, `host-v8-*.fwm` | Generated world records, camera index and event markers |
+| `solo-v12-*.fwm`, `host-v9-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and generated schema. The legacy reader handles match releases 1–8.
@@ -265,17 +271,17 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v8.replay
+./grenville --headless --host-replay /path/to/host-v9.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v11-000.fwm
-./grenville --review /path/to/host-v8-000.fwm
+./grenville --review /path/to/solo-v12-000.fwm
+./grenville --review /path/to/host-v9-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
 
 The host resolves Use with the aim in the ordered command. A guest opens supplies only after receiving the host's reply for this run. Push and throw share a binding. If the ATV moves out of reach before the host receives a shove, that press is cancelled. Throwing requires a fresh press.
 
-Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4910`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
+Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4912`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
 
 ## Volume sampling
 

@@ -9,6 +9,7 @@ static void name_player(App *g, int i)
 
 void lobby(App *g)
 {
+   fw_match_flow_reset(&g->input.flow);
    release_world(g);
    memset(g->sim->round, 0, sizeof g->sim->round);
    g->sim->lastSpawn = 0;
@@ -139,7 +140,7 @@ bool build_round(App *g, fw_alloc_t *level)
    return build_world(g, level);
 }
 
-void publish_round(App *g)
+static void publish_round(App *g)
 {
    Match *m = &g->sim->m;
    reset_cues(g);
@@ -161,7 +162,7 @@ void start(App *g)
       message(g, "Could not create the match");
       return;
    }
-   publish_round(g);
+   load_round(g);
 }
 
 void begin_wave(App *g)
@@ -369,7 +370,7 @@ static void debug_command(App *g)
 }
 // Match already stores the replicated votes and phase. Project them onto
 // Fieldwork identities without a second copy in checkpoints or on the wire.
-fw_lobby_status_t crew_lobby(const App *g, bool start_requested)
+static fw_lobby_t crew_room(const App *g)
 {
    const Simulation *s = g->sim;
    fw_lobby_t room = {0};
@@ -385,7 +386,75 @@ fw_lobby_status_t crew_lobby(const App *g, bool start_requested)
       else if (p->ready)
          room.ready[i] = player->id;
    }
+   return room;
+}
+
+fw_lobby_status_t crew_lobby(const App *g, bool start_requested)
+{
+   fw_lobby_t room = crew_room(g);
    return fw_lobby_evaluate(&room, &g->input.players, start_requested);
+}
+
+// The world is built, but no physics, input, match recording or wave clocks
+// run until every participating client has built the same scene.
+void load_round(App *g)
+{
+   Simulation *s = g->sim;
+   fw_lobby_t room = crew_room(g);
+   if (!fw_match_flow_begin(&g->input.flow, &g->input.players, &room, s->m.run, g->mapRevision, 30 * FW_TICK_RATE))
+   {
+      lobby(g);
+      message(g, "Could not start the round");
+      return;
+   }
+   if (s->m.player[0].in)
+      fw_match_flow_reply(&g->input.flow, g->input.players.local,
+                          (fw_match_reply_t){.run = s->m.run, .map = g->mapRevision, .success = true});
+   update_lock(g);
+   advance_loading(g);
+}
+
+void report_load_failure(App *g)
+{
+   const Match *m = &g->sim->m;
+   const char *why = m->loadFailure == FW_MATCH_LOAD_TIMEOUT ? "Loading timed out" :
+                     m->loadFailure == FW_MATCH_PLAYER_LOST ? "Player disconnected" : "Map load failed";
+   char notice[96];
+   snprintf(notice, sizeof notice, "%s (player %02d). Back to the lobby.", why, m->failedSlot + 1);
+   fprintf(stderr, "Round %u: %s\n", m->run, notice);
+   message(g, notice);
+}
+
+void advance_loading(App *g)
+{
+   Simulation *s = g->sim;
+   if (fw_match_flow_tick(&g->input.flow, &g->input.players))
+   {
+      // Resumed nonparticipants follow the normal late join rules. Only now
+      // can arrive() place a pawn in the active physics world.
+      for (int i = 1; i < MAXP; ++i)
+         if (!s->m.player[i].in && fw_player_connected(&g->input.players, i) && !arrive(g, i, true))
+         {
+            lobby(g);
+            message(g, "Could not place a returning player");
+            return;
+         }
+      update_lock(g);
+      publish_round(g);
+   }
+   else if (g->input.flow.stage == FW_MATCH_STAGE_CANCELLED)
+   {
+      fw_match_failure_t failure = g->input.flow.failure;
+      int slot = 0;
+      for (int i = 0; i < MAXP; ++i)
+         if (g->input.flow.participants[i] == g->input.flow.blocked_by)
+            slot = i;
+      lobby(g);
+      s->m.loadFailure = failure;
+      s->m.failedSlot = slot;
+      go(g, ROOM);
+      report_load_failure(g);
+   }
 }
 
 static bool crew_ready(App *g, bool results)
@@ -495,7 +564,7 @@ void simulate(App *g)
       fw_game_match_end_review(g->game);
       lobby(g);
    }
-   if (m->phase >= WIN && g->sim->oldphase < WIN)
+   if (m->phase >= WIN && fw_match_flow_finish(&g->input.flow))
    {
       update_lock(g);
       for (int i = 0; i < MAXP; i++)

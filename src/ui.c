@@ -1094,7 +1094,26 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
    unsigned previous = g->hotItem;
    g->uiItem = g->hotItem = 0;
    MenuInput before = menu_state(&g->input);
-   if (g->editing)
+   if (loading(g))
+   {
+      const fw_match_load_t *load = &g->input.flow.load;
+      unsigned pending = load->required & ~load->loaded;
+      float height = 106 + 23 * __builtin_popcount(pending);
+      float x = g->ui.width / 2, y = (g->ui.height - height) / 2;
+      rect(g, x - 210, y, 420, height, 6, CARD);
+      center(g, x, y + 17, 24, PAPER, "Loading the lodge");
+      center(g, x, y + 56, 17, SEA, "%d of %d loaded   /   %u s remaining",
+             __builtin_popcount(load->loaded), __builtin_popcount(load->required),
+             (load->remaining_ticks + FW_TICK_RATE - 1) / FW_TICK_RATE);
+      for (; pending; pending &= pending - 1)
+      {
+         unsigned slot = __builtin_ctz(pending);
+         const fw_player_t *p = fw_player_at(&g->input.players.roster, slot);
+         center(g, x, y + 85, 16, MUTE, "Waiting for %s", p ? p->name : "guest");
+         y += 23;
+      }
+   }
+   else if (g->editing)
       bindings_panel(g);
    else switch (g->input.menu)
    {
