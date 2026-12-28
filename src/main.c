@@ -206,53 +206,9 @@ static void automatic(App *g)
       }
    }
 }
-static void update(fw_game_t *game, bool paused)
+static void advance_round(App *g)
 {
-   App *g = game->state;
-   recording_tick(g);
-   if (g->opts.hostViewer && fw_game_replay_info(game).state != FW_REPLAY_PLAYING)
-   {
-      if (g->wind || g->bed)
-         stop_scene_sound(g);
-      if (g->ttl)
-         --g->ttl;
-      return;
-   }
-   if (paused)
-      return;
-   resume_controls(g);
-   g->sim->now++;
-   g->sim->effectTick++;
-   g->sim->time += DT;
-   if (g->opts.characters)
-   {
-      if (g->opts.frames && g->sim->now >= (unsigned)g->opts.frames)
-         fw_game_exit(game, 0);
-      return;
-   }
-   if (g->ttl)
-      g->ttl--;
-   if (g->sim->leave)
-   {
-      close_net(g);
-      g->sim->m = (Match){0};
-      lobby(g);
-      go(g, HOME);
-      g->sim->leave = false;
-      g->sim->oldphase = 0;
-   }
-   if (g->sim->menu == OPTIONS)
-      g->sim->style = OPTIONS;
-   else if (g->sim->style == OPTIONS)
-   {
-      if (!g->watching)
-         preferences(g, true);
-      g->sim->style = 0;
-   }
-   g->teleports = 0;
-   receive(g);
-   if (fw_game_quitting(game))
-      return;
+   fw_game_t *game = g->game;
    if (g->opts.playtest)
       playtest(g);
    else if (g->opts.continuity)
@@ -337,6 +293,72 @@ static void update(fw_game_t *game, bool paused)
    control(g);
    if (!g->guest)
       simulate(g);
+}
+
+static void update(fw_game_t *game, bool paused)
+{
+   App *g = game->state;
+   recording_tick(g);
+   if (g->opts.hostViewer && fw_game_replay_info(game).state != FW_REPLAY_PLAYING)
+   {
+      if (g->wind || g->bed)
+         stop_scene_sound(g);
+      if (g->ttl)
+         --g->ttl;
+      return;
+   }
+   if (paused)
+      return;
+   resume_controls(g);
+   g->sim->now++;
+   g->sim->effectTick++;
+   g->sim->time += DT;
+   if (g->opts.characters)
+   {
+      if (g->opts.frames && g->sim->now >= (unsigned)g->opts.frames)
+         fw_game_exit(game, 0);
+      return;
+   }
+   if (g->ttl)
+      g->ttl--;
+   if (g->sim->leave)
+   {
+      if (g->opts.shared && g->guest)
+      {
+         fw_game_exit(game, OPEN_HOME);
+         return;
+      }
+      close_net(g);
+      g->sim->m = (Match){0};
+      lobby(g);
+      go(g, HOME);
+      g->sim->leave = false;
+      g->sim->oldphase = 0;
+   }
+   if (g->sim->menu == OPTIONS)
+      g->sim->style = OPTIONS;
+   else if (g->sim->style == OPTIONS)
+   {
+      if (!g->watching)
+         preferences(g, true);
+      g->sim->style = 0;
+   }
+   g->teleports = 0;
+   receive(g);
+   if (fw_game_quitting(game))
+      return;
+   if (!loading(g))
+      advance_round(g);
+   else if (!g->guest)
+      advance_loading(g);
+   if (loading(g))
+   {
+      transmit(g);
+      if (g->opts.frames && g->sim->now >= (unsigned)g->opts.frames)
+         fw_game_exit(game, 0);
+      return;
+   }
+   Player *local = self(g);
    if (!g->guest && g->sim->group.value)
       sync_actors(g);
    int phase = g->sim->m.phase;

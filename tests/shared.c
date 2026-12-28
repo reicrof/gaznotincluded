@@ -10,11 +10,40 @@ static bool (*initialize)(fw_game_t *);
 static void (*frame)(fw_game_t *, fw_frame_info_t);
 static void (*update)(fw_game_t *, bool);
 
+static bool hold_load, wrong_map;
 static void check_motion(fw_game_t *game, bool paused)
 {
-   update(game, paused);
    App *g = game->state;
+   // Make one client slow or incompatible only at the guest admission check.
+   int assets = g->charactersReady;
+   if (hold_load)
+      g->charactersReady = 0;
+   if (wrong_map)
+      g->mapRevision ^= 1;
+   update(game, paused);
+   if (wrong_map)
+      g->mapRevision ^= 1;
+   g->charactersReady = assets;
    const Simulation *s = g->sim;
+   static unsigned pending, cancelled;
+   if (loading(g))
+   {
+      if (s->m.ticks || s->m.clock != 3600 || playing(g) || s->menu == GAME)
+      {
+         fprintf(stderr, "Round advanced while waiting for a guest\n");
+         fw_game_exit(game, 3);
+      }
+      if (s->flow.load.required == 6 && s->flow.load.loaded == 2 && pending != s->m.run)
+      {
+         pending = s->m.run;
+         printf("LOADING %u waiting for slot 2\n", pending);
+      }
+   }
+   if (g->connected && s->m.phase == LOBBY && s->m.loadFailure && cancelled != s->m.run)
+   {
+      cancelled = s->m.run;
+      printf("CANCELLED %u\n", cancelled);
+   }
    if (paused || !g->connected || !playing(g) || s->m.run != 1 || s->m.ticks < 30)
       return;
    static int ticks, samples, between;
@@ -64,6 +93,10 @@ static void poll_key(fw_game_t *game)
    remove(command);
    if (key == 'q')
       fw_game_exit(game, 0);
+   else if (key == 'h')
+      hold_load = !hold_load;
+   else if (key == 'x')
+      wrong_map = !wrong_map;
    else if (!fw_game_tap_key(game, key == 'p' ? FW_KEY_P : key == 's' ? FW_KEY_S :
                               key == 'c' ? FW_KEY_ESCAPE : key == 'r' ? FW_KEY_RETURN : FW_KEY_F12))
       fw_game_exit(game, 2);

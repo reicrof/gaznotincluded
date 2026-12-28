@@ -114,7 +114,16 @@ def check(work, stack):
     tap("r")
     wait(lambda: "READY player 1" in log("host"), "first ready vote")
     assert all("PLAY 1" not in log(role) for role in clients)
+    def release_load(run):
+        for role in clients:
+            wait(lambda: f"LOADING {run} waiting for slot 2" in log(role), role + " loading")
+        time.sleep(.3)
+        assert all(f"PLAY {run} " not in log(role) for role in clients)
+        tap("h", "guest")
+
+    tap("h", "guest")
     tap("r", "guest")
+    release_load(1)
     for slot, role in enumerate(clients, 1):
         wait(lambda: f"STEADY player {slot}" in log(role), role + " stationary reload")
         assert f"PLAY 1 player {slot}" in log(role)
@@ -163,8 +172,12 @@ def check(work, stack):
             author.call("undo")
         table = 2.6 - run * .5
         author.call("edit", moved(author.data, "Table_5", table))
+        if run == 1:
+            tap("h", "guest")
         finish(choice)
         phase("play")
+        if run == 1:
+            release_load(run + 1)
         hashes = set()
         for role in clients:
             pattern = rf"PLAY {run + 1} player (\d+) frame (\d+) lamp 1.25 table {table:.2f} map ([0-9a-f]+)"
@@ -176,6 +189,39 @@ def check(work, stack):
         assert path.read_bytes() == (author.data if choice == "s" else original)
     print("PASS shared F12, cancel, invalid map rollback, repeated play without saving, save and play, connected clients")
 
+    # Reject a guest's mismatched map after activation, then retry in the same
+    # room. A failed load cannot publish gameplay or reuse the previous votes.
+    advance("play", "f")
+    phase("edit")
+    tap("x", "guest")
+    finish("p")
+    phase("play")
+    for role in clients:
+        wait(lambda: "CANCELLED 5" in log(role), role + " failed load")
+        assert "PLAY 5 " not in log(role)
+    assert "Map load failed" in log("server")
+    tap("x", "guest")
+    for role in clients:
+        tap("r", role)
+    for role in clients:
+        wait(lambda: "PLAY 6 " in log(role), role + " retry")
+    print("PASS stalled guest at normal and F12 starts, map mismatch and retry")
+
+    # A disconnect after the first acknowledgement must release the room.
+    advance("play", "f")
+    phase("edit")
+    tap("h", "guest")
+    finish("p")
+    phase("play")
+    wait(lambda: "LOADING 7 waiting for slot 2" in log("host"), "second guest pending")
+    departing = running.pop("guest")
+    tap("q", "guest")
+    assert departing.wait(timeout=15) == 0
+    wait(lambda: "CANCELLED 7" in log("host"), "cancel on departure")
+    assert "Player disconnected (player 03)" in log("host") and "PLAY 7 " not in log("host")
+    tap("r")
+    wait(lambda: "PLAY 8 " in log("host"), "remaining player retry")
+    print("PASS disconnect during loading and fresh single-player vote")
 
 with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
     work = Path(tmp)

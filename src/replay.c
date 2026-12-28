@@ -204,6 +204,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    const Match *m = &s->m;
    const Authority *a = &s->host;
    h = fw_players_hash(&s->players, h);
+   h = fw_match_flow_hash(&s->flow, h);
    MIX(a->lastRun);
    for (int i = 1; i < MAXP; i++)
    {
@@ -252,6 +253,8 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(s->leave);
    h = command_hash(h, &s->local);
    MIX(m->run);
+   MIX(m->loadFailure);
+   MIX(m->failedSlot);
    MIX(m->ticks);
    MIX(m->phase);
    MIX(m->wave);

@@ -44,6 +44,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "include/fieldwork/network.h",
         "include/fieldwork/players.h",
         "include/fieldwork/lobby.h",
+        "include/fieldwork/match_flow.h",
         "include/fieldwork/nullability.h",
         "include/fieldwork/match_replay.h",
         "include/fieldwork/fw_volume.glsl",

@@ -5,7 +5,7 @@
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
 #include <fieldwork/network.h>
-#include <fieldwork/lobby.h>
+#include <fieldwork/match_flow.h>
 #if !FW_GAME_MANAGED_MATCHES
 #error "Rebuild the Fieldwork SDK with managed match support"
 #endif
@@ -299,6 +299,7 @@ typedef struct
    int phase, wave, waves, count, level, clock, power, balance, upgrades, debug, bots, invulnerable, freeze;
    uint16_t deposits, purchases;
    uint8_t lastBuyer, lastItem, shotPages;
+   uint8_t loadFailure, failedSlot; // Lobby only, retained across lost snapshots.
    Quad bike;
    Player player[MAXP];
    Robot enemy[ENEMIES];
@@ -527,7 +528,7 @@ typedef struct
    GuestActions actions[MAXP];
    GuestRobotActions robots[ENEMIES];
    uint64_t seq, lastFrame, sceneSince;
-   unsigned arrived, requestId;
+   unsigned arrived, requestId, loadReplyTick;
    Requests outgoing;
    ScenePage pages[SCENE_PAGES];
    int blend, propBlend, lootBlend[LOOT_PAGES], lastRole, lastAvatar;
@@ -687,6 +688,7 @@ _Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
 typedef struct
 {
    fw_players_t players;
+   fw_match_flow_t flow;
    Authority host;
    PowerGrid grid;
    uint64_t effectTick;
@@ -864,7 +866,9 @@ extern const fw_game_map_ops_t lodge_maps;
 bool lodge_decode(App *g, LodgeMap *map, const void *bytes, size_t size);
 void maintain_session(fw_game_t *game, bool restarted);
 bool build_round(App *g, fw_alloc_t *level);
-void publish_round(App *g);
+void load_round(App *g);
+void advance_loading(App *g);
+void report_load_failure(App *g);
 bool build_world(App *g, fw_alloc_t *level);
 void replay_capture(fw_game_t *game, void *root);
 void replay_restored(fw_game_t *game, void *root);
@@ -920,9 +924,13 @@ static inline bool ready_votes(const App *g)
 {
    return (!g->guest || g->connected) && crew_lobby(g, false).policy == FW_LOBBY_ALL_READY;
 }
+static inline bool loading(const App *g)
+{
+   return g->sim->flow.stage == FW_MATCH_STAGE_LOADING || g->sim->flow.stage == FW_MATCH_STAGE_CANCELLED;
+}
 static inline bool playing(const App *g)
 {
-   return g->sim->m.phase >= PREP && g->sim->m.phase <= BREAK;
+   return !loading(g) && g->sim->m.phase >= PREP && g->sim->m.phase <= BREAK;
 }
 static inline Player *self(App *g)
 {
