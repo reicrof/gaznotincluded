@@ -22,7 +22,7 @@ enum { HEALTH, WEAPON, ACTION }; // Original three FWMATCH1 words, in file order
 
 fw_match_version_t match_version(const App *g)
 {
-   return (fw_match_version_t){.game = 0x4752454e, .release = 9, .map = g->mapRevision, .schema = 1};
+   return (fw_match_version_t){.game = 0x4752454e, .release = 10, .map = g->mapRevision, .schema = 1};
 }
 
 fw_match_version_t match_resume(const fw_game_t *game)
@@ -297,6 +297,7 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
    sample_cues(g, out);
    const fw_surface_history_t *marks = &g->sim->tracks.marks;
    // A match must have a world record on every tick, including pristine ground.
+   _Static_assert(sizeof *marks <= sizeof out->world, "Ground history exceeds the public match budget");
    out->world_bytes = fw_surface_write(marks, out->world, sizeof out->world);
    if (!out->world_bytes)
       out->failed = true;
@@ -548,6 +549,27 @@ static void restore_camera(App *g, unsigned i, const fw_match_pose_t *hand, cons
        .hands = {.leftPunch = hand->score & 1, .release = hand->roll, .toss = p->throwTime}};
 }
 
+// Release 9 wrapped at 4096. Rotate only wrapped records into chronological
+// order, then let the same strict decoder validate the entire journal.
+static bool read_old_tracks(fw_surface_history_t *out, const fw_match_frame_t *frame)
+{
+   enum { LIMIT = 4096, STRIDE = sizeof(fw_surface_mark_t) };
+   uint8_t ordered[4 + LIMIT * STRIDE];
+   uint32_t serial, count = LIMIT;
+   if (!frame->world || frame->world_bytes < 4 || frame->world_bytes > sizeof ordered)
+      return false;
+   memcpy(&serial, frame->world, 4);
+   if (serial <= LIMIT)
+      return fw_surface_read(out, frame->world, frame->world_bytes, PRINT_TYPES);
+   if (frame->world_bytes != sizeof ordered)
+      return false;
+   unsigned first = (serial % LIMIT) * STRIDE, tail = LIMIT * STRIDE - first;
+   memcpy(ordered, &count, 4);
+   memcpy(ordered + 4, frame->world + 4 + first, tail);
+   memcpy(ordered + 4 + tail, frame->world + 4, first);
+   return fw_surface_read(out, ordered, sizeof ordered, PRINT_TYPES);
+}
+
 // Reconstruct only render inputs, from scratch on every seek. No host
 // update or speculative guest movement runs here. Falls use a private scene.
 static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_t *scene)
@@ -578,7 +600,10 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       build_lodge(g, count);
    if (frame->world_bytes)
    {
-      if (!fw_surface_read(&s->tracks.marks, frame->world, frame->world_bytes, PRINT_TYPES))
+      bool loaded = viewer->info->version.release == 9
+                        ? read_old_tracks(&s->tracks.marks, frame)
+                        : fw_surface_read(&s->tracks.marks, frame->world, frame->world_bytes, PRINT_TYPES);
+      if (!loaded)
          return false;
    }
    else
@@ -932,7 +957,7 @@ bool review_file(App *g)
    }
    else if (!strcmp(request, "latest"))
       request = NULL;
-   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1, 2, 3, 4, 5, 6, 7, 8}, 8);
+   return fw_game_match_review(g->game, request, match_version(g), (uint64_t[]){1, 2, 3, 4, 5, 6, 7, 8, 9}, 9);
 }
 
 static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, fw_match_scene_t *out)

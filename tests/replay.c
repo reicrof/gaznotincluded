@@ -640,7 +640,7 @@ static void compare_effects(App *g, fw_match_view_t view)
    view.frame = &f;
    view.mode = FW_MATCH_EYES;
    view.target = CREW;
-   REQUIRE(view.info->version.release == 9);
+   REQUIRE(view.info->version.release == 10);
    for (int pass = 0; pass < 2; ++pass)
    {
       REQUIRE(match_render().prepare(g->game, &view, &out));
@@ -715,6 +715,38 @@ static void compare_effects(App *g, fw_match_view_t view)
    f.pose_count = sample.count;
    REQUIRE(match_render().prepare(g->game, &view, &out));
    REQUIRE(active_effects(scene, FX_TRACER) == COUNT(s->fx));
+   // A completely full journal must fit alongside the maximum pose count.
+   fw_surface_history_t *tracks = &s->tracks.marks;
+   fw_surface_mark_t mark = tracks->marks[0];
+   for (unsigned i = 0; i < FW_SURFACE_MARKS; ++i)
+   {
+      mark.pressure = 1 + i % 255;
+      tracks->marks[i] = mark;
+   }
+   tracks->serial = FW_SURFACE_MARKS + 1;
+   sample = (fw_match_sample_t){0};
+   gren_match_sample(&host, &sample);
+   REQUIRE(!sample.failed && sample.count == FW_MATCH_POSES && sample.world_bytes == sizeof *tracks);
+   f.world_bytes = sample.world_bytes;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   REQUIRE(!memcmp(&scene->sim->tracks.marks, tracks, sizeof *tracks));
+
+   // Simulate the first overwrite in a release 9 file. The old slot zero
+   // belongs at the end. The same bytes are truncated for a new recording.
+   fw_match_info_t legacy = *view.info;
+   legacy.version.release = 9;
+   uint32_t serial = 4097;
+   memcpy(sample.world, &serial, 4);
+   f.world_bytes = 4 + 4096 * sizeof mark;
+   REQUIRE(!match_render().prepare(g->game, &view, &out));
+   view.info = &legacy;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   const fw_surface_history_t *old = &scene->sim->tracks.marks;
+   REQUIRE(old->serial == 4096 && !memcmp(old->marks, tracks->marks + 1, 4095 * sizeof mark));
+   REQUIRE(!memcmp(old->marks + 4095, tracks->marks, sizeof mark));
+   view.info = original.info;
+   f.world_bytes = sample.world_bytes;
+   memcpy(sample.world, &tracks->serial, 4);
    sample.poses[sample.count-1].attributes[1] = FX_COUNT;
    REQUIRE(!match_render().prepare(g->game, &view, &out));
    REQUIRE(match_render().prepare(g->game, &original, &out));

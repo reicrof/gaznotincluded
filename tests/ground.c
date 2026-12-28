@@ -7,6 +7,7 @@ static void (*advance)(fw_game_t *, bool);
 static unsigned frames, uploads, updates;
 static Uint64 startTime, previousTime, samples[90];
 static fw_surface_history_t busy;
+enum { START_TICK = 4096 }; // Keep even the oldest contact within the 90-second recovery window.
 static const char *mode;
 #define CHECK(e)                                                           \
    do                                                                      \
@@ -42,13 +43,24 @@ static void track_sample(fw_game_t *game, bool paused)
       s->lodge.coverDepth = .21f;
    fw_surface_layer_t l = ground_layer(s);
    fw_surface_history_t *h = &s->tracks.marks;
-   if (!strcmp(mode, "busy"))
+   bool cluster = !strncmp(mode, "cluster", 7);
+   if (!strcmp(mode, "busy") || cluster)
    {
       // Full ring with staggered ages, like a long co-op game. Keep the
       // synthetic clock in the draw fixture, away from game/replay time.
       for (unsigned i = 0; i < FW_SURFACE_MARKS; i++)
       {
-         l.tick = i;
+         l.tick = (i * START_TICK) / FW_SURFACE_MARKS;
+         if (cluster)
+         {
+            // Concentrate a full journal on a patch of roughly two metres.
+            V p = v(3.15f + .001f*((i*31)%2380), l.center.y, 24.4f + .001f*((i*113)%2160));
+            if (i%2)
+               CHECK(fw_surface_stamp(&busy, &l, SOLE, p, i*.3f, .9f));
+            else
+               CHECK(fw_surface_stroke(&busy, &l, TREAD, p, add(p,v(0,0,-.2f)), 0, .75f, .26f));
+            continue;
+         }
          float x = (int)((i * 397) % 850) * .1f - 42.5f;
          float z = 18.f + (i * 191 % 245) * .1f;
          V p = v(x,l.center.y, (i % 2 ? 1 : -1) * z);
@@ -84,7 +96,7 @@ static fw_camera_t angle(const fw_game_t *game, float alpha)
       return (fw_camera_t){.eye = {4.47f,1.02f,31.6f}, .yaw = -.08f, .pitch = -.22f, .vertical_fov = .99f};
    if (!strcmp(mode, "low"))
       return (fw_camera_t){.eye = {3.18f,.47f,28.47f}, .yaw = .265f, .pitch = -.245f, .vertical_fov = .92f};
-   if (!strncmp(mode, "wide", 4))
+   if (!strncmp(mode, "wide", 4) || !strncmp(mode, "cluster", 7))
       return (fw_camera_t){.eye = {4, 1.44, 29}, .pitch = -.31f, .vertical_fov = 1.09f};
    return (fw_camera_t){.eye = {4, 1.18, 29}, .pitch = -.672f, .vertical_fov = 1.03f};
 }
@@ -102,7 +114,18 @@ static void ground_scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          fw_surface_layer_t *layer = fw_alloc_push_struct(ctx->frame, fw_surface_layer_t);
          *layer = scene->layers[0];
          layer->history = &busy;
-         layer->tick = FW_SURFACE_MARKS + frames;
+         layer->tick = START_TICK + frames;
+         if (!strcmp(mode, "clusterdrive"))
+         {
+            // Force eviction and changing wheel grooves on every frame.
+            for (int i = 0; i < 4; i++)
+            {
+               V p = v(3.75f + (i%2)*.94f, layer->center.y, 41.5f - .2f*frames + 1.5f*(i/2));
+               if (p.z < 18)
+                  p.z += 30;
+               CHECK(fw_surface_stroke(&busy, layer, TREAD, p, add(p,v(0,0,-.2f)), 0, .83f, 1.785714f*frames));
+            }
+         }
          scene->layers = layer;
       }
    }
@@ -138,6 +161,10 @@ static void finish(fw_game_t *game, fw_frame_info_t info)
          printf("Worker walk ended at z %.2f with %u boot contacts\n", self(g)->pos.z, soles);
          CHECK(soles >= 7 && self(g)->pos.z < 26);
       }
+      if (!strcmp(mode, "clusterdrive"))
+         CHECK(busy.serial > FW_SURFACE_MARKS && updates >= 90);
+      else if (!strcmp(mode, "busy") || !strcmp(mode, "cluster"))
+         CHECK(busy.serial == FW_SURFACE_MARKS);
       qsort(samples, 90, sizeof *samples, compare_time);
       CHECK(strstr(mode, "bare") ? !updates : updates && uploads == updates * 16384);
       printf(

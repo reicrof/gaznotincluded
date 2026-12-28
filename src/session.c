@@ -1433,22 +1433,27 @@ static bool check_wire(App *g)
    // A truncated datagram cannot advance the ring. Filling a hole
    // out of order must preserve the more recent contact.
    fw_surface_history_t *tracks = &g->sim->tracks.marks;
-   for (unsigned i = 0; i < 3; ++i)
+   // Repeat after wrap. Repair the oldest live slot, then send the
+   // preceding (stale) slot which must not replace the newest contact.
+   const unsigned ends[] = {2, 2, 1, FW_SURFACE_MARKS + 2, 3, 2};
+   for (unsigned i = 0; i < COUNT(ends); ++i)
    {
       Wire w = {{msg.data, sizeof msg.data, 0, false}, false};
       number(&w, TRACK_PACKET, 1);
       number(&w, m.run, 4);
       number(&w, 101, 4);
-      number(&w, i == 2 ? 1 : 2, 4);
+      number(&w, ends[i], 4);
       number(&w, 1, 1);
       fw_surface_mark_t mark = {.tick = m.ticks, .ax = -17, .bx = -17, .pressure = 200,
-                                .brush = i == 2 ? SOLE : TREAD};
+                                .brush = i == 2 || i > 3 ? SOLE : TREAD};
       track_mark(&w, &mark);
       msg.size = w.stream.pos - (i == 0);
       receive_objects(g, &msg);
-      VERIFY(tracks->serial == (i ? 2u : 0u));
+      VERIFY(tracks->serial == (i >= 3 ? ends[3] : i ? 2u : 0u));
+      if (i == 2)
+         VERIFY(tracks->marks[0].ax == -17 && tracks->marks[0].pressure && tracks->marks[1].brush == TREAD);
    }
-   VERIFY(tracks->marks[0].ax == -17 && tracks->marks[0].pressure && tracks->marks[1].brush == TREAD);
+   VERIFY(!tracks->marks[0].pressure && tracks->marks[1].brush == TREAD && tracks->marks[2].pressure);
    tracks->serial = 0;
    Round rounds[SHOTS_PER_PAGE];
    for (int j = 0; j < SHOTS_PER_PAGE; ++j)
