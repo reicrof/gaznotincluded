@@ -29,7 +29,7 @@ static void check_motion(fw_game_t *game, bool paused)
       fw_game_exit(game, 3);
       return;
    }
-   if (s->me == 1 && ((ticks == 5 && !fw_game_tap(game, FIRE_GUN)) ||
+   if (g->input.me == 1 && ((ticks == 5 && !fw_game_tap(game, FIRE_GUN)) ||
                       (ticks == 30 && !fw_game_tap(game, RELOAD_GUN))))
       fw_game_exit(game, 3);
    const Player *raw = &s->m.player[1];
@@ -47,7 +47,7 @@ static void check_motion(fw_game_t *game, bool paused)
    }
    else if (samples && between >= 10)
    {
-      printf("STEADY player %d reload %d interpolated ticks\n", s->me, between);
+      printf("STEADY player %d reload %d interpolated ticks\n", g->input.me, between);
       between = 0;
    }
 }
@@ -94,15 +94,15 @@ static void playing_frame(fw_game_t *game, fw_frame_info_t info)
    if (!ready && g->connected && s->m.phase == LOBBY && self(g)->ready)
    {
       ready = true;
-      printf("READY player %d\n", s->me);
+      printf("READY player %d\n", g->input.me);
    }
    if (g->connected && s->now > 1 && g->mp.lastFrame && last != s->m.run &&
-       (!s->m.run || (playing(g) && s->pawn[s->me].value && s->menu == GAME)))
+       (!s->m.run || (playing(g) && s->pawn[g->input.me].value && g->input.menu == GAME)))
    {
       last = s->m.run;
       printf("PLAY %u player %d frame %" PRIu64 " lamp %.2f table %.2f map %016" PRIx64 "\n",
-              last, s->me, g->mp.lastFrame, g->lighting.map.lamps[0].position.x,
-              s->furn[5].pos.x, g->mapRevision);
+              last, g->input.me, g->mp.lastFrame, g->lighting.map.lamps[0].position.x,
+              g->level->furn[5].pos.x, g->mapRevision);
    }
    poll_key(game);
    SDL_Delay(5);

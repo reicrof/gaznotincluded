@@ -1,5 +1,15 @@
 #include "character_internal.h"
 
+unsigned character_joints(const App *g, int avatar)
+{
+   return (unsigned)avatar < (unsigned)g->charactersReady ? fw_rig_joint_count(g->actors[avatar].rig) : 0;
+}
+
+const fw_ragdoll_rig_t *character_rig(const App *g, int avatar)
+{
+   return (unsigned)avatar < (unsigned)g->charactersReady ? g->actors[avatar].physics : NULL;
+}
+
 // Keep frame-owned palettes and transforms together, one batch per distinct mesh.
 typedef struct ActorBatch
 {
@@ -139,20 +149,21 @@ static V fit_grips(const Character *c, const CharacterRig *a, const fw_pose_t *p
 // The existing downed-player position is the replicated revive target.
 void remove_survivor(App *g, int i)
 {
-   fw_ragdoll_release(g->sim->downed + i, g->reg);
+   fw_ragdoll_release(g->level->downed + i, g->reg);
    g->sim->recovery[i] = 0;
+   g->sim->bodies[i] = (fw_ragdoll_snapshot_t){0};
 }
 
 void release_survivor(App *g, int i, V from)
 {
-   if (g->guest || !g->authorityRig || !g->sim->world)
+   if (g->guest || !g->authorityRig || !g->level->world)
       return;
    Simulation *s = g->sim;
    const Player *p = s->m.player + i;
    const CharacterRig *a = g->authorityRig;
    if ((unsigned)p->avatar >= AVATARS)
       return;
-   fw_ragdoll_actor_t *actor = s->downed + i;
+   fw_ragdoll_actor_t *actor = g->level->downed + i;
    if (actor->count)
    {
       remove_survivor(g, i);
@@ -164,7 +175,7 @@ void release_survivor(App *g, int i, V from)
    fw_pose_t *pose = fw_layers_evaluate(layers, c.body, g->game->frame);
    fw_ragdoll_spawn_t spawn = {.rig = a[p->avatar].physics, .pose = pose,
                               .fallback_velocity = flat(fw_entity_velocity(g->reg, s->pawn[i]))};
-   if (fw_ragdoll_activate(actor, s->world, g->reg, ENTITY_LIMB, 2, &spawn))
+   if (fw_ragdoll_activate(actor, g->level->world, g->reg, ENTITY_LIMB, 2, &spawn))
    {
       V push = add(mul(unit(flat(sub(p->pos, from))), 22), up(4));
       fw_body_push(body(g, actor->bodies[1]), push, add(p->pos, up(.35f)));
@@ -177,9 +188,17 @@ void sync_survivors(App *g)
    Simulation *s = g->sim;
    for (int i = 0; i < MAXP; ++i)
    {
-      const fw_ragdoll_actor_t *actor = s->downed + i;
+      const fw_ragdoll_actor_t *actor = g->level->downed + i;
       if (!actor->count)
          continue;
+      // Sample the solved actor once at physics publication, including on
+      // dedicated hosts. The viewer has no limb handles or live registry.
+      if (!fw_ragdoll_snapshot(&s->bodies[i], actor, g->reg, 1))
+      {
+         fprintf(stderr, "Could not record survivor %d at tick %u\n", i, s->m.ticks);
+         fw_game_exit(g->game, 1);
+         return;
+      }
       Player *p = s->m.player + i;
       if (!p->in || p->hp)
       {
@@ -248,12 +267,13 @@ void skin_character(Models *m, const Character *c, RobotPose *mounts)
 {
    const CharacterRig *a = m->g->actors + c->avatar;
    fw_pose_t *pose = solve_character(a, c, m->frame);
-   if (c->player && m->g->sim->downed[c->index].count)
+   if (c->player && (m->g->reviewLevel ? m->g->sim->bodies[c->index].count : m->g->level->downed[c->index].count))
    {
       const Simulation *s = m->g->sim;
       fw_model_instance_t body;
-      fw_pose_t *physical = fw_ragdoll_actor_pose(s->downed + c->index, a->physics, m->g->reg,
-                                                  m->alpha, m->frame, &body);
+      fw_pose_t *physical = m->g->reviewLevel ?
+          fw_ragdoll_snapshot_pose(s->bodies + c->index, a->physics, m->frame, &body) :
+          fw_ragdoll_actor_pose(m->g->level->downed + c->index, a->physics, m->g->reg, m->alpha, m->frame, &body);
       if (physical)
       {
          if (c->player->hp)

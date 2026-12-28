@@ -55,7 +55,7 @@ static void preview_editor(fw_game_t *game, const fw_view_t *view);
 static void check_owners(const App *g, const fw_scene_draw_t *scene)
 {
    const Simulation *s = g->sim;
-   REQUIRE(s->lodge.doors == 2 + (step - 1) / 4 && s->m.power == (step - 1) % 4);
+   REQUIRE(g->level->lodge.doors == 2 + (step - 1) / 4 && s->m.power == (step - 1) % 4);
    REQUIRE(!scene->rigid[0].entities);
    bool props[PROPS] = {0}, players[MAXP] = {0}, robots[ENEMIES] = {0};
    bool atv = false, gun = false, core = false, drone = false;
@@ -95,7 +95,7 @@ static void check_owners(const App *g, const fw_scene_draw_t *scene)
          const LodgeProp *prop = fw_component_read(g->reg, id, furniture);
          if (prop)
          {
-            REQUIRE(s->furn[prop->slot].id.value == id.value && (prop->kind == LOG) == !batch);
+            REQUIRE(g->level->furn[prop->slot].id.value == id.value && (prop->kind == LOG) == !batch);
             props[prop->slot] = true;
          }
          REQUIRE(fw_entity_lookup(g->reg, id).object);
@@ -116,7 +116,8 @@ static void next_scene(App *g)
 {
    if (step == 12)
    {
-      puts("Live draw IDs passed for three lodge layouts and four grid stages");
+      if (!strcmp(mode, "entities"))
+         puts("Live draw IDs passed for three lodge layouts and four grid stages");
       fw_game_exit(g->game, 0);
       return;
    }
@@ -124,7 +125,8 @@ static void next_scene(App *g)
    {
       lobby(g);
       Match *m = &g->sim->m;
-      int count = 3 + step / 4 * 3;
+      static const int sizes[] = {1, 4, 10};
+      int count = !strcmp(mode, "layout") ? sizes[step / 4] : 3 + step / 4 * 3;
       for (int i = 1; i < count; ++i)
          m->player[i] = (Player){.joined = 1, .in = 1, .avatar = i % 3, .role = SUPPORT};
       start(g);
@@ -135,6 +137,8 @@ static void next_scene(App *g)
       sync_actors(g);
    }
    grid_set_stage(g, step++ % 4);
+   if (!strcmp(mode, "layout"))
+      fw_renderer_capture_next(g->game->renderer, true);
 }
 
 
@@ -180,7 +184,7 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    }
    // Offline F12 suspends the game's presented callback. Dispatch controls
    // between builds so the editor has one full frame to apply each click.
-   if (!g->opts.characters && g->sim->menu != WARDROBE)
+   if (!g->opts.characters && g->input.menu != WARDROBE)
    {
       intensity = 0;
       unsigned lamps = 0, banks = 0;
@@ -805,7 +809,7 @@ static void hands_overlay(fw_game_t *game, const fw_view_t *view, const fw_scene
    if (g->sim->now < 8)
       return;
    REQUIRE(out->first_person && out->model_batch_count == 1);
-   Id player = g->sim->pawn[g->sim->me];
+   Id player = g->sim->pawn[g->input.me];
    REQUIRE(player.value && out->models->pick_entities && out->models->pick_entities[0].value == player.value);
    for (unsigned i = 0; i < out->parts.count; ++i)
    {
@@ -863,8 +867,22 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    Lighting *l = &g->lighting;
    if (g->sim->now < 8)
       return;
-   if (!strcmp(mode, "entities"))
+   if (!strcmp(mode, "layout") || !strcmp(mode, "entities"))
    {
+      if (step && !strcmp(mode, "layout"))
+      {
+         const Match *m = &g->sim->m;
+         REQUIRE(g->level->lodge.doors == 2 + (step - 1) / 4 && m->power == (step - 1) % 4);
+         char path[4096];
+         int n = snprintf(path, sizeof path, "%s/lodge-%d-%d.rgba", getenv("GREN_EDITOR_ROOT"), m->count, m->power);
+         REQUIRE(n > 0 && (size_t)n < sizeof path);
+         size_t bytes = (size_t)info.width * info.height * 4;
+         fw_alloc_tmp_t tmp = fw_alloc_tmp_begin(game->frame);
+         void *pixels = fw_alloc_push(game->frame, bytes);
+         REQUIRE(pixels && fw_renderer_read_capture(game->renderer, info.width, info.height, pixels, bytes));
+         REQUIRE(SDL_SaveFile(path, pixels, bytes));
+         fw_alloc_tmp_end(&tmp);
+      }
       next_scene(g);
       return;
    }

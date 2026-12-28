@@ -128,9 +128,9 @@ void guest_acoustics(App *g, bool active)
       return;
    g->acousticScope = fw_alloc_tmp_begin(g->game->level);
    g->acousticWorld = fw_physics_create(g->game->level);
-   for (int i = 0; i < g->sim->lodge.ns; i++)
+   for (int i = 0; i < g->level->lodge.ns; i++)
    {
-      Wall w = g->sim->lodge.solid[i];
+      Wall w = g->level->lodge.solid[i];
       fw_physics_box(g->acousticWorld, w.p, w.sz, w.tilt, false);
    }
    fw_audio_configure_occlusion(g->audio, g->acousticWorld, NULL);
@@ -231,7 +231,7 @@ static void step_sound(App *g, App *scene, int id, V pos, int player)
       if (g->reviewAudio.active)
          return;
    }
-   if (player == scene->sim->me && !scene->thirdPerson)
+   if (player == scene->input.me && !scene->thirdPerson)
       local_sound(g, id);
    else
       world_sound(g, id, pos);

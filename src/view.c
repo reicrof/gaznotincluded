@@ -30,7 +30,6 @@ bool media(App *g)
       fprintf(stderr, "Audio unavailable or incomplete: %s\n", fw_audio_error());
    return true;
 }
-
 // Both live play and review dispatch the original contact, before the
 // surface normal is consumed or a muzzle is moved to the first-person gun.
 V present_effect(App *g, Effect e, unsigned elapsed)
@@ -77,19 +76,19 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
    Player *p = self(g);
    if (g->opts.characters)
       return (fw_camera_t){.eye = {0, 1.15, 3.4}, .pitch = -.14, .vertical_fov = .88};
-   if (g->sim->menu == WARDROBE && !g->lighting.open)
+   if (g->input.menu == WARDROBE && !g->lighting.open)
    {
       float aspect = fw_game_viewport(game).aspect;
       return (fw_camera_t){.eye = {0, 50, 8}, .ortho_height = fmaxf(5.4, 8.85f / fmaxf(.5, aspect))};
    }
-   if (!g->sim->m.phase && g->sim->menu == ROOM)
+   if (!g->sim->m.phase && g->input.menu == ROOM)
       return (fw_camera_t){.eye = {-1.25, 1.39, 2.7}, .yaw = -1.09, .pitch = -.108, .vertical_fov = 1.06};
    if (!g->sim->m.phase)
       return (fw_camera_t){
           .eye = {3, 6.6, 32}, .yaw = -.47 + .04 * sinf(g->sim->time * .13), .pitch = .042, .vertical_fov = 1.055};
    // Interpolate guest translation between fixed ticks. Keep look input
    // immediate and never feed the interpolated position back to prediction.
-   Player shown = display_player(g, g->sim->me, alpha);
+   Player shown = display_player(g, g->input.me, alpha);
    // Aim through the same angles used by weapons(), including guest input
    // quantization and the limits on a passenger's firing arc.
    return (fw_camera_t){
@@ -285,10 +284,10 @@ static const float *preview_pose(const fw_map_asset_t *map, fw_authored_id_t id)
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
-   bool timeline = g->rewindEnabled && g->lighting.open && g->sim->world;
+   bool timeline = g->rewindEnabled && g->lighting.open && g->level->world;
    const Match *m = &g->sim->m;
    fw_alloc_t *f = ctx->frame;
-   const Lodge *l = &g->sim->lodge;
+   const Lodge *l = &g->level->lodge;
    Models models = {
        .g = g, .scene = scene, .frame = f, .alpha = ctx->alpha, .capacity = 2200, .poses = fw_alloc_push_struct_array(f, Pose3, 2200)};
    Stage stage = {
@@ -304,7 +303,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    scene->local_shadow_resolution = 256;
    scene->local_shadow_interval = 2;
    scene->shadow_distance = 35;
-   if (g->opts.characters || (g->sim->menu == WARDROBE && !g->lighting.open))
+   if (g->opts.characters || (g->input.menu == WARDROBE && !g->lighting.open))
    {
       env->ambient = v(.57, .61, .68);
       env->atmosphere_tint = v(.14, .28, .31);
@@ -352,7 +351,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    }
    for (int i = 0; i < PROPS; i++)
    {
-      const Furniture *o = g->sim->furn + i;
+      const Furniture *o = g->level->furn + i;
       models.owner = o->id;
       Pose p = display_prop(g, i, ctx->alpha);
       // F12 can translate a body on the current tick without publishing
@@ -414,10 +413,10 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
            .y = mul(cross(across, nose), 1.2f),
            .z = mul(nose, 2.25f)});
    models.owner = (Id){0};
-   if (!m->phase && g->sim->menu == ROOM)
+   if (!m->phase && g->input.menu == ROOM)
    {
-      if (g->sim->local.avatar < g->charactersReady)
-         survivor(&models, 0, v(-4.38, .012, 2.59), 1.60f + .045f * sinf(g->sim->time * .7), 1.95, NULL, g->sim->local.avatar);
+      if (g->input.local.avatar < g->charactersReady)
+         survivor(&models, 0, v(-4.38, .012, 2.59), 1.60f + .045f * sinf(g->sim->time * .7), 1.95, NULL, g->input.local.avatar);
       lamp(s, v(-2.7, 2, 1.3), v(1, .8, .6), 1.75, 4);
    }
    if (m->phase)
@@ -445,7 +444,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
                 .volumetric = true,
                 .cast_shadows = true};
          }
-         if (!timeline && !g->thirdPerson && i == g->sim->me)
+         if (!timeline && !g->thirdPerson && i == g->input.me)
             continue;
          models.owner = g->sim->pawn[i];
          V pos = timeline && p->hp && !p->seat ? fw_entity_position(g->reg, models.owner) : p->pos;

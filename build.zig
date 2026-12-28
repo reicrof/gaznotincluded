@@ -1,9 +1,10 @@
 const std = @import("std");
 const Build = std.Build;
 const Path = Build.LazyPath;
+const world_build = @import("tools/world_build.zig");
 const Optimize = std.builtin.OptimizeMode;
 
-const Engine = struct { source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step };
+const Engine = struct { source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step, draw: *Build.Step, test_draw: *Build.Step, world: world_build.Output };
 
 fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
     const source: Path = .{ .cwd_relative = b.pathFromRoot(repo) };
@@ -20,7 +21,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         sdk.setCwd(source);
         sdk.has_side_effects = true;
         const prefix = sdk.addOutputDirectoryArg("fieldwork");
-        return .{ .source = source, .sdk = prefix.path(b, "engine"), .check = &sdk.step, .analyze = analyze };
+        return withWorld(b, source, prefix.path(b, "engine"), &sdk.step, analyze, optimize);
     }
     const sdk: Path = if (prebuilt) |prefix|
         .{ .cwd_relative = b.pathFromRoot(prefix) }
@@ -41,6 +42,11 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "include/fieldwork/features.h",
         "include/fieldwork/map_file.h",
         "include/fieldwork/replay.h",
+        "include/fieldwork/replay_contract.h",
+        "tools/world_codegen.py",
+        "tools/replay_contract.py",
+        "tools/zig/world_generate.zig",
+        "tools/zig/reflect_common.zig",
         "include/fieldwork/network.h",
         "include/fieldwork/players.h",
         "include/fieldwork/lobby.h",
@@ -63,7 +69,16 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
             break;
         };
     }
-    return .{ .source = source, .sdk = sdk, .check = check, .analyze = analyze };
+    return withWorld(b, source, sdk, check, analyze, optimize);
+}
+
+fn withWorld(b: *Build, source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step, optimize: Optimize) Engine {
+    const translate = world_build.translate(b, b.path("src/grenville.h"), b.graph.host, optimize);
+    translate.addIncludePath(sdk.path(b, "include"));
+    translate.step.dependOn(check);
+    const world = world_build.generate(b, sdk.path(b, "tools"), translate, "Simulation");
+    b.step("world-schema", "Generate the replay schema").dependOn(&b.addInstallFile(world.report, "world.schema").step);
+    return .{ .source = source, .sdk = sdk, .check = check, .analyze = analyze, .draw = b.step("verify-draw", "Audit presentation objects"), .test_draw = b.step("verify-test-draw", "Audit verification presentation objects"), .world = world };
 }
 
 fn groundMist(b: *Build, engine: Engine) *Build.Step {
@@ -124,6 +139,10 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testi
     const driver = std.mem.startsWith(u8, path, "tests/");
     if (driver) m.addIncludePath(b.path("src"));
     m.addIncludePath(engine.sdk.path(b, "include"));
+    if (std.mem.endsWith(u8, path, "review.c") or std.mem.endsWith(u8, path, "contract.c") or std.mem.eql(u8, path, "tests/replay.c") or std.mem.eql(u8, path, "src/checks.c")) {
+        m.addIncludePath(engine.world.include);
+    }
+    if (testing) m.addCMacro("FW_VERIFY_WORLD", "1");
     if (testing and !driver) {
         m.addCMacro("fw_game_run_on_display", "test_run_on_display");
         m.addCMacro("fw_window_capture", "test_window_capture");
@@ -139,6 +158,8 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, path: []const u8, testi
         _ = run.addDepFileOutputArg("analysis.d");
         if (driver) run.addPrefixedDirectoryArg("-I", b.path("src"));
         run.addPrefixedDirectoryArg("-I", engine.sdk.path(b, "include"));
+        if (std.mem.endsWith(u8, path, "review.c") or std.mem.endsWith(u8, path, "contract.c") or std.mem.eql(u8, path, "tests/replay.c") or std.mem.eql(u8, path, "src/checks.c"))
+            run.addPrefixedDirectoryArg("-I", engine.world.include);
         run.addArgs(flags);
         run.addFileArg(b.path(path));
         run.setName(b.fmt("Analyze {s}", .{path}));
@@ -167,7 +188,15 @@ fn gameCode(b: *Build, engine: Engine, optimize: Optimize, testing: bool) []cons
         }
     }.less);
     const objects = b.allocator.alloc(Path, sources.items.len) catch @panic("OOM");
-    for (sources.items, 0..) |path, i| objects[i] = object(b, engine, optimize, path, testing);
+    const draw = b.addSystemCommand(&.{ "python3", "-B" });
+    draw.addFileArg(engine.sdk.path(b, "tools/audit_world.py"));
+    draw.addArg("--presentation");
+    for (sources.items, 0..) |path, i| {
+        objects[i] = object(b, engine, optimize, path, testing);
+        for ([_][]const u8{ "src/view.c", "src/motion.c", "src/atmosphere.c", "src/characters.c" }) |name|
+            if (std.mem.eql(u8, path, name)) draw.addFileArg(objects[i]);
+    }
+    (if (testing) engine.test_draw else engine.draw).dependOn(&draw.step);
     return objects;
 }
 
@@ -305,12 +334,15 @@ pub fn build(b: *Build) void {
     tests.dependOn(&launch(b, &.{"--defense"}).step);
 
     const audit = b.addSystemCommand(&.{ "python3", "-B" });
-    audit.addFileArg(engine.source.path(b, "tools/audit_world.py"));
+    audit.addFileArg(engine.sdk.path(b, "tools/audit_world.py"));
+    audit.addArg("--game");
     for (game) |obj| audit.addFileArg(obj);
     audit.setName("Check checkpoint ownership");
     tests.dependOn(&audit.step);
+    tests.dependOn(engine.draw);
 
-    const driver = executable(b, engine, optimize, gameCode(b, engine, optimize, true), true);
+    const verified = gameCode(b, engine, optimize, true);
+    const driver = executable(b, engine, optimize, verified, true);
     const installed_driver = b.addInstallArtifact(driver, .{});
     for ([_][]const u8{ "editor", "replay" }) |suite| {
         const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });
@@ -333,6 +365,41 @@ pub fn build(b: *Build) void {
     recording.step.dependOn(&installed_driver.step);
     recording.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
     b.step("test-recording", "Verify host recording, recovery and match review over loopback").dependOn(&recording.step);
+
+    const probe_world = module(b, optimize);
+    probe_world.addObjectFile(object(b, engine, optimize, "tests/contract.c", false));
+    const contract_exe = link(b, engine, probe_world, "replay_contract");
+    const smoke = b.addSystemCommand(&.{ "python3", "-B" });
+    smoke.addFileArg(engine.sdk.path(b, "tools/replay_contract.py"));
+    smoke.addArg("--schema");
+    smoke.addFileArg(engine.world.report);
+    smoke.addArgs(&.{ "--report", b.getInstallPath(.prefix, "world-test.json"), "--case", "world" });
+    smoke.addArtifactArg(contract_exe);
+    b.step("test-world", "Check relocation, schema and retained history").dependOn(&smoke.step);
+    const contract = b.addSystemCommand(&.{ "python3", "-B" });
+    contract.addFileArg(engine.sdk.path(b, "tools/replay_contract.py"));
+    contract.addArg("--schema");
+    contract.addFileArg(engine.world.report);
+    if (b.option([]const u8, "world-baseline", "Previous generated world.schema")) |path| {
+        contract.addArg("--baseline");
+        contract.addFileArg(.{ .cwd_relative = path });
+    }
+    contract.addArgs(&.{ "--report", b.getInstallPath(.prefix, "replay-contract.json"), "--case", "world" });
+    contract.addArtifactArg(contract_exe);
+    contract.addArgs(&.{ "--case", "solo" });
+    contract.addFileArg(b.path("tests/replay.py"));
+    contract.addArgs(&.{ "--case", "hosted" });
+    contract.addFileArg(b.path("tests/recording.py"));
+    contract.addArgs(&.{ "--require", "world", "solo", "hosted" });
+    contract.addArg("--objects");
+    for (verified) |obj| contract.addFileArg(obj);
+    // The contract runner changes into a temporary directory for each case.
+    contract.setEnvironmentVariable("GRENVILLE_BIN", b.pathFromRoot(b.getInstallPath(.bin, "")));
+    contract.step.dependOn(install);
+    contract.step.dependOn(&installed_driver.step);
+    contract.step.dependOn(&audit.step);
+    contract.step.dependOn(engine.test_draw);
+    b.step("test-replay-contract", "Verify ownership, relocation, continuation, solo and hosted review").dependOn(&contract.step);
 
     const coop = b.addSystemCommand(&.{ "python3", "-B", "tests/coop.py" });
     coop.step.dependOn(install);

@@ -105,7 +105,7 @@ void guest_actions_tick(App *g, bool sameRun)
       fw_net_animation_timer(&a->charge, p->charge, .7f, FW_NET_TIMER_ELAPSED);
       fw_net_animation_timer(&a->toss, p->throwTime, .7f, FW_NET_TIMER_ELAPSED);
       fw_net_animation_timer(&a->flash, p->flash, .65f, FW_NET_TIMER_REMAINING);
-      if (i != g->sim->me)
+      if (i != g->input.me)
          fw_net_animation_timer(&a->recoil, p->kick, .15f, FW_NET_TIMER_REMAINING);
    }
    const Match *m = &g->sim->m;
@@ -150,7 +150,7 @@ Player display_player(const App *g, int slot, float alpha)
    if (g->mp.previous.valid)
    {
       GuestPose prev = g->mp.previous.player[slot];
-      if (slot == g->sim->me)
+      if (slot == g->input.me)
          p.pos = fw_net_lerp_position(prev.pos, p.pos, alpha, .8f);
       else
       {
@@ -201,7 +201,7 @@ static void smooth_others(App *g)
       for (int i = 0; i < MAXP; i++)
       {
          Player *a = &g->sim->m.player[i], *b = &mp->target.player[i];
-         if (i == g->sim->me || !a->in)
+         if (i == g->input.me || !a->in)
             continue;
          GuestPose next = blend_actor(mp->previous.player[i], (GuestPose){b->pos, b->yaw, b->pitch}, t);
          a->pos = next.pos;
@@ -239,9 +239,9 @@ static float clip_step(float distance, float gap, float step)
 // against the static lodge, allowing the player to slide along a wall.
 static void stride(App *g, V *p, V step)
 {
-   for (int i = 0; i < g->sim->lodge.ns; i++)
+   for (int i = 0; i < g->level->lodge.ns; i++)
    {
-      Wall w = g->sim->lodge.solid[i];
+      Wall w = g->level->lodge.solid[i];
       V d = sub(*p, w.p);
       if (w.tilt || fabsf(d.y) >= .84f + w.sz.y * .5f)
          continue;
@@ -268,7 +268,7 @@ static Player replay(App *g, fw_net_prediction_window_t window)
 {
    Multiplayer *mp = &g->mp;
    Prediction *pr = &mp->prediction;
-   Player p = mp->target.player[g->sim->me];
+   Player p = mp->target.player[g->input.me];
    if (!p.hp || p.seat)
       return p;
    bool grounded = pr->grounded;
@@ -337,7 +337,7 @@ void reconcile(App *g, uint64_t ack, bool snap)
    fw_net_prediction_window_t window = pending_inputs(mp);
    if (!snap && !window.valid)
    {
-      p->pos = mp->target.player[g->sim->me].pos;
+      p->pos = mp->target.player[g->input.me].pos;
       snap = true;
    }
    if (snap)

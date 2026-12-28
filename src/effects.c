@@ -334,7 +334,9 @@ void ambient_tick(App *g, unsigned age)
               .color = {.21, .265, .36},
               .flags = FW_PARTICLE_ALPHA});
    }
-   float wind = gust(g->sim->time);
+   // Use the spawn tick on both paths. Subtracting a seek offset from
+   // accumulated float time changes the wind and the particle velocities.
+   float wind = gust(g->sim->now * DT);
    // Wind-blown snow outside the roof perimeter. The ground shader handles drifting mist.
    for (unsigned i = 0; i < 4; i++)
    {
@@ -417,7 +419,7 @@ void ambient_tick(App *g, unsigned age)
    for (int i = 0; i < FIELDS; i++)
    {
       const Field *f = m->area + i;
-      const FieldTail *tail = g->tails + i;
+      const FieldTail *tail = g->sim->tails + i;
       V at = f->pos;
       int type = f->type;
       if (age && tail->type && age > m->ticks - tail->ended)

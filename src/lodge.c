@@ -598,12 +598,12 @@ bool lighting_save_map(Lighting *l)
 
 void build_lodge(App *g, int count)
 {
-   Lodge *l = &g->sim->lodge;
+   Lodge *l = &g->level->lodge;
    *l = g->map->layouts[count <= 3 ? 0 : count <= 6 ? 1 : 2];
-   memcpy(g->sim->furn, g->map->props, sizeof g->sim->furn);
+   memcpy(g->level->furn, g->map->props, sizeof g->level->furn);
    for (int i = 0; i < PROPS; ++i)
    {
-      const Furniture *f = &g->sim->furn[i];
+      const Furniture *f = &g->level->furn[i];
       g->sim->m.prop[i] = (Pose){f->pos, {0, sinf(f->yaw / 2), 0, cosf(f->yaw / 2)}};
    }
    // Test racks appear only in the debug equipment room.

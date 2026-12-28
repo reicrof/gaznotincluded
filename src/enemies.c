@@ -103,7 +103,7 @@ static void strike(App *g, Robot *r)
       Hit h = cast(g, origin, forward(r->yaw), 2.2f, 0, -1);
       if (h.what == PROP)
       {
-         fw_body_t *b = body(g, g->sim->furn[h.index].id);
+         fw_body_t *b = body(g, g->level->furn[h.index].id);
          fw_body_push(b, mul(forward(r->yaw), 2.25f * fw_body_mass(b)), h.point);
       }
       cue(g, h.what ? h.point : add(flat(end), up(.12f)), origin, FX_SPARK, S_SLAM);

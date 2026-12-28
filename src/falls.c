@@ -56,11 +56,11 @@ void frag_impulse(App *g, V origin)
 {
    Simulation *s = g->sim;
    fw_radial_impulse_t blast = frag_field(origin);
-   fw_physics_radial_impulse(s->world, blast);
+   fw_physics_radial_impulse(g->level->world, blast);
    // Furniture uses unit density. The articulated limbs use authored densities.
    blast.category_mask = CONTACT_FURNITURE;
    blast.strength = .8f;
-   fw_physics_radial_impulse(s->world, blast);
+   fw_physics_radial_impulse(g->level->world, blast);
    for (int i = 0; i < FALLS; ++i)
       if (s->falls[i].serial && s->m.ticks - s->falls[i].tick < FALL_TICKS)
       {
@@ -151,7 +151,7 @@ void fall_shot(App *g, V from, V to)
    fw_body_t *hit = NULL;
    for (int i = 0; i < MAXP; ++i)
    {
-      const fw_ragdoll_actor_t *a = g->sim->downed + i;
+      const fw_ragdoll_actor_t *a = g->level->downed + i;
       for (unsigned j = 0; j < a->count; ++j)
       {
          fw_body_t *b = body(g, a->bodies[j]);
@@ -195,7 +195,7 @@ void fall_props(App *g)
       return;
    for (int i = 0; i < PROPS; ++i)
    {
-      const Furniture *f = s->furn + i;
+      const Furniture *f = g->level->furn + i;
       V from = fw_entity_pose(g->reg, f->id, 0).position;
       V motion = sub(s->m.prop[i].pos, from);
       if (dot(motion, motion) < 4 * DT * DT)
@@ -227,32 +227,22 @@ static void apply_impacts(App *g)
    }
 }
 
-static int fall_slot(const App *g)
+// Slot selection must agree with a headless recorder. The local solver
+// can put bodies to sleep, but only recorded ticks determine expiry.
+static int fall_slot(const Simulation *s)
 {
-   const Simulation *s = g->sim;
    for (int i = 0; i < FALLS; i++)
       if (!s->falls[i].serial || s->m.ticks - s->falls[i].tick >= FALL_TICKS)
          return i;
-
-   // Only query the solver if the pool is full. Keep moving bodies visible.
-   int pick = -1;
-   for (int i = 0; i < FALLS; i++)
-   {
-      const RobotFall *f = s->falls + i;
-      if ((pick < 0 || s->m.ticks - f->tick > s->m.ticks - s->falls[pick].tick) &&
-          g->fallen.serial[i] == f->serial &&
-          fw_ragdoll_sleeping(g->fallen.scene, g->fallen.id[i]))
-         pick = i;
-   }
-   return pick;
+   return -1;
 }
 
 void record_fall(App *g, int slot, V hit, V impulse)
 {
-   int pick = fall_slot(g);
+   Simulation *s = g->sim;
+   int pick = fall_slot(s);
    if (pick < 0)
       return;
-   Simulation *s = g->sim;
    const Robot *r = s->m.enemy + slot;
    const Gait *a = s->gait + MAXP + slot;
    if (!++s->fallSerial)
@@ -369,7 +359,7 @@ void tick_falls(App *g)
    }
    if (!r->scene)
    {
-      r->scene = lodge_scene(&g->sim->lodge);
+      r->scene = lodge_scene(&g->level->lodge);
       if (!r->scene)
          return;
    }

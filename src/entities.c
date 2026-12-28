@@ -147,7 +147,7 @@ bool guest_entities(App *g)
          return false;
       for (int i = 0; i < PROPS; ++i)
       {
-         Furniture *f = s->furn + i;
+         Furniture *f = g->level->furn + i;
          f->id = fw_entity_register_in(g->reg, s->group, f, ENTITY_FURNITURE);
          if (!f->id.value || !lodge_bind_prop(g, i, f->id))
             return false;
@@ -195,7 +195,7 @@ void sync_actors(App *g)
             continue;
          links->active = p->in;
          links->vehicle = p->seat ? s->atv : (Id){0};
-         links->carried = p->hold ? s->furn[p->hold - 1].id : (Id){0};
+         links->carried = p->hold ? g->level->furn[p->hold - 1].id : (Id){0};
       }
    for (int i = 0; i < ENEMIES; ++i)
    {

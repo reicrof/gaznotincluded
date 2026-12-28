@@ -13,6 +13,7 @@ bool check_fall_isolation(App *host)
    fw_alloc_t *frame = host->game->frame;
    fw_alloc_tmp_t tmp = fw_alloc_tmp_begin(frame);
    App *g = fw_alloc_push_struct(frame, App);
+   g->level = host->level;
    g->sim = host->sim;
    g->game = host->game;
    g->actors = fw_alloc_push_struct_array(frame, CharacterRig, ACTORS);
@@ -340,7 +341,7 @@ static bool check_blast_cover(App *g)
    clear_falls(g);
    memset(s->falls, 0, sizeof s->falls);
    memset(s->impacts, 0, sizeof s->impacts);
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, 1.5f, -6.8f}, .sz = {3, 3, .1f}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, 1.5f, -6.8f}, .sz = {3, 3, .1f}};
    V at[] = {{1, 1.1f, -8}, {3.1f, 1.1f, -8}, {0, 1.1f, -5.6f}, {-5, 1.1f, -8}};
    V before[COUNT(at)], after[COUNT(at)];
    for (int i = 0; i < COUNT(at); ++i)
@@ -473,7 +474,8 @@ static bool check_reactions(App *g)
 bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
 {
    App *g = fw_alloc_push_struct(frame, App);
-   Simulation *s = g->sim = fw_alloc_push_struct(frame, Simulation);
+   g->level = fw_alloc_push_struct(frame, Level);
+   Simulation *s = g->sim = &g->level->sim;
    fw_game_t game = {.frame = frame, .state = g};
    g->game = &game;
    g->charactersReady = ACTORS;
@@ -482,10 +484,10 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
    if (!check_shin_push(g, frame) || !check_descent(g, frame, FW_EDITOR_RAGDOLL_STAIRS) ||
        !check_descent(g, frame, FW_EDITOR_RAGDOLL_SLOPE) || !check_studio_timeline(g, frame) || !check_releases(g, frame))
       return false;
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, -.5f, 0}, .sz = {100, 1, 100}};
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, .1f, .6f}, .sz = {7, .2f, .5f}};
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, .2f, 1.1f}, .sz = {7, .4f, .5f}};
-   s->lodge.solid[s->lodge.ns++] = (Wall){.p = {0, 1, 2}, .sz = {7, 2, .2f}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, -.5f, 0}, .sz = {100, 1, 100}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, .1f, .6f}, .sz = {7, .2f, .5f}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, .2f, 1.1f}, .sz = {7, .4f, .5f}};
+   g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, 1, 2}, .sz = {7, 2, .2f}};
    s->m.ticks = 71;
    s->time = s->m.ticks * DT;
    fw_scene_draw_t scene = {0};
@@ -545,6 +547,10 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
          ok = fw_ragdoll_joint(g->fallen.scene, g->fallen.id[i], j, &state) &&
               len(sub(state.a, state.b)) < .04f;
       }
+   // A local solver may already have sleeping bodies. A headless host
+   // has none. Both must retain the same unexpired release records.
+   record_fall(g, 0, mounts[0].visor, up(12));
+   ok = ok && s->fallSerial == FALLS;
    // Seeking before the deaths clears all instances. The records can be
    // reused to rebuild the same slots, and expire independently of AI.
    s->m.ticks = 70;

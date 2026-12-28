@@ -4,7 +4,7 @@ static void name_player(App *g, int i)
 {
    char name[FW_PLAYER_NAME];
    snprintf(name, sizeof name, "%02d %s", i + 1, faces[g->sim->m.player[i].avatar]);
-   fw_player_set_name(&g->sim->players, i, name);
+   fw_player_set_name(&g->input.players, i, name);
 }
 
 void lobby(App *g)
@@ -13,23 +13,23 @@ void lobby(App *g)
    memset(g->sim->round, 0, sizeof g->sim->round);
    g->sim->lastSpawn = 0;
    fw_decals_clear(g->game->level);
-   fw_players_clear_bots(&g->sim->players);
+   fw_players_clear_bots(&g->input.players);
    Player old[MAXP];
    Match *m = &g->sim->m;
    memcpy(old, m->player, sizeof old);
    unsigned id = m->run;
    // The viewer replays the recorded control seat, regardless of its own display.
    bool controlOnly = g->opts.hostViewer ? !old[0].joined : dedicated(g);
-   *m = (Match){.waves = g->sim->local.waves, .run = id, .debug = m->debug};
+   *m = (Match){.waves = g->input.local.waves, .run = id, .debug = m->debug};
    for (int i = 0; i < MAXP; i++)
    {
-      const fw_player_t *player = fw_player_at(&g->sim->players.roster, i);
+      const fw_player_t *player = fw_player_at(&g->input.players.roster, i);
       if ((!i && controlOnly) || !player || (player->flags & FW_PLAYER_RESERVED))
          continue;
-      bool local = player->id == g->sim->players.local;
+      bool local = player->id == g->input.players.local;
       m->player[i] = (Player){.in = 1, .joined = 1,
-          .role = local ? g->sim->local.role : old[i].role,
-          .avatar = local ? g->sim->local.avatar : old[i].avatar};
+          .role = local ? g->input.local.role : old[i].role,
+          .avatar = local ? g->input.local.avatar : old[i].avatar};
       name_player(g, i);
    }
    update_lock(g);
@@ -93,7 +93,7 @@ bool arrive(App *g, int i, bool returning)
          *p = previous;
          return false;
       }
-      g->teleports |= 1u << i;
+      g->sim->teleports |= 1u << i;
       gren_mark(g, MARK_SPAWN, CREW + i, p->generation, p->pos);
       memset(g->mp.pages, 0, sizeof g->mp.pages);
    }
@@ -110,7 +110,7 @@ bool build_round(App *g, fw_alloc_t *level)
    int remaining = m->debug ? m->bots : 0;
    while (remaining-- > 0)
    {
-      const fw_player_t *bot = fw_players_add_bot(&g->sim->players, NULL);
+      const fw_player_t *bot = fw_players_add_bot(&g->input.players, NULL);
       if (!bot)
          break;
       roster[bot->slot] = (Player){.bot = 1, .in = 1, .joined = 1, .role = SUPPORT, .avatar = bot->slot};
@@ -118,7 +118,7 @@ bool build_round(App *g, fw_alloc_t *level)
    *m = (Match){
        .phase = PREP, .waves = m->waves, .debug = m->debug, .run = m->run + 1, .clock = 3600, .bike.pos = {0, .56, 21}};
    g->sim->lastSpawn = 0;
-   memset(g->sim->host.continuous, 0, sizeof g->sim->host.continuous);
+   memset(g->input.host.continuous, 0, sizeof g->input.host.continuous);
    memset(g->sim->round, 0, sizeof g->sim->round);
    memset(g->sim->fx, 0, sizeof g->sim->fx);
    fw_decals_clear(level);
@@ -258,7 +258,7 @@ static void player_tick(App *g, int i)
       if (contacts.items[j].normal.y > .62f && !p->jump && (c->actions & JUMP))
       {
          cue(g, p->pos, p->pos, 0, S_JUMP);
-         speed.y = sqrtf(-2 * fw_physics_gravity(g->sim->world).y);
+         speed.y = sqrtf(-2 * fw_physics_gravity(g->level->world).y);
          p->jump = .25;
       }
    fw_entity_set_velocity(g->reg, g->sim->pawn[i], speed);
@@ -342,8 +342,8 @@ static void companion(App *g, int i)
 static void debug_command(App *g)
 {
    Match *m = &g->sim->m;
-   int action = g->sim->debugCmd;
-   g->sim->debugCmd = 0;
+   int action = g->input.debugCmd;
+   g->input.debugCmd = 0;
    if (!m->debug || !playing(g))
       return;
    switch (action)
@@ -375,7 +375,7 @@ fw_lobby_status_t crew_lobby(const App *g, bool start_requested)
    fw_lobby_t room = {0};
    for (int i = 0; i < MAXP; ++i)
    {
-      const fw_player_t *player = fw_player_at(&s->players.roster, i);
+      const fw_player_t *player = fw_player_at(&g->input.players.roster, i);
       if (!player)
          continue;
       const Player *p = &s->m.player[i];
@@ -385,7 +385,7 @@ fw_lobby_status_t crew_lobby(const App *g, bool start_requested)
       else if (p->ready)
          room.ready[i] = player->id;
    }
-   return fw_lobby_evaluate(&room, &s->players, start_requested);
+   return fw_lobby_evaluate(&room, &g->input.players, start_requested);
 }
 
 static bool crew_ready(App *g, bool results)
@@ -422,7 +422,7 @@ void simulate(App *g)
             }
          }
       m->waves = clamp(h->waves, 1, 20);
-      int room = fw_players_available(&g->sim->players);
+      int room = fw_players_available(&g->input.players);
       if (h->actions & FREE)
          m->debug = !m->debug;
       int bots = m->debug ? clamp(m->bots + !!(h->actions & TOOL), 0, room) : 0;

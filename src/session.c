@@ -379,12 +379,12 @@ void close_net(App *g)
    g->announcedRoom[0] = 0;
    g->guest = false;
    g->connected = false;
-   fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_HOST);
-   const fw_player_t *local = fw_player_local(&g->sim->players);
-   g->sim->me = local ? local->slot : 0;
+   fw_players_init(&g->input.players, MAXP, FW_PLAYERS_HOST);
+   const fw_player_t *local = fw_player_local(&g->input.players);
+   g->input.me = local ? local->slot : 0;
    memset(&g->mp, 0, sizeof g->mp);
    g->mp.lastRole = g->mp.lastAvatar = -1;
-   g->sim->host = (Authority){0};
+   g->input.host = (Authority){0};
    memset(g->sim->cmd, 0, sizeof g->sim->cmd);
 }
 bool network(App *g)
@@ -425,7 +425,7 @@ bool network(App *g)
       return false;
    }
    if (g->guest)
-      fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_GUEST);
+      fw_players_init(&g->input.players, MAXP, FW_PLAYERS_GUEST);
    if (!o->shared && !fw_net_bind_game(g->game, g->net, match_version(g), gameplay_message))
       fprintf(stderr, "Could not bind session recording\n");
    return true;
@@ -448,7 +448,7 @@ void emit(App *g, Effect e, int except)
    number(&w, g->sim->m.run, 4);
    number(&w, g->sim->now, 4);
    visual(&w, &e);
-   fw_players_broadcast_datagram(g->net, &g->sim->players, except, data, w.stream.pos);
+   fw_players_broadcast_datagram(g->net, &g->input.players, except, data, w.stream.pos);
 }
 
 // Redundant datagrams allow for loss and reordering without putting any
@@ -517,7 +517,7 @@ static void send_objects(App *g)
          impact_event(&w, &index, &e);
       }
       if (!w.stream.bad)
-         fw_players_broadcast_datagram(g->net, &g->sim->players, -1, data, w.stream.pos);
+         fw_players_broadcast_datagram(g->net, &g->input.players, -1, data, w.stream.pos);
    }
    for (int page = 0; page < SCENE_PAGES; page++)
    {
@@ -542,7 +542,7 @@ static void send_objects(App *g)
       prev->tick = g->sim->now;
       prev->size = size;
       memcpy(prev->data, data + header, size);
-      fw_players_broadcast_datagram(g->net, &g->sim->players, -1, data, w.stream.pos);
+      fw_players_broadcast_datagram(g->net, &g->input.players, -1, data, w.stream.pos);
    }
 }
 
@@ -647,7 +647,7 @@ void transmit(App *g)
    bool sent = false;
    for (int i = 1; i < MAXP; i++)
    {
-      if (!fw_player_connected(&g->sim->players, i) || !receives_frame(&g->sim->m, i))
+      if (!fw_player_connected(&g->input.players, i) || !receives_frame(&g->sim->m, i))
          continue;
       float vy = 0;
       bool grounded = false;
@@ -660,7 +660,7 @@ void transmit(App *g)
       }
       uint8_t data[FW_NET_PAYLOAD];
       size_t n = pack_frame(&g->sim->m, i, vy, grounded, data);
-      if (n && fw_player_publish(g->net, &g->sim->players, i, g->sim->now, g->sim->host.input[i], data, n))
+      if (n && fw_player_publish(g->net, &g->input.players, i, g->sim->now, g->input.host.input[i], data, n))
          sent = true;
       else
          g->mp.rejected++;
@@ -695,10 +695,10 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
    if (g->opts.shared && next.run < g->sim->m.run)
       return;
    bool rebuild = next.run != g->sim->m.run || (next.phase == LOBBY) != (g->sim->m.phase == LOBBY);
-   bool change = rebuild || !g->connected || seat != g->sim->me;
+   bool change = rebuild || !g->connected || seat != g->input.me;
    if (change)
    {
-      if (!g->connected && g->sim->me > 0)
+      if (!g->connected && g->input.me > 0)
       {
          message(g, next.phase == WAVE ? "Reconnected. A teammate can revive you." : "Reconnected");
          if (next.phase >= PREP && next.phase < WIN)
@@ -722,7 +722,7 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
       mp->lastAvatar = mp->lastRole = -1;
       mp->propBlend = 0;
       memset(mp->lootBlend, 0, sizeof mp->lootBlend);
-      g->sim->local.actions = g->sim->local.buy = g->sim->local.slot = 0;
+      g->input.local.actions = g->input.local.buy = g->input.local.slot = 0;
    }
    if (g->sim->group.value)
       for (int i = 0; i < MAXP; i++)
@@ -822,7 +822,7 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
       }
    }
    grid_sync(g);
-   g->sim->me = seat;
+   g->input.me = seat;
    g->connected = true;
    mp->blend = SEND_INTERVAL;
    mp->prediction.vertical = vertical;
@@ -898,23 +898,23 @@ static void host_command(App *g, int i, fw_net_message_t *e)
       unsigned run = number(&w, 0, 4);
       Cmd c = {0};
       motion(&w, &c);
-      if (!fw_net_done(w.stream) || run != g->sim->m.run || !playing(g) || e->tick <= g->sim->host.input[i])
+      if (!fw_net_done(w.stream) || run != g->sim->m.run || !playing(g) || e->tick <= g->input.host.input[i])
          return;
-      g->sim->host.input[i] = e->tick;
-      g->sim->host.continuous[i] = c;
-      g->sim->host.heard[i] = g->sim->now;
+      g->input.host.input[i] = e->tick;
+      g->input.host.continuous[i] = c;
+      g->input.host.heard[i] = g->sim->now;
    }
    else if (e->kind == FW_NET_EVENT)
    {
       Request r = {0};
       request(&w, &r);
-      if (fw_net_done(w.stream) && current(g, r) && !enqueue(&g->sim->host.requests[i], r))
+      if (fw_net_done(w.stream) && current(g, r) && !enqueue(&g->input.host.requests[i], r))
          mp->rejected++;
    }
 }
 static void apply_command(App *g, int i)
 {
-   Authority *host = &g->sim->host;
+   Authority *host = &g->input.host;
    Cmd *c = &g->sim->cmd[i];
    if (playing(g))
    {
@@ -953,7 +953,7 @@ static void apply_command(App *g, int i)
 void update_lock(App *g)
 {
    if (g->net && !g->guest)
-      fw_players_lock(g->net, &g->sim->players, g->sim->m.phase >= WIN);
+      fw_players_lock(g->net, &g->input.players, g->sim->m.phase >= WIN);
 }
 // A seat can be assigned again after the transport releases its reservation.
 // Never award the new occupant credit for an earlier player's projectiles.
@@ -983,11 +983,11 @@ static void drop_player(App *g, int i, bool left)
 {
    Player *p = g->sim->m.player + i;
    g->sim->cmd[i] = (Cmd){0};
-   g->sim->host.requests[i] = (Requests){0};
-   g->sim->host.continuous[i] = (Cmd){0};
+   g->input.host.requests[i] = (Requests){0};
+   g->input.host.continuous[i] = (Cmd){0};
    g->mp.path[i] = FW_NET_PATH_NONE;
    if (left)
-      g->sim->host.input[i] = 0;
+      g->input.host.input[i] = 0;
    p->in = p->ready = p->hold = 0;
    p->load = p->charge = p->throwTime = 0;
    if (p->seat)
@@ -1006,6 +1006,8 @@ static void drop_player(App *g, int i, bool left)
    {
       detach_attacks(g, i);
       retire_player(g, i);
+      g->sim->cameras[i] = (CameraMotion){0};
+      g->sim->gait[i] = (Gait){0};
       *p = (Player){.generation = p->generation};
       update_lock(g);
    }
@@ -1014,7 +1016,7 @@ static void drop_player(App *g, int i, bool left)
 static void observe(App *g, int i)
 {
    Multiplayer *mp = &g->mp;
-   fw_net_stats_t s = fw_player_telemetry(g->net, &g->sim->players, i);
+   fw_net_stats_t s = fw_player_telemetry(g->net, &g->input.players, i);
    if (s.queued > mp->maxQueue)
       mp->maxQueue = s.queued;
    if (s.path != mp->path[i])
@@ -1054,16 +1056,16 @@ static void poll_session(App *g, bool editing)
    if (!g->net)
       return;
    Multiplayer *mp = &g->mp;
-   if (!g->guest && g->sim->host.lastRun != g->sim->m.run)
+   if (!g->guest && g->input.host.lastRun != g->sim->m.run)
    {
-      g->sim->host.lastRun = g->sim->m.run;
-      memset(g->sim->host.continuous, 0, sizeof g->sim->host.continuous);
+      g->input.host.lastRun = g->sim->m.run;
+      memset(g->input.host.continuous, 0, sizeof g->input.host.continuous);
       memset(mp->pages, 0, sizeof mp->pages);
    }
    fw_net_update(g->net);
    fw_net_message_t e;
    int i;
-   while (fw_players_poll(g->net, &g->sim->players, &e, &i))
+   while (fw_players_poll(g->net, &g->input.players, &e, &i))
    {
       // Consume stale traffic while the simulation is frozen. Roster events
       // still use the normal join, leave and reservation paths.
@@ -1076,7 +1078,7 @@ static void poll_session(App *g, bool editing)
          {
             case FW_NET_SNAPSHOT:
             {
-               const fw_player_t *local = fw_player_local(&g->sim->players);
+               const fw_player_t *local = fw_player_local(&g->input.players);
                if (local && local->slot < MAXP)
                   snapshot(g, &e, local->slot);
                break;
@@ -1088,10 +1090,10 @@ static void poll_session(App *g, bool editing)
                if (e.size == 1 && e.data[0] == ROOM_FULL)
                {
                   message(g, "Room is full or the game has ended");
-                  g->sim->leave = true;
+                  g->input.leave = true;
                }
                else if (e.size == 5 && e.data[0] == OPEN_SUPPLIES && g->connected && playing(g) &&
-                        g->sim->menu == GAME && self(g)->hp)
+                        g->input.menu == GAME && self(g)->hp)
                {
                   fw_net_buffer_t b = {e.data, e.size, 1};
                   if (fw_net_get(&b, 4) == g->sim->m.run)
@@ -1103,7 +1105,7 @@ static void poll_session(App *g, bool editing)
                g->connected = false;
                reset_guest_motion(mp);
                mp->outgoing = (Requests){0};
-               g->sim->local.actions = g->sim->local.buy = g->sim->local.slot = 0;
+               g->input.local.actions = g->input.local.buy = g->input.local.slot = 0;
                clear_controls(g, false);
                message(g, "Connection interrupted. Reconnecting...");
                break;
@@ -1130,7 +1132,7 @@ static void poll_session(App *g, bool editing)
          host_command(g, i, &e);
    }
    for (i = 0; i < MAXP; i++)
-      if (fw_player_connected(&g->sim->players, i))
+      if (fw_player_connected(&g->input.players, i))
       {
          if (!editing && !g->guest && g->sim->m.player[i].in)
             apply_command(g, i);
@@ -1185,20 +1187,20 @@ void maintain_session(fw_game_t *game, bool restarted)
 // Resolve USE once, with the aim on the ordered request. Only its owner opens the menu.
 void open_supplies(App *g, int i)
 {
-   const fw_player_t *local = fw_player_local(&g->sim->players);
+   const fw_player_t *local = fw_player_local(&g->input.players);
    if (local && i == (int)local->slot)
    {
-      if (g->sim->menu == GAME)
+      if (g->input.menu == GAME)
          go(g, SHOP);
       return;
    }
-   if (!g->net || !fw_player_connected(&g->sim->players, i))
+   if (!g->net || !fw_player_connected(&g->input.players, i))
       return;
    uint8_t data[5];
    fw_net_buffer_t b = {data, sizeof data};
    fw_net_put(&b, OPEN_SUPPLIES, 1);
    fw_net_put(&b, g->sim->m.run, 4);
-   if (!fw_player_send_event(g->net, &g->sim->players, i, data, b.pos))
+   if (!fw_player_send_event(g->net, &g->input.players, i, data, b.pos))
       g->mp.rejected++;
 }
 
@@ -1249,7 +1251,7 @@ void send_cmd(App *g, Cmd c)
          uint8_t data[64];
          Wire w = {{data, sizeof data, 0, false}, false};
          request(&w, &r);
-         if (w.stream.bad || !fw_players_send_host(g->net, &g->sim->players, data, w.stream.pos))
+         if (w.stream.bad || !fw_players_send_host(g->net, &g->input.players, data, w.stream.pos))
          {
             message(g, "Waiting for host");
             mp->rejected++;
@@ -1335,7 +1337,7 @@ static bool check_wire(App *g)
    VERIFY(!g->connected);
    msg.size++;
    snapshot(g, &msg, 1);
-   VERIFY(g->connected && g->sim->me == 1 && g->sim->m.player[9].avatar == 9);
+   VERIFY(g->connected && g->input.me == 1 && g->sim->m.player[9].avatar == 9);
    VERIFY(!g->sim->grid.powered && g->sim->m.powerTick == 64);
    VERIFY(g->sim->m.enemy[39].kind == DRONE && g->sim->m.enemy[39].target == MAXP - 1);
    VERIFY(
@@ -1514,7 +1516,7 @@ static bool check_wire(App *g)
    visual(&reader, &received);
    VERIFY(fw_net_done(reader.stream) && received.kind == FX_MOLOTOV && received.sound == S_MOLOTOV);
    VERIFY(received.a.z == mark.a.z && received.b.z == 1);
-   Requests *q = &g->sim->host.requests[1];
+   Requests *q = &g->input.host.requests[1];
    Request r = {.id = 1, .run = 7, .cmd = {.buy = FRAG}};
    VERIFY(enqueue(q, r) && !enqueue(q, r));
    r.id++;
@@ -1605,12 +1607,12 @@ static bool check_wire(App *g)
    // the previous game's queued actions. No human means no automatic start.
    g->guest = false;
    g->opts.shared = g->opts.host = g->opts.headless = true;
-   VERIFY(fw_players_init(&g->sim->players, MAXP, FW_PLAYERS_HOST));
+   VERIFY(fw_players_init(&g->input.players, MAXP, FW_PLAYERS_HOST));
    Match *room = &g->sim->m;
    room->player[0] = (Player){0};
    VERIFY(!crew_lobby(g, true).start);
-   g->sim->players.roster.slots[2] = (fw_player_t){.id = 3, .slot = 2};
-   g->sim->players.roster.slots[3] = (fw_player_t){.id = 4, .slot = 3};
+   g->input.players.roster.slots[2] = (fw_player_t){.id = 3, .slot = 2};
+   g->input.players.roster.slots[3] = (fw_player_t){.id = 4, .slot = 3};
    Request vote = {.run = room->run, .id = 1, .context = REQUEST_RESULTS, .cmd.actions = READY};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    request(&data, &vote);
@@ -1622,7 +1624,7 @@ static bool check_wire(App *g)
    g->sim->oldphase = room->phase;
    simulate(g);
    VERIFY(room->player[2].ready && room->phase == ENDED && !crew_lobby(g, false).start);
-   g->sim->players.roster.slots[3].flags = FW_PLAYER_RESERVED;
+   g->input.players.roster.slots[3].flags = FW_PLAYER_RESERVED;
    VERIFY(crew_lobby(g, false).start);
    room->phase = LOBBY;
    VERIFY(!current(g, vote));
@@ -1635,7 +1637,7 @@ static bool check_wire(App *g)
 }
 bool network_checks(const App *host)
 {
-   App *g = test_app();
+   App *g = test_app(host->game->frame);
    if (!g)
       return false;
    g->map = host->map;
@@ -1645,6 +1647,5 @@ bool network_checks(const App *host)
    bool ok = g->reg && grid_bind(g) && check_wire(g);
    if (g->reg)
       fw_entity_registry_close(g->reg);
-   free(g);
    return ok;
 }

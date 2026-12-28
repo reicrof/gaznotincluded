@@ -28,7 +28,7 @@ cp -R "$sdk"/assets/{ui,audio} "$game/assets/"
 
 (
     cd "$engine/vendor"
-    for file in picoquic/LICENSE opus/COPYING stb/LICENSE.txt ltc/LICENSE.txt pcg/LICENSE.txt \
+    for file in lzfse/LICENSE.txt picoquic/LICENSE opus/COPYING stb/LICENSE.txt ltc/LICENSE.txt pcg/LICENSE.txt \
         qu3e/LICENSE.txt recastnavigation/License.txt picoquic_mbedtls/{LICENSE,MBEDTLS-LICENSE}; do
         mkdir -p "$game/licenses/${file%/*}"
         cp "$file" "$game/licenses/$file"
