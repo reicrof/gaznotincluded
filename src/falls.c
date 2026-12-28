@@ -227,32 +227,22 @@ static void apply_impacts(App *g)
    }
 }
 
-static int fall_slot(const App *g)
+// Slot selection must agree with a headless recorder. The local solver
+// can put bodies to sleep, but only recorded ticks determine expiry.
+static int fall_slot(const Simulation *s)
 {
-   const Simulation *s = g->sim;
    for (int i = 0; i < FALLS; i++)
       if (!s->falls[i].serial || s->m.ticks - s->falls[i].tick >= FALL_TICKS)
          return i;
-
-   // Only query the solver if the pool is full. Keep moving bodies visible.
-   int pick = -1;
-   for (int i = 0; i < FALLS; i++)
-   {
-      const RobotFall *f = s->falls + i;
-      if ((pick < 0 || s->m.ticks - f->tick > s->m.ticks - s->falls[pick].tick) &&
-          g->fallen.serial[i] == f->serial &&
-          fw_ragdoll_sleeping(g->fallen.scene, g->fallen.id[i]))
-         pick = i;
-   }
-   return pick;
+   return -1;
 }
 
 void record_fall(App *g, int slot, V hit, V impulse)
 {
-   int pick = fall_slot(g);
+   Simulation *s = g->sim;
+   int pick = fall_slot(s);
    if (pick < 0)
       return;
-   Simulation *s = g->sim;
    const Robot *r = s->m.enemy + slot;
    const Gait *a = s->gait + MAXP + slot;
    if (!++s->fallSerial)

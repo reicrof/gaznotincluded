@@ -147,8 +147,10 @@ static void retained(unsigned players, unsigned ticks)
 
 int main(void)
 {
-   unsigned ticks = getenv("FW_CONTRACT_TICKS") ? atoi(getenv("FW_CONTRACT_TICKS")) : 321;
-   CHECK(ticks >= 2 && ticks <= 36000);
+   const char *value = getenv("FW_CONTRACT_TICKS");
+   char *end;
+   long ticks = strtol(value ? value : "321", &end, 10);
+   CHECK(!*end && ticks >= 2 && ticks <= 36000);
    ownership();
    retained(1, ticks);
    retained(MAXP, ticks);

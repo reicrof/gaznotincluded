@@ -400,7 +400,7 @@ The inspector uses each character’s soft stops and drives. Robot previews and 
 
 Each foot has a flat collider from heel to toe and a hinge that lets the ankle flex forward and back. Click a foot in **Select limb** mode to adjust its ankle. The inspector, fallen robots and downed survivors share the same thirteen bodies, six ball joints and six hinges.
 
-[falls.c](src/falls.c) manages up to 128 simultaneous falls for 3.5 seconds each, independent of the 40 live enemy slots. It gives expired slots priority, then reuses the oldest sleeping body. When all slots are busy, the kill still grants its score and core. Fallen robots have no gameplay ID. They cannot block shots, navigation or player movement. Drones keep their flight behavior.
+[falls.c](src/falls.c) manages up to 128 simultaneous falls for 3.5 seconds each, independent of the 40 live enemy slots. Slots expire by simulation tick so that a headless recorder and a rendered match keep the same falls. When all slots are busy, the next kill still grants its score and core without adding another body. Fallen robots have no gameplay ID. They cannot block shots, navigation or player movement. Drones keep their flight behavior.
 
 Frag grenades and bomb robots apply a four-metre radial impulse to newly killed robots, sleeping robots, downed survivors and furniture. The impulse falls off with distance, respects solid cover and accelerates each limb according to its mass. Furniture uses a lower peak impulse to account for its lighter colliders. A shot that reaches a fallen robot can wake it and kick the struck limb. In solo play or on a host rendering the robot scene, fast furniture can also wake a robot by sweeping across its centre. None of these reactions extend the fall lifetime.
 

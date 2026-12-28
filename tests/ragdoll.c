@@ -547,6 +547,10 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
          ok = fw_ragdoll_joint(g->fallen.scene, g->fallen.id[i], j, &state) &&
               len(sub(state.a, state.b)) < .04f;
       }
+   // A local solver may already have sleeping bodies. A headless host
+   // has none. Both must retain the same unexpired release records.
+   record_fall(g, 0, mounts[0].visor, up(12));
+   ok = ok && s->fallSerial == FALLS;
    // Seeking before the deaths clears all instances. The records can be
    // reused to rebuild the same slots, and expire independently of AI.
    s->m.ticks = 70;
