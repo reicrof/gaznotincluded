@@ -10,7 +10,8 @@ from offscreen import environment
 build = Path(os.environ.get("GRENVILLE_BIN", "zig-out/bin")).resolve()
 out = Path("build/ground").resolve()
 out.mkdir(exist_ok=True, parents=True)
-for mode in sys.argv[1:] or ("bare", "snow", "mud", "wide", "low", "busy", "cluster", "clusterdrive", "walk"):
+for mode in sys.argv[1:] or ("bare", "snow", "mud", "wide", "low", "busy", "cluster", "clusterdrive",
+                            "busyseek", "clusterseek", "walk"):
     with tempfile.TemporaryDirectory() as root:
         shot = out / (mode + ".png")
         env = dict(environment(root), GREN_GROUND_TEST=mode, GREN_GROUND_CAPTURE=str(shot))

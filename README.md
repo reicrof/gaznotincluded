@@ -138,7 +138,7 @@ In F12, select **Snowfield 01** under Geometry. In `grenville.surface`, set `cov
 - Survivors and grounded robots leave different prints. Landings press both boots into the surface, fast strides scuff the powder, and four suspension contacts cut tire tracks. Sliding bodies and ground impacts displace the same material. Smoke, snow spray and surface appearance stay cosmetic.
 - The host sends recent marks and refreshes older ranges for reconnects. Public match release 10 records up to 8,129 contacts. The viewer also reads the 4,096-contact ring in release 9 and earlier matches without ground records, given a compatible map. Private saves and recordings use new names because the simulation layout changed. Older private files remain untouched.
 
-See [ground.c](src/ground.c) for contact rules, materials and shape profiles. The Fieldwork SDK owns the journal, displacement, shadows and texture cache.
+See [ground.c](src/ground.c) for contact rules, materials and shape profiles. The Fieldwork SDK owns the journal, displacement, shadows and texture cache. After a seek or a sudden change of view, fresh nearby contacts appear first and older detail fills in over several frames. Movement uses the current simulation throughout.
 
 ## Weapons, supplies and transport
 
@@ -326,7 +326,7 @@ The macOS package is a command-line game folder, for example `dist/Grenville-mac
 
 ### Running and testing
 
-Run `zig build -j4 -Dfieldwork=../Fieldwork-Surfaces -Doptimize=ReleaseFast test-ground` to compare identical offscreen views. The test saves PNG files in `build/ground/`, reports 90 frames after 30 warm-up frames and keeps capture readback out of the measurements. The fixture lays down reproducible tracks. The `busy` case exercises a full ring with staggered ages. The `cluster` case concentrates 8,129 impressions in a patch about two metres across. The `clusterdrive` case adds four wheel segments per frame and evicts the oldest impressions throughout the measurement. To capture more views after building, run `python3 -B tests/ground.py deep wide-bare wide`.
+Run `zig build -j4 -Dfieldwork=../Fieldwork-Surfaces -Doptimize=ReleaseFast test-ground` to compare identical offscreen views. The test saves PNG files in `build/ground/`, reports 90 frames after 30 warm-up frames and keeps capture readback out of the measurements. The fixture lays down reproducible tracks. The `busy` case exercises a full ring with staggered ages. The `cluster` case concentrates 8,129 impressions in a patch about two metres across. The `clusterdrive` case adds four wheel segments per frame and evicts the oldest impressions throughout the measurement. The `busyseek` and `clusterseek` cases jump backwards during a rebuild and hold the clock still. They check that the mask settles and that uploads stop. The driver reports the first and slowest surface updates and how many frames the rebuild took. To capture more views after building, run `python3 -B tests/ground.py deep wide-bare wide`.
 
 The following targets work on both platforms.
 

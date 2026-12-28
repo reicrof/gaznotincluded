@@ -4,7 +4,9 @@
 // Same fixed simulation and camera in each pass. Populate the real ring with
 // reproducible curved tread and shoe samples so lighting comparisons line up.
 static void (*advance)(fw_game_t *, bool);
-static unsigned frames, uploads, updates;
+static unsigned frames, uploads, updates, restored, rebuilding;
+static Uint64 firstUpdate, longestUpdate;
+static bool seek, capturing;
 static Uint64 startTime, previousTime, samples[90];
 static fw_surface_history_t busy;
 enum { START_TICK = 4096 }; // Keep even the oldest contact within the 90-second recovery window.
@@ -44,7 +46,7 @@ static void track_sample(fw_game_t *game, bool paused)
    fw_surface_layer_t l = ground_layer(s);
    fw_surface_history_t *h = &s->tracks.marks;
    bool cluster = !strncmp(mode, "cluster", 7);
-   if (!strcmp(mode, "busy") || cluster)
+   if (!strncmp(mode, "busy", 4) || cluster)
    {
       // Full ring with staggered ages, like a long co-op game. Keep the
       // synthetic clock in the draw fixture, away from game/replay time.
@@ -96,7 +98,7 @@ static fw_camera_t angle(const fw_game_t *game, float alpha)
       return (fw_camera_t){.eye = {4.47f,1.02f,31.6f}, .yaw = -.08f, .pitch = -.22f, .vertical_fov = .99f};
    if (!strcmp(mode, "low"))
       return (fw_camera_t){.eye = {3.18f,.47f,28.47f}, .yaw = .265f, .pitch = -.245f, .vertical_fov = .92f};
-   if (!strncmp(mode, "wide", 4) || !strncmp(mode, "cluster", 7))
+   if (seek || !strncmp(mode, "wide", 4) || !strncmp(mode, "cluster", 7))
       return (fw_camera_t){.eye = {4, 1.44, 29}, .pitch = -.31f, .vertical_fov = 1.09f};
    return (fw_camera_t){.eye = {4, 1.18, 29}, .pitch = -.672f, .vertical_fov = 1.03f};
 }
@@ -114,7 +116,9 @@ static void ground_scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          fw_surface_layer_t *layer = fw_alloc_push_struct(ctx->frame, fw_surface_layer_t);
          *layer = scene->layers[0];
          layer->history = &busy;
-         layer->tick = START_TICK + frames;
+         // Seek backwards while the first rebuild is still running, then
+         // hold the clock still. Rendering must converge without a game tick.
+         layer->tick = seek ? START_TICK + (frames < 11 ? 1000 : 0) : START_TICK + frames;
          if (!strcmp(mode, "clusterdrive"))
          {
             // Force eviction and changing wheel grooves on every frame.
@@ -139,6 +143,25 @@ static int compare_time(const void *a, const void *b)
 
 static void finish(fw_game_t *game, fw_frame_info_t info)
 {
+   if (busy.serial && frames >= (seek ? 11u : 9u))
+   {
+      if (!restored)
+      {
+         if (!rebuilding)
+            firstUpdate = info.layer_update_ns;
+         if (longestUpdate < info.layer_update_ns)
+            longestUpdate = info.layer_update_ns;
+         ++rebuilding;
+         if (!info.layer_pending)
+         {
+            restored = frames;
+            printf("Rebuilt %s in %u frames, first surface update %.3f ms, peak %.3f ms\n",
+                   mode, rebuilding, firstUpdate / 1.e6, longestUpdate / 1.e6);
+         }
+      }
+      else if (seek)
+         CHECK(!info.layer_pending && !info.layer_tiles);
+   }
    if (++frames == 30)
       previousTime = startTime = SDL_GetTicksNS();
    if (frames > 30 && frames <= 120)
@@ -163,10 +186,11 @@ static void finish(fw_game_t *game, fw_frame_info_t info)
       }
       if (!strcmp(mode, "clusterdrive"))
          CHECK(busy.serial > FW_SURFACE_MARKS && updates >= 90);
-      else if (!strcmp(mode, "busy") || !strcmp(mode, "cluster"))
+      else if (seek || !strcmp(mode, "busy") || !strcmp(mode, "cluster"))
          CHECK(busy.serial == FW_SURFACE_MARKS);
       qsort(samples, 90, sizeof *samples, compare_time);
-      CHECK(strstr(mode, "bare") ? !updates : updates && uploads == updates * 16384);
+      CHECK(uploads == updates * 16384);
+      CHECK(strstr(mode, "bare") ? !updates : seek || updates);
       printf(
           "Ground %s %ux%u: %.2f ms/frame, median %.2f, p95 %.2f over 90 frames, %u tile uploads (%u bytes)\n",
           mode,
@@ -176,9 +200,22 @@ static void finish(fw_game_t *game, fw_frame_info_t info)
           samples[45] / 1.e6, samples[85] / 1.e6,
           updates,
           uploads);
-      fw_renderer_capture_next(game->renderer, true);
    }
-   if (frames == 121)
+   // Always measure the same 90 frames. Only delay capture if a slow
+   // debug build still needs to settle and present one quiet frame.
+   if (frames < 120)
+      return;
+   if (seek && (!restored || frames <= restored + 1))
+   {
+      CHECK(frames < 1024);
+      return;
+   }
+   if (!capturing)
+   {
+      fw_renderer_capture_next(game->renderer, true);
+      capturing = true;
+   }
+   else
    {
       SDL_Surface *image = SDL_CreateSurface(info.width, info.height, SDL_PIXELFORMAT_RGBA32);
       CHECK(
@@ -193,6 +230,7 @@ static void finish(fw_game_t *game, fw_frame_info_t info)
 void ground_test_setup(fw_game_module_t *test)
 {
    mode = getenv("GREN_GROUND_TEST");
+   seek = strstr(mode, "seek") != NULL;
    advance = test->fixed_update;
    test->fixed_update = track_sample;
    test->camera = angle;
