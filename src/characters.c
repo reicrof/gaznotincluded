@@ -14,12 +14,12 @@ void submit_character(Models *m, int avatar, fw_model_instance_t body, fw_pose_t
 {
    if (!m->actors[avatar])
    {
-      const CharacterRig *a = m->g->actors + avatar;
+      const fw_animator_binding_t *a = m->g->animations + avatar;
       unsigned capacity = avatar == AVATARS ? ENEMIES + FALLS : MAXP;
       if (!m->batches)
          m->scene->models = m->batches = fw_alloc_push_struct_array(m->frame, fw_model_batch_t, ACTORS);
       fw_model_batch_t *draw = m->batches + m->scene->model_batch_count++;
-      *draw = (fw_model_batch_t){.model = a->model, .pick_skin = a->pick};
+      *draw = (fw_model_batch_t){.model = a->model, .pick_skin = a->skin};
       m->actors[avatar] = fw_animator_batch(draw, capacity, true, m->frame);
    }
    if (!fw_animator_submit(m->actors[avatar], m->owner, body, pose))
@@ -34,7 +34,7 @@ fw_clip_sample_t character_phase(const CharacterRig *a, enum Clip clip, float t,
 static fw_layers_t *locomotion(const CharacterRig *a, const Character *c, const Gait *g, fw_clip_sample_t idle, fw_alloc_t *frame)
 {
    // A common distance phase keeps footfalls aligned on direction and speed changes.
-   float yaw = -c->body.yaw, speed = clamp((g->speed - 2.6f) / 2.5f, 0, 1);
+   float yaw = -c->animation.yaw, speed = clamp((g->speed - 2.6f) / 2.5f, 0, 1);
    float f = dot(g->travel, forward(yaw)), s = dot(g->travel, right(yaw));
    float norm = fabsf(f) + fabsf(s);
    float move = norm > .001f ? g->weight : 0, progress = g->stride / (2 * PI);
@@ -140,12 +140,14 @@ void remove_survivor(App *g, int i)
 
 void release_survivor(App *g, int i, V from)
 {
-   if (g->guest || !g->authorityRig || !g->level->world)
+   if (g->guest || !g->authorityAnimations || !g->level->world || !g->sim->pawn[i].value)
       return;
    Simulation *s = g->sim;
    const Player *p = s->m.player + i;
-   const CharacterRig *a = g->authorityRig;
-   if ((unsigned)p->avatar >= AVATARS)
+   fw_animators_t actors = fw_animators(g->reg, g->authorityAnimations, AVATARS);
+   Character c = survivor_character(s, NULL, i, sub(p->pos, up(.9f)), p->yaw, 1.8f, p, p->avatar);
+   fw_animated_actor_t source = fw_animator_sample(actors, s->pawn[i], c.animation, &c);
+   if (!source.binding)
       return;
    fw_ragdoll_actor_t *actor = g->level->downed + i;
    if (actor->count)
@@ -153,9 +155,7 @@ void release_survivor(App *g, int i, V from)
       remove_survivor(g, i);
       drain_removals(g);
    }
-   Character c = survivor_character(s, NULL, i, sub(p->pos, up(.9f)), p->yaw, 1.8f, p, p->avatar);
-   fw_animated_actor_t source = character_actor(&c, a);
-   fw_ragdoll_spawn_t spawn = {.rig = a[p->avatar].physics, .animation = &source, .frame = g->game->frame,
+   fw_ragdoll_spawn_t spawn = {.animation = &source, .frame = g->game->frame,
        .fallback_velocity = flat(fw_entity_velocity(g->reg, s->pawn[i])),
        .impact = {.part = SPINE_PART, .point = add(p->pos, up(.35f)),
                   .impulse = add(mul(unit(flat(sub(p->pos, from))), 22), up(4))}};
@@ -194,17 +194,19 @@ void sync_survivors(App *g)
 
 static void robot_mounts(const CharacterRig *a, const fw_pose_t *pose, RobotPose *mounts);
 
-static fw_pose_t *solve_character(const void *context, fw_model_instance_t root,
+static fw_pose_t *solve_character(const fw_animated_actor_t *actor, fw_model_instance_t root,
                                   fw_clip_sample_t idle, fw_alloc_t *frame)
 {
-   const Character *c = context;
-   const CharacterRig *a = c->rig;
+   const CharacterRig *a = actor->binding->context;
+   const Character *c = actor->input;
+   if (!c)
+      return NULL;
    fw_layers_t *layers = locomotion(a, c, &c->gait, idle, frame);
    action(a, layers, c, &c->gait, idle.time);
    fw_joint_pose_t hips;
    if (dot(c->hipOffset, c->hipOffset) > 0 && fw_layers_joint(layers, a->hips, &hips))
    {
-      float yaw = -c->body.yaw;
+      float yaw = -c->animation.yaw;
       V d = c->hipOffset;
       hips.position = add(hips.position, v(dot(d, right(yaw)), d.y, -dot(d, forward(yaw))));
       fw_layers_edit(layers, a->hips, hips, 1);
@@ -238,39 +240,42 @@ static fw_pose_t *solve_character(const void *context, fw_model_instance_t root,
    return pose;
 }
 
-fw_animated_actor_t character_actor(Character *c, const CharacterRig *rig)
+fw_animator_binding_t character_binding(const CharacterRig *rig)
 {
-   c->rig = rig;
-   return (fw_animated_actor_t){.set = &rig->animation, .state = c->animation, .root = c->body,
-       .solve = solve_character, .context = c};
+   return (fw_animator_binding_t){.animation = {.rig = rig->rig, .clips = rig->clip, .count = ClipCount},
+       .model = rig->model, .skin = rig->pick, .rig = rig->physics, .solve = solve_character, .context = rig};
 }
 
 void skin_character(Models *m, Character *c, RobotPose *mounts)
 {
-   const CharacterRig *a = m->g->actors + c->avatar;
-   fw_animated_actor_t actor = character_actor(c, a);
+   if (!m->animators.bindings)
+      m->animators = fw_animators(m->g->reg, m->g->animations, m->g->charactersReady);
+   fw_animated_actor_t actor = fw_animator_sample(m->animators, m->owner, c->animation, c);
+   if (!actor.binding)
+      return;
+   const CharacterRig *a = actor.binding->context;
+   fw_model_instance_t body;
    if (c->player && (m->g->reviewLevel ? m->g->sim->bodies[c->index].count : m->g->level->downed[c->index].count))
    {
       const Simulation *s = m->g->sim;
-      fw_model_instance_t body;
       fw_pose_t *physical = m->g->reviewLevel ?
           fw_ragdoll_snapshot_pose(s->bodies + c->index, a->physics, m->frame, &body) :
           fw_ragdoll_actor_pose(m->g->level->downed + c->index, a->physics, m->g->reg, m->alpha, m->frame, &body);
       if (physical)
       {
          if (c->player->hp)
-            fw_ragdoll_recover(physical, fw_animator_pose(&actor, 1, m->frame),
+            fw_ragdoll_recover(physical, fw_animator_pose(&actor, 1, m->frame, NULL),
                                1 - (float)s->recovery[c->index] / RECOVERY_TICKS);
-         submit_character(m, c->avatar, body, physical);
+         submit_character(m, actor.state.binding, body, physical);
          return;
       }
    }
-   fw_pose_t *pose = fw_animator_pose(&actor, 1, m->frame);
+   fw_pose_t *pose = fw_animator_pose(&actor, 1, m->frame, &body);
    if (!pose)
       return;
    if (mounts)
       robot_mounts(a, pose, mounts);
-   submit_character(m, c->avatar, c->body, pose);
+   submit_character(m, actor.state.binding, body, pose);
 }
 
 static void robot_mounts(const CharacterRig *a, const fw_pose_t *pose, RobotPose *mounts)

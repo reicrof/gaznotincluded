@@ -586,6 +586,7 @@ static bool owns(const App *g, Id id, int kind, const void *record)
 static bool match_records(const App *g)
 {
    const Simulation *s = g->sim;
+   fw_component_type_t animator = fw_component_find(g->reg, fw_animator_schema()->key);
    if (!s->group.value || !owns(g, s->atv, ENTITY_ATV, &s->m.bike))
       return false;
    for (int i = 0; i < MAXP; ++i)
@@ -600,13 +601,18 @@ static bool match_records(const App *g)
           !!fw_entity_lookup(g->reg, s->pawn[i]).body == g->guest)
          return false;
       const PlayerLinks *p = fw_component_read(g->reg, s->pawn[i], s->type[ENTITY_PLAYER]);
-      if (!p || p->slot != (unsigned)i || p->generation != s->m.player[i].generation)
+      const fw_animator_t *state = fw_component_read(g->reg, s->pawn[i], animator);
+      if (!state || state->binding != (unsigned)s->m.player[i].avatar ||
+          !p || p->slot != (unsigned)i || p->generation != s->m.player[i].generation)
          return false;
    }
    for (int i = 0; i < ENEMIES; ++i)
-      if (!owns(g, s->botId[i], ENTITY_ROBOT, s->m.enemy + i) ||
+   {
+      const fw_animator_t *state = fw_component_read(g->reg, s->botId[i], animator);
+      if (!state || state->binding != AVATARS || !owns(g, s->botId[i], ENTITY_ROBOT, s->m.enemy + i) ||
           !!fw_entity_lookup(g->reg, s->botId[i]).navigation == g->guest)
          return false;
+   }
    for (int i = 0; i < PROPS; ++i)
    {
       Id id = fw_entity_find_authored(g->reg, (fw_placement_id_t){1}, g->map->propIds[i]);

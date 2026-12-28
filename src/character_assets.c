@@ -42,7 +42,6 @@ static bool bind_actor(fw_alloc_t *arena, CharacterRig *a, const char *path, boo
          fprintf(stderr, "%s lacks %s\n", path, names[i]);
          return false;
       }
-   a->animation = (fw_animation_set_t){.rig = a->rig, .clips = a->clip, .count = ClipCount};
    if (!arms && !a->physics && !bind_physics(a, arena))
       return false;
    a->root = fw_rig_joint(a->rig, "Root");
@@ -127,6 +126,7 @@ bool load_survivor_rig(App *g)
    fw_alloc_t *assets = g->game->engine;
    g->characterSource = character_source();
    g->authorityRig = fw_alloc_push_struct_array(assets, CharacterRig, AVATARS);
+   g->authorityAnimations = fw_alloc_push_struct_array(assets, fw_animator_binding_t, AVATARS);
    for (int i = 0; i < AVATARS; ++i)
    {
       CharacterRig *a = g->authorityRig + i;
@@ -141,6 +141,8 @@ bool load_survivor_rig(App *g)
          if (!a->motion || !bind_actor(assets, a, path, false))
             return false;
       }
+      g->authorityAnimations[i] = character_binding(g->authorityRig);
+      g->authorityAnimations[i].rig = a->physics;
    }
    return true;
 }
@@ -150,7 +152,10 @@ bool load_survivor_rig(App *g)
 bool load_characters(App *g, bool wait)
 {
    if (!g->actors)
+   {
       g->actors = fw_alloc_push_struct_array(g->game->engine, CharacterRig, CHARACTER_COUNT);
+      g->animations = fw_alloc_push_struct_array(g->game->engine, fw_animator_binding_t, CHARACTER_COUNT);
+   }
    int limit = wait ? CHARACTER_COUNT : g->charactersReady + 1;
    while (g->charactersReady < CHARACTER_COUNT)
    {
@@ -191,6 +196,7 @@ bool load_characters(App *g, bool wait)
             return false;
          a->source_path = strcpy(fw_alloc_push_uninit(g->game->engine, strlen(absolute) + 1), absolute);
       }
+      g->animations[i] = character_binding(a);
       g->charactersReady++;
    }
    return true;

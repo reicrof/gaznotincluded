@@ -54,13 +54,13 @@ typedef struct CharacterRig
    const fw_motion_t *motion;
    const fw_pick_skin_t *pick;
    const fw_animation_clip_t *clip[ClipCount];
-   fw_animation_set_t animation;
    fw_mask_t *upper, *fingers, *support, *thumb[2];
    int digit[2][4][3];
    fw_ik_binding_t chain[4];
    int hips, chest, head, root;
 } CharacterRig;
 
+fw_animator_binding_t character_binding(const CharacterRig *rig);
 void submit_character(Models *m, int avatar, fw_model_instance_t body, fw_pose_t *pose);
 fw_clip_sample_t character_phase(const CharacterRig *a, enum Clip clip, float t, float weight);
 fw_editor_ragdoll_desc_t character_preview(App *g, fw_alloc_t *frame);

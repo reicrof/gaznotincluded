@@ -18,6 +18,8 @@ bool check_fall_isolation(App *host)
    g->game = host->game;
    g->actors = fw_alloc_push_struct_array(frame, CharacterRig, ACTORS);
    g->actors[AVATARS] = *host->authorityRig;
+   g->animations = fw_alloc_push_struct_array(frame, fw_animator_binding_t, ACTORS);
+   g->animations[AVATARS] = character_binding(g->actors + AVATARS);
    g->charactersReady = ACTORS;
    unsigned start = g->sim->m.ticks;
    bool ok = true;
@@ -488,6 +490,8 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
    g->charactersReady = ACTORS;
    g->actors = fw_alloc_push_struct_array(frame, CharacterRig, ACTORS);
    g->actors[AVATARS] = *rig;
+   g->animations = fw_alloc_push_struct_array(frame, fw_animator_binding_t, ACTORS);
+   g->animations[AVATARS] = character_binding(g->actors + AVATARS);
    if (!check_shin_push(g, frame) || !check_descent(g, frame, FW_EDITOR_RAGDOLL_STAIRS) ||
        !check_descent(g, frame, FW_EDITOR_RAGDOLL_SLOPE) || !check_studio_timeline(g, frame) || !check_releases(g, frame))
       return false;

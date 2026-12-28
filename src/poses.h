@@ -1,6 +1,5 @@
 #pragma once
 #include "grenville.h"
-#include <fieldwork/animator.h>
 
 fw_ragdoll_config_t character_physics(void);
 
@@ -17,6 +16,7 @@ typedef struct
    fw_alloc_t *frame;
    fw_scene_draw_t *scene;
    fw_model_batch_t *batches;
+   fw_animators_t animators;
    fw_animator_batch_t *actors[ACTORS];
 } Models;
 enum
@@ -61,13 +61,11 @@ typedef struct
 } RobotPose;
 typedef struct
 {
-   int index, avatar;
+   int index;
    Gait gait;
    fw_animator_t animation;
-   const struct CharacterRig *rig;
    Pose3 *weapon;
    int weaponParts;
-   fw_model_instance_t body;
    fw_ik_target_t goals[4];  // Right hand, left hand, right foot, left foot.
    const Player *player;
    const Robot *robot;
@@ -80,7 +78,6 @@ Character survivor_character(const Simulation *s, Models *equipment, int index, 
                              const Player *p, int avatar);
 Character robot_character(int index, const Robot *robot, Gait gait, float time);
 const fw_ragdoll_rig_t *robot_rig(const App *g);
-fw_animated_actor_t character_actor(Character *c, const struct CharacterRig *rig);
 unsigned character_joints(const App *g, int avatar);
 const fw_ragdoll_rig_t *character_rig(const App *g, int avatar);
 void skin_character(Models *m, Character *actor, RobotPose *mounts);

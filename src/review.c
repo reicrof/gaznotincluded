@@ -414,6 +414,7 @@ static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, 
       }
    }
    g->matchScene->actors = g->actors;
+   g->matchScene->animations = g->animations;
    g->matchScene->charactersReady = g->charactersReady;
    out->state = g->matchScene;
    out->entities = g->matchScene->reg;

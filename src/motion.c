@@ -722,7 +722,9 @@ static Character prepare_character(Models *equipment, Character actor, V feet, f
    float pitch = p ? p->pitch : .29f * hit;
    int id = p ? p->gear[p->sel].type : 0;
    bool armed = p && is_weapon(id) && !fallen && p->seat != 1 && !p->hold;
-   actor.body = (fw_model_instance_t){.position = feet, .scale = scale, .yaw = -yaw};
+   actor.animation.position = feet;
+   actor.animation.scale = scale;
+   actor.animation.yaw = -yaw;
    actor.armed = armed;
    actor.hipOffset = r ? mul(sub(torso.origin, feet), 1 / scale) : up(seated ? -.22f : 0);
    Aim aim = {0};
@@ -801,7 +803,7 @@ static Character prepare_character(Models *equipment, Character actor, V feet, f
 Character survivor_character(const Simulation *s, Models *equipment, int index, V feet, float yaw, float height,
                              const Player *p, int avatar)
 {
-   Character c = {.index = index, .avatar = avatar, .player = p, .animation = {.time = s->time, .loop = true}};
+   Character c = {.index = index, .player = p, .animation = {.binding = avatar, .time = s->time, .loop = true}};
    if (p)
       c.gait = s->gait[index];
    return prepare_character(equipment, c, feet, yaw, height);
@@ -816,7 +818,7 @@ void survivor(Models *m, int index, V feet, float yaw, float height, const Playe
 Character robot_character(int index, const Robot *r, Gait gait, float time)
 {
    float h = botHeight(r->kind);
-   Character c = {.index = index, .avatar = AVATARS, .robot = r, .gait = gait, .animation = {.time = time, .loop = true}};
+   Character c = {.index = index, .robot = r, .gait = gait, .animation = {.binding = AVATARS, .time = time, .loop = true}};
    return prepare_character(NULL, c, sub(r->pos, up(h * .5f)), r->yaw, h);
 }
 

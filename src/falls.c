@@ -316,9 +316,11 @@ static void spawn_fall(App *g, int i)
    Gait gait = {.travel = f->travel, .speed = f->speed, .stride = f->stride, .weight = f->weight, .air = f->air};
    Robot robot = {.pos = f->pos, .yaw = f->yaw, .timer = f->timer, .rest = f->rest, .flash = f->flash,
                   .kind = f->kind, .hp = 1};
+   // The slot may already contain another robot when this event arrives.
+   fw_animators_t actors = fw_animators(NULL, g->animations, g->charactersReady);
    Character c = robot_character(MAXP + f->slot, &robot, gait, f->time);
-   fw_animated_actor_t source = character_actor(&c, &g->actors[AVATARS]);
-   fw_ragdoll_spawn_t spawn = {.rig = robot_rig(g), .animation = &source, .frame = g->game->frame,
+   fw_animated_actor_t source = fw_animator_sample(actors, (Id){0}, c.animation, &c);
+   fw_ragdoll_spawn_t spawn = {.animation = &source, .frame = g->game->frame,
        .fallback_velocity = mul(f->travel, f->speed), .impact = {.point = f->hit, .impulse = f->impulse, .part = -1}};
    if (fw_ragdoll_spawn(r->scene, &spawn, r->id + i) == FW_RAGDOLL_OK)
    {

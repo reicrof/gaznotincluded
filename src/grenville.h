@@ -1,7 +1,7 @@
 #pragma once
 #include <fieldwork/game.h>
 #include "simulation.h"
-#include <fieldwork/animation.h>
+#include <fieldwork/animator.h>
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
 #include <fieldwork/network.h>
@@ -616,6 +616,7 @@ typedef struct App
    fw_ui_canvas_t ui;
    const fw_part_t *model[MODEL_SLOTS];
    struct CharacterRig *actors, *authorityRig;
+   fw_animator_binding_t *animations, *authorityAnimations;
    FallenRobots fallen;
    struct fw_editor_ragdoll_state_t *studio;
    int charactersReady, charactersQueued;

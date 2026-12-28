@@ -755,6 +755,7 @@ static void compare_effects(App *g, fw_match_view_t view)
    live->mist = g->mist;
    live->lighting = g->lighting;
    live->actors = g->actors;
+   live->animations = g->animations;
    live->charactersReady = g->charactersReady;
    memcpy(live->model, g->model, sizeof live->model);
    live->reg = fw_entity_registry_create_with_groups(g->game->frame, LIGHT_ENTITIES, 1);

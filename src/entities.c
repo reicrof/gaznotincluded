@@ -70,8 +70,13 @@ static bool bind_interactions(App *g, Id id, int kind)
 
 static bool attach(App *g, Id id, int kind, const void *initial)
 {
+   bool character = kind == ENTITY_PLAYER || kind == ENTITY_ROBOT;
+   fw_animator_t animation = {.binding = AVATARS, .speed = 1, .loop = true};
+   if (kind == ENTITY_PLAYER)
+      animation.binding = g->sim->m.player[((const PlayerLinks *)initial)->slot].avatar;
    if (!id.value || !fw_entity_bind_placement(g->reg, id, (fw_placement_id_t){1}) ||
        fw_component_attach(g->reg, id, types + kind, initial) != FW_COMPONENT_OK ||
+       (character && fw_component_attach(g->reg, id, fw_animator_schema(), &animation) != FW_COMPONENT_OK) ||
        !fw_entity_add_tag(g->reg, id, g->sim->tag[kind]) || !bind_interactions(g, id, kind))
    {
       fprintf(stderr, "Could not bind %s in match %u\n", types[kind].key, g->sim->m.run);
@@ -180,6 +185,7 @@ void sync_actors(App *g)
 {
    Simulation *s = g->sim;
    const Match *m = &s->m;
+   fw_component_type_t animator = fw_component_find(g->reg, fw_animator_schema()->key);
    VehicleLinks *bike = fw_component_edit(g->reg, s->atv, s->type[ENTITY_ATV]);
    if (bike)
    {
@@ -193,6 +199,9 @@ void sync_actors(App *g)
          PlayerLinks *links = player_links(g, i);
          if (!links)
             continue;
+         fw_animator_t *state = fw_component_edit(g->reg, s->pawn[i], animator);
+         if (state)
+            state->binding = p->avatar;
          links->active = p->in;
          links->vehicle = p->seat ? s->atv : (Id){0};
          links->carried = p->hold ? g->level->furn[p->hold - 1].id : (Id){0};

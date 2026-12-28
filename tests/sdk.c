@@ -51,7 +51,8 @@ int main(void)
 #endif
    if (game)
       return fw_game_add_gameplay_revision(game, 1) && fw_renderer_set_gtao(game->renderer, .6f, .85f) &&
-             fw_animator_pose(NULL, 1, NULL) && fw_ragdoll_activate(NULL, NULL, NULL, 0, 0, NULL) &&
+             fw_animator_sample(fw_animators(game->entities, NULL, 0), (fw_entity_id_t){0}, (fw_animator_t){0}, NULL).binding &&
+             fw_animator_pose(NULL, 1, NULL, NULL) && fw_ragdoll_activate(NULL, NULL, NULL, 0, 0, NULL) &&
              fw_entity_set_name(game->entities, (fw_entity_id_t){0}, "Chair") &&
              fw_entity_name(game->entities, (fw_entity_id_t){0}) &&
              fw_physics_radial_impulse(NULL, (fw_radial_impulse_t){0}) &&
