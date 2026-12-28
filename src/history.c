@@ -37,8 +37,8 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    o->offline = local;
    o->managed = local || o->hostViewer || (o->host && !tool && (!o->noHistory || o->record));
    bool rewind = local && (o->rewind || option("rewind.txt", false));
-   // Keep capture and the optional rewind worker within 144 MiB together.
-   c->rewind_bytes = rewind ? 36u << 20 : 0;
+   // Rewind needs its own storage alongside the recorder's recovery checkpoints.
+   c->rewind_bytes = rewind ? 40u << 20 : 0;
    c->threaded_rewind = rewind;
    c->input = controls_config(local, rewind, !tool && !o->headless && !o->review && !o->hostViewer);
    c->live_session = o->host || joining || o->style;
@@ -57,7 +57,7 @@ bool recording_config(Launch *o, fw_game_config_t *c)
          return false;
       strcpy(o->history, o->base);
    }
-   else if (!fw_game_preferences_path("Grenville", "GazNotIncluded", local ? "solo-v10" : "host-v7",
+   else if (!fw_game_preferences_path("Grenville", "GazNotIncluded", local ? "solo-v12" : "host-v9",
                                       o->history, sizeof o->history - 90))
       return false;
    if (o->host || o->review)
@@ -80,14 +80,14 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    }
    if (local)
    {
-      if (!fw_game_preferences_path("Grenville", "GazNotIncluded", "quicksave-v10.bin", o->slot, sizeof o->slot))
+      if (!fw_game_preferences_path("Grenville", "GazNotIncluded", "quicksave-v12.bin", o->slot, sizeof o->slot))
          return false;
-      c->checkpoint = (fw_game_checkpoint_t){.tag = "grenville-solo-v10", .app = "GazNotIncluded", .path = o->slot};
+      c->checkpoint = (fw_game_checkpoint_t){.tag = "grenville-solo-v12", .app = "GazNotIncluded", .path = o->slot};
    }
    c->recording = (fw_game_recording_t){
        .source = local ? FW_RECORD_LOCAL : o->host ? FW_RECORD_AUTHORITY : FW_RECORD_VIEWER,
-       .tag = !o->managed ? NULL : local ? "grenville-solo-v10" : "grenville-host-v7", .path = o->history,
-       .memory_limit = (rewind ? 108u : 128u) << 20, .history_seconds = 300, .checkpoint_seconds = 30, .reports = 5,
+       .tag = !o->managed ? NULL : local ? "grenville-solo-v12" : "grenville-host-v9", .path = o->history,
+       .memory_limit = 128u << 20, .history_seconds = 300, .checkpoint_seconds = 30, .reports = 5,
        .automatic = !o->noHistory && (o->host || (local && option("history.txt", true))),
        .allow_input = gameplay_input};
    return true;

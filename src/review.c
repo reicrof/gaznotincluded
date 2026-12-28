@@ -268,7 +268,7 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
    for (unsigned i = 0; i < FALLS; i++)
    {
       const RobotFall *f = g->sim->falls + i;
-      if (!f->serial || m->ticks - f->tick >= FALL_TICKS)
+      if (!fall_visible(g->sim, i, m->ticks))
          continue;
       unsigned id = FALL_BASE + 2 * (i + FALLS * (f->slot + ENEMIES * f->kind));
       fw_match_pose_t *pair = out->poses + out->count;
@@ -286,7 +286,7 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
    for (unsigned i = 0; i < FALL_IMPACTS; ++i)
    {
       const FallImpact *e = g->sim->impacts + i;
-      if (e->serial && m->ticks - e->tick < FALL_TICKS)
+      if (e->serial && m->ticks - e->tick < IMPACT_TICKS)
          out->poses[out->count++] = (fw_match_pose_t){.id = IMPACTS + i, .generation = e->serial,
              .flags = FW_MATCH_EXACT, .score = e->tick, .position = e->origin, .attributes[0] = e->kind,
              .yaw = e->delta.x, .pitch = e->delta.y, .roll = e->delta.z, .eye_height = e->radius};
@@ -595,7 +595,7 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       {
          FallImpact e = {.serial = p->generation, .tick = p->score, .kind = p->attributes[0],
                          .origin = p->position, .delta = v(p->yaw, p->pitch, p->roll), .radius = p->eye_height};
-         if (!valid_impact(&e) || m->ticks - e.tick >= FALL_TICKS)
+         if (!valid_impact(&e) || m->ticks - e.tick >= IMPACT_TICKS)
             return false;
          s->impacts[id - IMPACTS] = e;
          continue;
@@ -942,7 +942,7 @@ static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, 
       scene->opts.headless = g->opts.headless;
       if (!create_effects(scene->reviewLevel, scene->sim))
          return false;
-      scene->reg = fw_entity_registry_create_with_groups(host, LAMP_COUNT + 1, 1);
+      scene->reg = fw_entity_registry_create_with_groups(host, LIGHT_ENTITIES, 1);
       if (!scene->reg || !grid_bind(scene))
       {
          if (scene->reg)

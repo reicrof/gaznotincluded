@@ -46,12 +46,34 @@ static float ambient, density, intensity;
 static void presented(fw_game_t *game, fw_frame_info_t info);
 static void preview_editor(fw_game_t *game, const fw_view_t *view);
 // Collect identities from the submitted batches after sorting by mesh.
-// Unowned scenery and purely visual effects deliberately carry zero.
+// Verify the active map and the IDs F12 actually picks after batching.
 static void check_owners(const App *g, const fw_scene_draw_t *scene)
 {
    const Simulation *s = g->sim;
    REQUIRE(s->lodge.doors == 2 + (step - 1) / 4 && s->m.power == (step - 1) % 4);
-   REQUIRE(!scene->rigid[0].entities);
+   REQUIRE(scene->rigid[0].entities && scene->rigid[0].count == (unsigned)s->lodge.n);
+   for (int i = 0; i < s->lodge.n; ++i)
+   {
+      Id id = scene->rigid[0].entities[i];
+      REQUIRE(id.value && fw_entity_name(g->reg, id) && fw_box_get(g->reg, id));
+      REQUIRE(fw_entity_authored(g->reg, id, NULL, NULL));
+   }
+   for (int i = 0; i < LAMP_COUNT; ++i)
+   {
+      Id id = s->grid.lamps[i];
+      REQUIRE(fw_entity_name(g->reg, id) && fw_box_get(g->reg, id) && body(g, id));
+      REQUIRE(len(sub(fw_entity_position(g->reg, id), g->lighting.map.lamps[i].position)) < .001f);
+   }
+   for (int i = 0; i < FIXTURES; ++i)
+   {
+      Id id = s->grid.fixtures[i];
+      fw_light_t light;
+      REQUIRE(fw_entity_name(g->reg, id) && fw_box_get(g->reg, id) && body(g, id));
+      REQUIRE(fw_entity_authored(g->reg, id, NULL, NULL) && fw_light_output(g->reg, id, &light));
+      REQUIRE(len(sub(fw_entity_position(g->reg, id), light.position)) < .001f);
+      REQUIRE(light.type == (i <= SOUTH_SEARCH ? FW_LIGHT_SPOT : FW_LIGHT_POINT));
+   }
+   int scenery = 0;
    bool props[PROPS] = {0}, players[MAXP] = {0}, robots[ENEMIES] = {0};
    bool atv = false, gun = false, core = false, drone = false;
    fw_component_type_t furniture = fw_component_find(g->reg, "grenville.furniture");
@@ -91,7 +113,15 @@ static void check_owners(const App *g, const fw_scene_draw_t *scene)
          if (prop)
          {
             REQUIRE(s->furn[prop->slot].id.value == id.value && (prop->kind == LOG) == !batch);
+            REQUIRE(!strcmp(fw_entity_name(g->reg, id), g->map->propNames[prop->slot]));
             props[prop->slot] = true;
+         }
+         if (fw_entity_lookup(g->reg, id).kind == ENTITY_SCENERY)
+         {
+            REQUIRE(batch && fw_entity_name(g->reg, id) && fw_entity_authored(g->reg, id, NULL, NULL));
+            REQUIRE(fw_box_get(g->reg, id));
+            REQUIRE((body(g, id) != NULL) == (batch->part != g->model[17]));
+            ++scenery;
          }
          REQUIRE(fw_entity_lookup(g->reg, id).object);
          atv |= batch && batch->part == g->model[22] && id.value == s->atv.value;
@@ -104,7 +134,7 @@ static void check_owners(const App *g, const fw_scene_draw_t *scene)
       REQUIRE(props[i]);
    for (int i = 1; i < s->m.count; ++i)
       REQUIRE(players[i]);
-   REQUIRE(robots[0] && drone && atv && gun && core);
+   REQUIRE(scenery == s->lodge.nm && robots[0] && drone && atv && gun && core);
 }
 
 static void next_scene(App *g)
@@ -1088,6 +1118,78 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             fw_game_exit(game, 0);
             break;
       }
+      return;
+   }
+   if (!strcmp(mode, "scenery-edit"))
+   {
+      float left = 288 - panel.width;
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, left + 100, 17); break; // Edit GLB
+         case 2: click(game, left + 72, 103); break; // Markers
+         case 3:
+            click(game, left + 80, 76);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Pine tree 01"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 4: click(game, left + 100, 148); break;
+         case 5:
+            REQUIRE(panel.selected);
+            click(game, 96, 156); // Position X
+            break;
+         case 6:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "23.25"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 7:
+            REQUIRE(panel.dirty);
+            click(game, 100, 102);
+            break;
+         case 8:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Trail pine"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 9: click(game, 168, 17); break;
+         case 10:
+            REQUIRE(!panel.dirty);
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
+   if (!strcmp(mode, "scenery-reload"))
+   {
+      int found = 0;
+      for (int i = 0; i < g->sim->lodge.nm; ++i)
+      {
+         Id id = g->sim->fixed[g->sim->lodge.meshNode[i]];
+         REQUIRE(fw_entity_name(g->reg, id));
+         if (!strcmp(fw_entity_name(g->reg, id), "Trail pine"))
+         {
+            REQUIRE(g->sim->lodge.xyz[i].x == 23.25f && fw_box_get(g->reg, id)->center.x == 23.25f);
+            REQUIRE(body(g, id) && fw_entity_position(g->reg, id).x == 23.25f);
+            ++found;
+         }
+      }
+      REQUIRE(found == 1);
+      REQUIRE(!body(g, g->sim->grid.lamps[LAMP_HALL + 1]));
+      int checked = 0;
+      for (unsigned i = 1; i <= g->map->count; ++i)
+      {
+         Id id = g->sim->fixed[i];
+         const char *name = fw_entity_name(g->reg, id);
+         if (!name || (strcmp(name, "Fern bush 01") && strcmp(name, "Floorboard 01")))
+            continue;
+         bool solid = !strcmp(name, "Fern bush 01");
+         V origin = v(solid ? 37 : 38, 16, 0);
+         fw_ray_hit_t hit = fw_physics_ray_fixed(g->sim->world, origin, up(-1), 2);
+         REQUIRE(body(g, id) && hit.body == (solid ? body(g, id) : NULL));
+         ++checked;
+      }
+      REQUIRE(checked == 2);
+      puts("F12 pine edits survived restart and map bodies respected solid, sensor and none");
+      fw_game_exit(game, 0);
       return;
    }
    if (!strcmp(mode, "interaction-edit"))

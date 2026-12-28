@@ -203,39 +203,44 @@ static void searchlights(Stage *s, const App *g, bool lit, float flicker)
    float t = g->sim->m.phase ? g->sim->m.ticks * DT : g->sim->time;
    for (int j = 0; j < 2; j++)
    {
-      int side = j ? 1 : -1;
+      Id id = g->sim->grid.fixtures[NORTH_SEARCH + j];
+      fw_light_t light;
+      bool on = fw_light_output(g->reg, id, &light) && lit;
       float angle = .82f * sinf(t * .36f + j * 2.4f);
-      V aim = unit(v(sinf(angle), -.39f, side * cosf(angle)));
-      V pivot = v(0, 3.91f, side * 16.86f);
+      V aim = rotate(unit(light.direction), j ? -angle : angle);
+      V pivot = light.position;
       V lens = add(pivot, mul(aim, .29f));
-      V c = v(.77f, .88f, 1);
       V metal = v(.021f, .025f, .034f);
+      int first = s->n;
       beam(s, add(pivot, up(.33f)), pivot, .09f, metal);
       beam(s, sub(pivot, mul(aim, .19f)), lens, .29f, metal);
-      beam(s, lens, add(lens, mul(aim, .022f)), .225f, lit ? mul(c, 3 * flicker) : metal);
-      if (lit)
-         s->lamp[s->l++] = (fw_light_t){
-             .type = FW_LIGHT_SPOT,
-             .position = add(lens, mul(aim, .06f)),
-             .direction = aim,
-             .radius = 21,
-             .inner_angle = .13f,
-             .outer_angle = .32f,
-             .intensity = 46.f * flicker,
-             .color = c,
-             .shadow_key = 30 + j,
-             .cast_shadows = true,
-             .volumetric = true};
+      beam(s, lens, add(lens, mul(aim, .022f)), .225f, on ? mul(light.color, 3 * flicker) : metal);
+      own_boxes(s, first, id);
+      if (on)
+      {
+         light.position = add(lens, mul(aim, .06f));
+         light.direction = aim;
+         light.intensity *= flicker;
+         light.shadow_key = 30 + j;
+         s->lamp[s->l++] = light;
+      }
    }
 }
 static void particles(Stage *s, const App *g)
 {
    float t = g->sim->time;
    float flux = 2.34 + .24 * sinf(11 * t) + .18 * cosf(17 * t) + .14 * sinf(27 * t);
-   lamp(s, v(-5.47, 1.14 + .06 * sinf(13 * t), .08 * cosf(9 * t)), v(1, .315, .053), flux, 7);
-   s->lamp[s->l - 1].cast_shadows = true;
-   s->lamp[s->l - 1].shadow_key = 20;
-   lamp(s, v(13, .83, 25), v(1, .34, .073), flux, 8);
+   for (int i = HEARTH_GLOW; i <= CAMP_GLOW; ++i)
+   {
+      fw_light_t light;
+      if (!fw_light_output(g->reg, g->sim->grid.fixtures[i], &light))
+         continue;
+      light.intensity *= flux / 2.34f;
+      if (i == HEARTH_GLOW)
+         light.position = add(light.position, v(0, .06f * sinf(13 * t), .08f * cosf(9 * t)));
+      light.shadow_key = 20 + i - HEARTH_GLOW;
+      s->lamp[s->l++] = light;
+   }
    for (int i = 0; i < FIELDS; i++)
       if (g->sim->m.area[i].type == FIRE)
          lamp(s, add(g->sim->m.area[i].pos, up(.7)), v(1, .27, .031), flux, 6);
@@ -318,21 +323,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    for (int i = 0; i < l->nm; i++)
    {
       int id = l->mesh[i];
-      float k = l->scale[i], a = l->angle[i];
-      V dim = size3(k);
-      if (id <= 16)
-         dim = v(k * .32, k, k * .32);
-      if (id == 17)
-         dim = v(k * .78, k, k * .7);
-      if (id == 31)
-         dim = v(k * .45, k, k * .45);
-      if (id == 25)
-         dim = v(1.3, .9, k);
-      if (id == 26 || id == 27)
-         dim = v(1.8, 1.1, 1.1);
-      if (id == 29)
-         dim = v(2, 1, 1);
-      Pose3 pose = basis(l->xyz[i], dim, a);
+      models.owner = g->sim->fixed[l->meshNode[i]];
+      Pose3 pose = basis(l->xyz[i], l->scale[i], l->angle[i]);
       if (id <= 16)
          pose.y.x += .071f * sinf(g->sim->time * 1.3f + i);
       mesh(&models, id, pose);
@@ -375,8 +367,13 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    }
    if (!lit)
    {
-      V control = g->map->controls[m->power == POWER_GENERATOR ? CONTROL_GENERATOR : CONTROL_BREAKER];
-      lamp(s, add(control, v(0, .28, .85)), v(1, .108, .03), .29f + .23f * sinf(g->sim->time * 4), 2.85);
+      int role = m->power == POWER_GENERATOR ? GENERATOR_BEACON : BREAKER_BEACON;
+      fw_light_t light;
+      if (fw_light_output(g->reg, g->sim->grid.fixtures[role], &light))
+      {
+         light.intensity *= 1 + (.23f / .29f) * sinf(g->sim->time * 4);
+         s->lamp[s->l++] = light;
+      }
    }
    searchlights(s, g, lit, flicker);
    models.owner = g->sim->atv;
@@ -518,6 +515,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          if (!draw_fall(&models, i, ctx->alpha, &mount))
             continue;
          unsigned kind = g->sim->falls[i].kind;
+         int first = s->n;
          V metal = v(.07f, .10f, .14f);
          beam(s, mount.edge, sub(mul(mount.visor, 2), mount.edge), .065f, metal);
          if (kind == LASER)
@@ -530,6 +528,9 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
             for (int j = 0; j < 2; j++)
                beam(s, mount.elbow[j], mount.wrist[j], .265f, metal);
          }
+         float fade = fall_fade(g, i, ctx->alpha);
+         for (int j = first; j < s->n; ++j)
+            s->box[j].fade_out = fade;
       }
       for (int i = 0; i < COUNT(g->sim->fx); i++)
       {
@@ -569,12 +570,18 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    fw_rigid_batch_t *b = fw_scene_rigid_batches(scene, f, 2);
    fw_instance_t *art = fw_alloc_push_struct_array(f, fw_instance_t, l->n);
    memcpy(art, l->art, sizeof(*art) * l->n);
+   Id *owners = fw_alloc_push_struct_array(f, Id, l->n);
+   for (int i = 0; i < l->n; ++i)
+      owners[i] = g->sim->fixed[l->artNode[i]];
    for (int j = 0; j < l->nl; j++)
    {
       int source = l->lights[j].source;
+      if (source >= 0)
+         owners[l->lights[j].box] = g->sim->grid.lamps[source];
       lighting_glass(art + l->lights[j].box, source < 0 ? NULL : &sources[source], lit);
    }
    b[0] = fw_rigid_boxes(art, l->n);
+   b[0].entities = owners;
    b[0].flags |= FW_RIGID_STATIC;
    b[1] = fw_rigid_boxes(s->box, s->n);
    b[1].entities = s->owners;
