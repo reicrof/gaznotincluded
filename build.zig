@@ -29,6 +29,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         source.path(b, "zig-out/engine");
     const check = b.step("fieldwork-files", "Check the prebuilt Fieldwork files");
     // A launcher-only build can have assets without the SDK libraries.
+    const shader_ext = if (b.graph.host.result.os.tag == .macos) "msl" else "spv";
     for ([_][]const u8{
         "lib/libfieldwork.a",
         "lib/libfieldwork_net.a",
@@ -60,8 +61,10 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "include/fieldwork/volume_noise.glsl",
         "tools/fieldwork-shader",
         "include/SDL3/SDL.h",
-        if (b.graph.host.result.os.tag == .macos) "bin/shaders/scene.frag.msl" else "bin/shaders/scene.frag.spv",
-        if (b.graph.host.result.os.tag == .macos) "bin/shaders/shadow_fade.frag.msl" else "bin/shaders/shadow_fade.frag.spv",
+        b.fmt("bin/shaders/scene.frag.{s}", .{shader_ext}),
+        b.fmt("bin/shaders/shadow_fade.frag.{s}", .{shader_ext}),
+        b.fmt("bin/shaders/gtao.frag.{s}", .{shader_ext}),
+        b.fmt("bin/shaders/gtao_resolve.frag.{s}", .{shader_ext}),
         "bin/assets/audio",
         "bin/assets/ui",
     }) |file| {

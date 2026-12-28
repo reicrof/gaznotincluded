@@ -101,9 +101,11 @@ static void poll_key(fw_game_t *game)
       wrong_map = !wrong_map;
    else if (key == 'm')
    {
-      // Filter the hierarchy to the Lighting group and the hall lamp.
-      if (!fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_F, .ctrl = true}) ||
-          !fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Hall_north"}) ||
+      // The live lamp has the same display name. Restrict the hierarchy
+      // to authored markers so the edit goes to the shared map.
+      if (!fw_game_click(game, 86, 103) ||
+          !fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_F, .ctrl = true}) ||
+          !fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Hall north light"}) ||
           !fw_game_tap_key(game, FW_KEY_RETURN))
          fw_game_exit(game, 2);
    }

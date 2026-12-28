@@ -64,7 +64,7 @@ def check(work, stack, room):
                 (work / name).symlink_to(bin_dir / name, target_is_directory=True)
         path = work / "map-source/grenville.glb"
         path.parent.mkdir()
-        original = moved(original, "Hall_north", 1.25)
+        original = moved(original, "Hall north light", 1.25)
         path.write_bytes(original)
         if listed:
             config = work / "directory.toml"
@@ -197,7 +197,7 @@ def check(work, stack, room):
         saved = path.read_bytes()
         assert saved != original
         doc = json.loads(saved[20:20 + struct.unpack_from("<I", saved, 12)[0]])
-        lamp = next(n for n in doc["nodes"] if n["name"] == "Hall_north")
+        lamp = next(n for n in doc["nodes"] if n["name"] == "Hall north light")
         assert (lamp["translation"][0] if "translation" in lamp else lamp["matrix"][12]) == 1.5
         leave("late")
         spawn("next")
