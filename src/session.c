@@ -898,34 +898,43 @@ static void request(Wire *w, Request *r)
    r->context = number(w, r->context, 1);
    command(w, &r->cmd);
 }
-// Exclude chat, discovery, rejected frames and outbound cosmetics. Both
-// recording and live admission use the same complete wire decoders.
-bool gameplay_message(const fw_net_message_t *event)
+
+// Admission and private replay must agree on the exact payload, including
+// optional purchase fields. The host consumes the validated values directly.
+typedef enum { INVALID_MESSAGE, MOVEMENT, LOAD_REPLY, ACTION_REQUEST } MessageKind;
+typedef union
 {
-   if (event->kind != FW_NET_INPUT && event->kind != FW_NET_EVENT)
-      return false;
+   Request action;  // Movement uses only run and cmd.
+   fw_match_reply_t reply;
+} GuestMessage;
+
+static MessageKind read_guest_message(const fw_net_message_t *event, GuestMessage *out)
+{
+   if (event->size > sizeof event->data || (event->kind != FW_NET_INPUT && event->kind != FW_NET_EVENT))
+      return INVALID_MESSAGE;
    Wire w = {{(uint8_t *)event->data, event->size, 0, false}, true};
    if (event->kind == FW_NET_EVENT && event->size == FW_MATCH_REPLY_BYTES)
-   {
-      fw_match_reply_t reply;
-      return fw_match_reply_read(&w.stream, &reply) && fw_net_done(w.stream);
-   }
-   if (event->kind == FW_NET_INPUT ? event->size != 10 : (event->size != 30 && event->size != 36))
-      return false;
+      return fw_match_reply_read(&w.stream, &out->reply) && fw_net_done(w.stream) ? LOAD_REPLY : INVALID_MESSAGE;
+
+   Request *r = &out->action;
+   *r = (Request){0};
    if (event->kind == FW_NET_INPUT)
    {
-      Cmd c = {0};
-      number(&w, 0, 4);
-      motion(&w, &c);
+      r->run = number(&w, 0, 4);
+      motion(&w, &r->cmd);
+      return fw_net_done(w.stream) ? MOVEMENT : INVALID_MESSAGE;
    }
-   else
-   {
-      Request r = {0};
-      request(&w, &r);
-      if (!r.id || r.context > REQUEST_RESULTS || (r.context == REQUEST_RESULTS && r.cmd.actions != READY))
-         return false;
-   }
-   return fw_net_done(w.stream);
+   request(&w, r);
+   if (!fw_net_done(w.stream) || !r->id || r->context > REQUEST_RESULTS ||
+       (r->context == REQUEST_RESULTS && r->cmd.actions != READY))
+      return INVALID_MESSAGE;
+   return ACTION_REQUEST;
+}
+
+bool gameplay_message(const fw_net_message_t *event)
+{
+   GuestMessage message;
+   return read_guest_message(event, &message) != INVALID_MESSAGE;
 }
 
 static bool enqueue(Requests *q, Request r)
@@ -951,36 +960,32 @@ static bool current(App *g, Request r)
       return g->sim->m.phase >= WIN && ready_votes(g);
    return r.context == REQUEST_LOBBY ? g->sim->m.phase == LOBBY : playing(g);
 }
-static void host_command(App *g, int i, fw_net_message_t *e)
+static void host_command(App *g, int i, const fw_net_message_t *e)
 {
-   if (!gameplay_message(e))
-      return;
-   Multiplayer *mp = &g->mp;
-   Wire w = {{e->data, e->size, 0, false}, true};
-   if (e->kind == FW_NET_INPUT)
+   GuestMessage message;
+   Authority *host = &g->input.host;
+   switch (read_guest_message(e, &message))
    {
-      unsigned run = number(&w, 0, 4);
-      Cmd c = {0};
-      motion(&w, &c);
-      if (!fw_net_done(w.stream) || run != g->sim->m.run || !playing(g) || e->tick <= g->input.host.input[i])
+      case MOVEMENT:
+         if (message.action.run != g->sim->m.run || !playing(g) || e->tick <= host->input[i])
+            return;
+         host->input[i] = e->tick;
+         host->continuous[i] = message.action.cmd;
+         host->heard[i] = g->sim->now;
          return;
-      g->input.host.input[i] = e->tick;
-      g->input.host.continuous[i] = c;
-      g->input.host.heard[i] = g->sim->now;
-   }
-   else if (e->size == FW_MATCH_REPLY_BYTES)
-   {
-      fw_match_reply_t reply;
-      const fw_player_t *sender = fw_player_at(&g->input.players.roster, i);
-      if (sender && fw_match_reply_read(&w.stream, &reply) && fw_net_done(w.stream))
-         fw_match_flow_reply(&g->input.flow, sender->id, reply);
-   }
-   else
-   {
-      Request r = {0};
-      request(&w, &r);
-      if (fw_net_done(w.stream) && current(g, r) && !enqueue(&g->input.host.requests[i], r))
-         mp->rejected++;
+      case LOAD_REPLY:
+      {
+         const fw_player_t *sender = fw_player_at(&g->input.players.roster, i);
+         if (sender)
+            fw_match_flow_reply(&g->input.flow, sender->id, message.reply);
+         return;
+      }
+      case ACTION_REQUEST:
+         if (current(g, message.action) && !enqueue(&host->requests[i], message.action))
+            g->mp.rejected++;
+         return;
+      case INVALID_MESSAGE:
+         return;
    }
 }
 static void apply_command(App *g, int i)
@@ -1564,6 +1569,8 @@ static bool check_wire(App *g)
    VERIFY(input.size == 10 && gameplay_message(&input));
    input.size--;
    VERIFY(!gameplay_message(&input));
+   host_command(g, 1, &input);
+   VERIFY(!g->input.host.input[1]);
    input.size++;
    host_command(g, 1, &input);
    apply_command(g, 1);
@@ -1581,14 +1588,16 @@ static bool check_wire(App *g)
    VERIFY(gameplay_message(&input));
    input.size++;
    VERIFY(!gameplay_message(&input));
-   Wire reader = {{input.data, data.stream.pos, 0, false}, true};
-   Request decoded = {0};
-   request(&reader, &decoded);
-   VERIFY(fw_net_done(reader.stream) && decoded.cmd.actions == (SHOVE | DROP_WEAPON) && decoded.cmd.toss);
+   host_command(g, 1, &input);
+   VERIFY(!g->input.host.requests[1].count);
+   input.size--;
+   GuestMessage received_action;
+   VERIFY(read_guest_message(&input, &received_action) == ACTION_REQUEST);
+   VERIFY(received_action.action.cmd.actions == (SHOVE | DROP_WEAPON) && received_action.action.cmd.toss);
    Effect mark = {v(-2, 1.3f, -14.84f), v(0, 0, 1), FX_MOLOTOV, S_MOLOTOV, 0}, received = {0};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    visual(&data, &mark);
-   reader = (Wire){{input.data, data.stream.pos, 0, false}, true};
+   Wire reader = {{input.data, data.stream.pos, 0, false}, true};
    visual(&reader, &received);
    VERIFY(fw_net_done(reader.stream) && received.kind == FX_MOLOTOV && received.sound == S_MOLOTOV);
    VERIFY(received.a.z == mark.a.z && received.b.z == 1);
