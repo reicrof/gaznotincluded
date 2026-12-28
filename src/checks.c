@@ -617,12 +617,74 @@ static int compare_times(const void *a, const void *b)
    return (x > y) - (x < y);
 }
 
+// Exercise authored components alongside the transient pools. An even
+// number of edits leaves each furniture record in its original slot.
+static void furniture_cost(App *g)
+{
+   enum { SAMPLES = 61, LOOPS = 1024 };
+   const char *key = "grenville.furniture";
+   fw_component_type_t type = fw_component_find(g->reg, key);
+   fw_tag_t tag = fw_tag_find(g->reg, key);
+   CHECK(type.value && tag.value);
+   Id ids[PROPS];
+   for (int i = 0; i < PROPS; ++i)
+      ids[i] = g->level->furn[(17 * i) % PROPS].id;
+   uint64_t reads[SAMPLES], edits[SAMPLES], sum = 0;
+   uint64_t mark = fw_alloc_pos(g->game->level);
+   for (int sample = -8; sample < SAMPLES; ++sample)
+   {
+      uint64_t start = fw_monotonic_ns();
+      for (int j = 0; j < LOOPS; ++j)
+         for (int i = 0; i < PROPS; ++i)
+         {
+            const LodgeProp *prop = fw_component_read(g->reg, ids[i], type);
+            if (!prop)
+               CHECK(prop);
+            sum += prop->slot;
+         }
+      uint64_t mid = fw_monotonic_ns();
+      for (int j = 0; j < LOOPS; ++j)
+      {
+         fw_query_t q = fw_entities_tagged_with(g->reg, (fw_placement_id_t){1}, tag, type);
+         Id id;
+         while (fw_query_next(&q, &id))
+         {
+            LodgeProp *prop = fw_component_edit(g->reg, id, type);
+            if (!prop)
+               CHECK(prop);
+            prop->slot = PROPS - 1 - prop->slot;
+            sum += prop->slot;
+         }
+      }
+      uint64_t end = fw_monotonic_ns();
+      if (sample >= 0)
+      {
+         reads[sample] = mid - start;
+         edits[sample] = end - mid;
+      }
+   }
+   CHECK(sum == (uint64_t)(SAMPLES + 8) * LOOPS * PROPS * (PROPS - 1));
+   CHECK(fw_alloc_pos(g->game->level) == mark);
+   for (unsigned i = 0; i < PROPS; i++)
+   {
+      const LodgeProp *prop = fw_component_read(g->reg, g->level->furn[i].id, type);
+      CHECK(prop && prop->slot == i);
+   }
+   qsort(reads, SAMPLES, sizeof(*reads), compare_times);
+   qsort(edits, SAMPLES, sizeof(*edits), compare_times);
+   double count = LOOPS * PROPS;
+   printf("Lodge median/p95, ID read %.2f/%.2f ns, tagged edit %.2f/%.2f ns per prop, level growth 0\n",
+          reads[30] / count, reads[57] / count, edits[30] / count, edits[57] / count);
+}
+
 // Timings are diagnostic. Verify the checksum, allocation high-water marks
 // and handle lifetimes without setting a machine-specific speed threshold.
 static void pool_checks(App *g)
 {
    Simulation *s = g->sim;
    CHECK(match_records(g));
+   if (getenv("GREN_ENTITY_BENCH"))
+      furniture_cost(g);
    unsigned available = fw_entity_registry_available(g->reg);
    const Round shot = {.dir = {0, 0, -1}, .gun = PISTOL, .owner = 0, .left = 50};
    uint64_t level = 0, engine = 0, elapsed[31], reads[31];

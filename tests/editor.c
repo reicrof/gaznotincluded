@@ -111,7 +111,8 @@ static void next_scene(App *g)
 {
    if (step == 12)
    {
-      puts("Live draw IDs passed for three lodge layouts and four grid stages");
+      if (!strcmp(mode, "entities"))
+         puts("Live draw IDs passed for three lodge layouts and four grid stages");
       fw_game_exit(g->game, 0);
       return;
    }
@@ -119,7 +120,8 @@ static void next_scene(App *g)
    {
       lobby(g);
       Match *m = &g->sim->m;
-      int count = 3 + step / 4 * 3;
+      static const int sizes[] = {1, 4, 10};
+      int count = !strcmp(mode, "layout") ? sizes[step / 4] : 3 + step / 4 * 3;
       for (int i = 1; i < count; ++i)
          m->player[i] = (Player){.joined = 1, .in = 1, .avatar = i % 3, .role = SUPPORT};
       start(g);
@@ -130,6 +132,8 @@ static void next_scene(App *g)
       sync_actors(g);
    }
    grid_set_stage(g, step++ % 4);
+   if (!strcmp(mode, "layout"))
+      fw_renderer_capture_next(g->game->renderer, true);
 }
 
 
@@ -848,8 +852,22 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    Lighting *l = &g->lighting;
    if (g->sim->now < 8)
       return;
-   if (!strcmp(mode, "entities"))
+   if (!strcmp(mode, "layout") || !strcmp(mode, "entities"))
    {
+      if (step && !strcmp(mode, "layout"))
+      {
+         const Match *m = &g->sim->m;
+         REQUIRE(g->level->lodge.doors == 2 + (step - 1) / 4 && m->power == (step - 1) % 4);
+         char path[4096];
+         int n = snprintf(path, sizeof path, "%s/lodge-%d-%d.rgba", getenv("GREN_EDITOR_ROOT"), m->count, m->power);
+         REQUIRE(n > 0 && (size_t)n < sizeof path);
+         size_t bytes = (size_t)info.width * info.height * 4;
+         fw_alloc_tmp_t tmp = fw_alloc_tmp_begin(game->frame);
+         void *pixels = fw_alloc_push(game->frame, bytes);
+         REQUIRE(pixels && fw_renderer_read_capture(game->renderer, info.width, info.height, pixels, bytes));
+         REQUIRE(SDL_SaveFile(path, pixels, bytes));
+         fw_alloc_tmp_end(&tmp);
+      }
       next_scene(g);
       return;
    }
