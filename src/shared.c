@@ -11,7 +11,6 @@ typedef struct
    App staged;
    App *active;
    bool restart;
-   LodgeMap lodge;
 } LodgeCandidate;
 
 static bool prepare(const fw_game_t *game, fw_game_map_t *map)
@@ -21,7 +20,7 @@ static bool prepare(const fw_game_t *game, fw_game_map_t *map)
    const void *bytes = fw_editor_map_data(game, &size);
    LodgeCandidate *candidate = map->host = fw_alloc_push_struct(map->storage, LodgeCandidate);
    App *next = &candidate->staged;
-   if (!bytes || !lodge_decode(next, &candidate->lodge, bytes, size))
+   if (!bytes || !lodge_decode(next, map->storage, bytes, size))
    {
       fprintf(stderr, "Shared map rejected: invalid Grenville layout or lighting\n");
       return false;

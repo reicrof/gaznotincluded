@@ -58,6 +58,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "include/fieldwork/fw_skylight.glsl",
         "include/SDL3/SDL.h",
         if (b.graph.host.result.os.tag == .macos) "bin/shaders/scene.frag.msl" else "bin/shaders/scene.frag.spv",
+        if (b.graph.host.result.os.tag == .macos) "bin/shaders/shadow_fade.frag.msl" else "bin/shaders/shadow_fade.frag.spv",
         "bin/assets/audio",
         "bin/assets/ui",
     }) |file| {

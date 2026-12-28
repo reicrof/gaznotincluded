@@ -556,7 +556,7 @@ static bool display_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_
       {
          FallImpact e = {.serial = p->generation, .tick = p->score, .kind = p->attributes[0],
                          .origin = p->position, .delta = v(p->yaw, p->pitch, p->roll), .radius = p->eye_height};
-         if (!valid_impact(&e) || m->ticks - e.tick >= FALL_TICKS)
+         if (!valid_impact(&e) || m->ticks - e.tick >= IMPACT_TICKS)
             return false;
          s->impacts[id - IMPACTS] = e;
          continue;
@@ -932,7 +932,7 @@ static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, 
       scene->opts.headless = g->opts.headless;
       if (!create_effects(scene->reviewLevel, scene->sim))
          return false;
-      scene->reg = fw_entity_registry_create_with_groups(host, LAMP_COUNT + 1, 1);
+      scene->reg = fw_entity_registry_create_with_groups(host, LIGHT_ENTITIES, 1);
       if (!scene->reg || !grid_bind(scene))
       {
          if (scene->reg)

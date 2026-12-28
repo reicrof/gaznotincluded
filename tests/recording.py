@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     log = pair(exe + serve + ["--ticks", "360", "--record"], host, exe + join + ["--ticks", "81"])
     assert "automatic=1 manual=1 limit=134217728" in log
     folder = preferences(root / "server")
-    recording = folder / "host-v9.replay"
+    recording = folder / "host-v10.replay"
     assert recording.stat().st_size
     run(exe + ["--host-replay", recording], environment(root / "viewer"))
     bad = root / "truncated.replay"
@@ -89,16 +89,16 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
 
     # An idle peer cannot start a run. A single Ready on an ordinary headless
     # server must start one without F12, a host pawn or a scripted server.
-    assert not list(folder.glob("host-v9-*.fwm"))
+    assert not list(folder.glob("host-v10-*.fwm"))
     dedicated = environment(root / "dedicated")
     pair(exe + serve + ["--ticks", "240", "--record"], dedicated,
          exe + join + ["--autoplay", "--ticks", "120"])
     recordings = preferences(root / "dedicated")
-    match, = recordings.glob("host-v9-*.fwm")
+    match, = recordings.glob("host-v10-*.fwm")
     driver = [str(build / "editor_test"), "--threaded"]
     viewer = dict(environment(root / "viewer"), GREN_REPLAY_TEST="host-dedicated")
     assert "Dedicated replay follows the only participant" in run(driver + ["--review", match], viewer)
-    run(exe + ["--host-replay", recordings / "host-v9.replay"], environment(root / "viewer"))
+    run(exe + ["--host-replay", recordings / "host-v10.replay"], environment(root / "viewer"))
     print("PASS dedicated Ready, match capture and deterministic host playback")
 
     graphics = dict(host, GREN_REPLAY_TEST="host-live")
@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     assert "phase=4" in run(driver + ["--host-replay", recording], offline)
     clip = run(driver + ["--host-replay", "clip"], offline)
     assert "Offline host verified" in clip and "Restored pending purchase" in clip
-    match, = folder.glob("host-v9-*.fwm")
+    match, = folder.glob("host-v10-*.fwm")
     review = run(driver + ["--review", match], offline)
     assert "Match viewer verified" in review and "Recovered solved survivor pose" in review
     print("PASS survivor bones, isolated hosted playback, robot fall seek and legacy match layouts")
@@ -123,13 +123,13 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     (guest_folder / "settings.txt").write_text("2 0 0.0024 0.7 1 1 1 0")
     shared = dict(graphics, GREN_REVIEW_DONE=str(root / "reviewed"))
     pair(driver + serve + ["--record"], shared, driver + join, True)
-    assert len(list(folder.glob("host-v9-*.fwm"))) == 2
+    assert len(list(folder.glob("host-v10-*.fwm"))) == 2
     assert "Offline host verified" in run(driver + ["--host-replay", recording], offline)
     print("PASS shared review from results, independent cameras, seek and private verification")
     results = dict(host, GREN_REPLAY_TEST="host-results")
     for extra in ([], ["--no-history"]):
         assert "Verified manual end" in run(driver + serve + extra, results)
-    assert len(list(folder.glob("host-v9-*.fwm"))) == 6
+    assert len(list(folder.glob("host-v10-*.fwm"))) == 6
     run(exe + ["--review", "latest"], host)
     interrupted = dict(host, GREN_REPLAY_TEST="host-interrupted", FW_REPLAY_MIB="0")
     assert "Verified offline review" in run(driver + serve, interrupted)

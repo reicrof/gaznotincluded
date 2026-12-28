@@ -46,6 +46,8 @@ int main(void)
 #endif
    if (game)
       return fw_game_add_gameplay_revision(game, 1) && fw_ragdoll_activate(NULL, NULL, NULL, 0, 0, NULL) &&
+             fw_entity_set_name(game->entities, (fw_entity_id_t){0}, "Chair") &&
+             fw_entity_name(game->entities, (fw_entity_id_t){0}) &&
              fw_physics_radial_impulse(NULL, (fw_radial_impulse_t){0}) &&
              fw_ragdoll_radial_impulse(NULL, (fw_ragdoll_id_t){0}, (fw_radial_impulse_t){0}) &&
              fw_editor_ragdoll_dirty(NULL) && fw_game_press(game, 0) && fw_game_release(game, 0) &&

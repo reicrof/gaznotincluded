@@ -67,12 +67,13 @@ bool grid_bind(App *g)
        {env, "fog_color", FW_FIELD_COLOR, {.vector = dark.fog_color}},
        {fw_light_schema(), "gain", FW_FIELD_FLOAT, {.number = .31f}}};
    if (!member(g, &grid->sky, rig->skyId) ||
+       !fw_entity_set_name(g->reg, grid->sky, g->map->skyName) ||
        fw_environment_attach(g->reg, grid->sky, sky(map, true)) != FW_COMPONENT_OK ||
        fw_light_attach(g->reg, grid->sky, sun) != FW_COMPONENT_OK ||
        !profiles(g, grid->sky, blackout, COUNT(blackout)))
       return false;
    grid->powered = true;
-   return true;
+   return lodge_bind_lights(g);
 }
 
 static bool supplied(int stage)

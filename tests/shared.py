@@ -156,14 +156,14 @@ def check(work, stack):
         advance("play", "f")
         phase("edit")
         if run == 1:
-            author.call("edit", moved(author.data, "Hall_north", 1.25))
+            author.call("edit", moved(author.data, "Hall north light", 1.25))
             finish("c")
             phase("edit")
             assert path.read_bytes() == original
         if run == 2:
             # This GLB is well formed, but a body outside the routing grid
             # must fail preparation without replacing the running world.
-            author.call("edit", moved(author.data, "Table_5", 60))
+            author.call("edit", moved(author.data, "Table 02", 60))
             finish("p")
             phase("edit")
             assert path.read_bytes() == original
@@ -171,7 +171,7 @@ def check(work, stack):
                 assert log(role).count("Grenville activated") == 1
             author.call("undo")
         table = 2.6 - run * .5
-        author.call("edit", moved(author.data, "Table_5", table))
+        author.call("edit", moved(author.data, "Table 02", table))
         if run == 1:
             tap("h", "guest")
         finish(choice)

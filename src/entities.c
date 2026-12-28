@@ -24,7 +24,7 @@ static const fw_component_field_t spawns[] = {
 #undef LINK
 
 #define TYPE(name, T, fields) {"grenville." name, 1, sizeof(T), NULL, fields, COUNT(fields), NULL}
-static const fw_component_schema_t types[ENTITY_KINDS] = {
+static const fw_component_schema_t types[SIM_KINDS] = {
     [ENTITY_PLAYER] = TYPE("player", PlayerLinks, players),
     [ENTITY_ROBOT] = TYPE("robot", RobotLinks, robots),
     [ENTITY_ATV] = TYPE("atv", VehicleLinks, vehicles),
@@ -91,7 +91,7 @@ bool open_match(App *g)
    s->group = fw_entity_group_create(g->reg);
    if (!s->group.value)
       return false;
-   for (int i = 0; i < ENTITY_KINDS; ++i)
+   for (int i = 0; i < SIM_KINDS; ++i)
       if (types[i].key && !s->type[i].value)
       {
          s->type[i] = fw_component_register(g->reg, types + i);
@@ -143,7 +143,7 @@ bool guest_entities(App *g)
    Simulation *s = g->sim;
    if (!s->group.value)
    {
-      if (!open_match(g))
+      if (!open_match(g) || !lodge_bind_static(g))
          return false;
       for (int i = 0; i < PROPS; ++i)
       {
@@ -315,7 +315,8 @@ int attack_owner(const App *g, Id id, int kind)
 static const char *timeline_name(uint16_t kind)
 {
    static const char *const names[ENTITY_KINDS] = {
-       [ENTITY_PLAYER] = "Player", [ENTITY_ROBOT] = "Robot", [ENTITY_FURNITURE] = "Furniture",
+       [ENTITY_PLAYER] = "Player", [ENTITY_ROBOT] = "Robot", [ENTITY_FURNITURE] = "Movable prop",
+       [ENTITY_SURFACE] = "Surface", [ENTITY_COLLIDER] = "Collider", [ENTITY_SCENERY] = "Scenery",
        [ENTITY_CONTROL] = "Control", [ENTITY_GRID] = "Lighting", [ENTITY_ATV] = "ATV", [ENTITY_SHOT] = "Projectile",
        [ENTITY_LOOT] = "Loot", [ENTITY_AREA] = "Area effect", [ENTITY_LIMB] = "Limb"};
    return kind < ENTITY_KINDS ? names[kind] : NULL;
@@ -325,6 +326,7 @@ static const char *hierarchy_tag(uint16_t kind)
 {
    static const char *const tags[ENTITY_KINDS] = {
        [ENTITY_PLAYER] = "Character", [ENTITY_ROBOT] = "Character", [ENTITY_FURNITURE] = "Prop",
+       [ENTITY_SURFACE] = "Geometry", [ENTITY_COLLIDER] = "Collider", [ENTITY_SCENERY] = "Prop",
        [ENTITY_CONTROL] = "Interaction", [ENTITY_GRID] = "Lighting", [ENTITY_ATV] = "Vehicle",
        [ENTITY_SHOT] = "Effect", [ENTITY_LOOT] = "Pickup", [ENTITY_AREA] = "Effect", [ENTITY_LIMB] = "Ragdoll"};
    return kind < ENTITY_KINDS ? tags[kind] : NULL;
@@ -338,6 +340,17 @@ static bool timeline_bounds(const fw_game_t *game, Id id, fw_box_geometry_t *out
    V center, size = v(.3f, .3f, .3f);
    switch (ref.kind)
    {
+      case ENTITY_SURFACE:
+      case ENTITY_COLLIDER:
+      case ENTITY_SCENERY:
+      {
+         const fw_box_t *box = fw_box_get(game->entities, id);
+         if (!box)
+            return false;
+         center = box->center;
+         size = mul(box->half_extents, 2);
+         break;
+      }
       case ENTITY_ROBOT:
       {
          const Robot *robot = ref.object;

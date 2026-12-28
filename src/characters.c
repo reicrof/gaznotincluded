@@ -312,6 +312,7 @@ bool draw_fall(Models *m, int i, float alpha, RobotPose *mounts)
    if (!pose)
       return false;
    robot_mounts(m->g->actors + AVATARS, pose, mounts);
+   body.fade_out = fall_fade(m->g, i, alpha);
    submit_character(m, AVATARS, body, pose);
    return true;
 }

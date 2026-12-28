@@ -2,24 +2,30 @@
 #include <fieldwork/map_file.h>
 #include <sys/stat.h>
 
-// Authored values only. Keep static batches out of the match registry.
+// The immutable map supplies authoring data. Only the current layout gets live IDs.
 enum { GEOMETRY, COLLIDERS, PROPS_GROUP, SPAWNS, LIGHTING, ENVIRONMENT, CONTROLS, GROUPS };
 enum { BLACKOUT, POWERED, MOON, FOG, ENV_COUNT };
 enum { GRID_CIRCUIT, ALWAYS_ON };
+enum { NO_BODY, SENSOR, SOLID };
 typedef struct { uint32_t role; } Role;
 typedef struct { uint32_t layouts, control; } Collider;
 typedef struct
 {
-   uint32_t layouts, tile;
+   uint32_t layouts, tile, body;
    V tint;
    fw_authored_id_t lamp;
    bool breaker;
 } Surface;
-typedef struct { uint32_t part; } Scenery;
-typedef struct { uint32_t slot; } Spawn;
 typedef struct
 {
-   uint32_t slot, circuit;
+   uint32_t part, body;
+   V body_size, body_offset;
+} Scenery;
+typedef struct { uint32_t slot; } Spawn;
+typedef struct { uint32_t role, body; } Fixture;
+typedef struct
+{
+   uint32_t slot, circuit, body;
    bool flicker;
    float pulse, frequency, phase, sway, sway_frequency;
 } Drive;
@@ -33,6 +39,10 @@ static const char *const tiles[] = {"concrete", "panel", "hazard", "signal"};
 static const char *const kinds[] = {"chair", "table", "barrel", "crate", "shelf", "couch", "canoe", "woodpile", "log"};
 static const char *const circuits[] = {"grid", "always"};
 static const char *const modes[] = {"blackout", "powered"};
+static const char *const bodies[] = {"none", "sensor", "solid"};
+static const char *const fixtures[] = {
+    "north_search", "south_search", "hearth", "campfire", "breaker", "generator"};
+_Static_assert(COUNT(fixtures) == FIXTURES, "Missing fixture role");
 _Static_assert(COUNT(groups) == GROUPS && COUNT(controls) == CONTROL_COUNT, "Missing lodge role");
 _Static_assert(COUNT(tiles) == FW_SIGNAL + 1 && COUNT(kinds) == LOG + 1, "Missing material or prop kind");
 
@@ -46,17 +56,20 @@ static const fw_component_field_t group_fields[] = {CHOICE(Role, role, groups)};
 static const fw_component_field_t control_fields[] = {CHOICE(Role, role, controls)};
 static const fw_component_field_t surface_fields[] = {
     FIELD(Surface, layouts, UINT, 1, 7), CHOICE(Surface, tile, tiles), FIELD(Surface, tint, COLOR, 0, 16),
-    FIELD(Surface, lamp, REFERENCE, 0, 0), FIELD(Surface, breaker, BOOL, 0, 1)};
+    FIELD(Surface, lamp, REFERENCE, 0, 0), FIELD(Surface, breaker, BOOL, 0, 1), CHOICE(Surface, body, bodies)};
 static const char *const control_links[] = {"none", "button", "store", "breaker", "generator"};
 static const fw_component_field_t collider_fields[] = {
     FIELD(Collider, layouts, UINT, 1, 7), CHOICE(Collider, control, control_links)};
-static const fw_component_field_t scenery_fields[] = {FIELD(Scenery, part, UINT, 14, 31)};
+static const fw_component_field_t scenery_fields[] = {
+    FIELD(Scenery, part, UINT, 14, 31), CHOICE(Scenery, body, bodies),
+    FIELD(Scenery, body_size, VEC3, 0, 100), FIELD(Scenery, body_offset, VEC3, -100, 100)};
 static const fw_component_field_t prop_fields[] = {FIELD(LodgeProp, slot, UINT, 0, PROPS - 1), CHOICE(LodgeProp, kind, kinds)};
 static const fw_component_field_t spawn_fields[] = {FIELD(Spawn, slot, UINT, 0, MAXP - 1)};
+static const fw_component_field_t fixture_fields[] = {CHOICE(Fixture, role, fixtures), CHOICE(Fixture, body, bodies)};
 static const fw_component_field_t drive_fields[] = {
     FIELD(Drive, slot, UINT, 0, LAMP_COUNT - 1), CHOICE(Drive, circuit, circuits), FIELD(Drive, flicker, BOOL, 0, 1),
     FIELD(Drive, pulse, FLOAT, 0, 1), FIELD(Drive, frequency, FLOAT, 0, 20), FIELD(Drive, phase, FLOAT, -12, 12),
-    FIELD(Drive, sway, FLOAT, 0, 2), FIELD(Drive, sway_frequency, FLOAT, 0, 20)};
+    FIELD(Drive, sway, FLOAT, 0, 2), FIELD(Drive, sway_frequency, FLOAT, 0, 20), CHOICE(Drive, body, bodies)};
 static const fw_component_field_t sky_fields[] = {CHOICE(Sky, mode, modes), FIELD(Sky, ambient, FLOAT, 0, 4)};
 static const fw_component_field_t moon_fields[] = {
     FIELD(Moon, color, COLOR, 0, 4), FIELD(Moon, direction, VEC3, -10, 10), FIELD(Moon, intensity, FLOAT, 0, 4)};
@@ -65,7 +78,7 @@ static const fw_component_field_t fog_fields[] = {FIELD(Fog, density, FLOAT, 0, 
 #undef CHOICE
 
 enum { GROUP_DATA, CONTROL_DATA, SURFACE_DATA, COLLIDER_DATA, SCENERY_DATA, FURNITURE_DATA,
-       SPAWN_DATA, LAMP_DATA, SKY_DATA, MOON_DATA, FOG_DATA };
+       SPAWN_DATA, LAMP_DATA, SKY_DATA, MOON_DATA, FOG_DATA, FIXTURE_DATA };
 #define SCHEMA(key, T, fields, defaults) {"grenville." key, 1, sizeof(T), defaults, fields, COUNT(fields), NULL}
 static const Surface surface_default = {.layouts = 7, .tint = {1, 1, 1}};
 static const Collider collider_default = {7};
@@ -81,7 +94,8 @@ static const fw_component_schema_t schemas[] = {
     [LAMP_DATA] = SCHEMA("lamp", Drive, drive_fields, NULL),
     [SKY_DATA] = SCHEMA("sky", Sky, sky_fields, NULL),
     [MOON_DATA] = SCHEMA("moon", Moon, moon_fields, NULL),
-    [FOG_DATA] = SCHEMA("fog", Fog, fog_fields, NULL)};
+    [FOG_DATA] = SCHEMA("fog", Fog, fog_fields, NULL),
+    [FIXTURE_DATA] = SCHEMA("fixture", Fixture, fixture_fields, NULL)};
 #undef SCHEMA
 
 fw_component_catalog_t lodge_catalog(void)
@@ -93,8 +107,133 @@ bool lodge_bind_prop(App *g, int slot, Id id)
 {
    LodgeProp data = {.slot = slot, .kind = g->map->props[slot].kind};
    return fw_entity_bind_authored(g->reg, id, (fw_placement_id_t){1}, g->map->propIds[slot]) &&
+          fw_entity_set_name(g->reg, id, g->map->propNames[slot]) &&
           fw_component_attach(g->reg, id, &schemas[FURNITURE_DATA], &data) == FW_COMPONENT_OK &&
+          fw_entity_add_tag(g->reg, id, fw_tag_intern(g->reg, "Furniture")) &&
+          fw_entity_add_tag(g->reg, id, fw_tag_intern(g->reg, kinds[data.kind])) &&
           fw_entity_add_tag(g->reg, id, fw_tag_intern(g->reg, "grenville.furniture"));
+}
+
+typedef struct LodgeNode
+{
+   fw_authored_id_t uid;
+   char name[128];
+   unsigned schema, layouts, body;
+   fw_box_t box;
+   fw_instance_t shape;
+   union
+   {
+      Surface surface;
+      Scenery scenery;
+      Collider collider;
+      Drive drive;
+      Fixture fixture;
+   } data;
+} LodgeNode;
+
+static bool tag(App *g, Id id, const char *name)
+{
+   return fw_entity_add_tag(g->reg, id, fw_tag_intern(g->reg, name));
+}
+
+static bool attach_node(App *g, Id id, const LodgeNode *o)
+{
+   const fw_component_schema_t *schema = schemas + o->schema;
+   return fw_entity_set_name(g->reg, id, o->name) && tag(g, id, schema->key) &&
+          fw_component_attach(g->reg, id, schema, &o->data) == FW_COMPONENT_OK &&
+          fw_component_attach(g->reg, id, fw_box_schema(), &o->box) == FW_COMPONENT_OK;
+}
+
+bool lodge_bind_lights(App *g)
+{
+   PowerGrid *grid = &g->sim->grid;
+   for (unsigned i = 1; i <= g->map->count; ++i)
+   {
+      const LodgeNode *o = g->map->nodes + i;
+      Id id;
+      if (o->schema == LAMP_DATA)
+         id = grid->lamps[o->data.drive.slot];
+      else if (o->schema == FIXTURE_DATA)
+      {
+         unsigned role = o->data.fixture.role;
+         Id *slot = &g->level->fixtures[role];
+         id = *slot = fw_entity_create(g->reg, (fw_entity_desc_t){
+             .object = slot, .kind = ENTITY_GRID, .local_only = true});
+         if (!id.value || !fw_entity_bind_authored(g->reg, id, (fw_placement_id_t){1}, o->uid) ||
+             fw_light_attach(g->reg, id, g->map->fixtures[role]) != FW_COMPONENT_OK)
+            return false;
+      }
+      else
+         continue;
+      if (!attach_node(g, id, o) || !tag(g, id, "Light"))
+         return false;
+   }
+   return true;
+}
+
+static bool attach_body(App *g, Id id, const LodgeNode *o)
+{
+   fw_instance_t box = o->shape;
+   fw_physics_collider_t collider = {
+       .center = box.center, .dimensions = box.size, .tilt = box.tilt, .trigger = o->body == SENSOR};
+   fw_shape_t shape = {.size = box.size};
+   fw_rigid_t rigid = {.shapes = &shape, .count = 1};
+   if (box.yaw)
+   {
+      box.size = v(1, 1, 1);
+      fw_part_pose_t pose = fw_box_pose(box);
+      shape.axes[0] = pose.x;
+      shape.axes[1] = pose.y;
+      shape.axes[2] = pose.z;
+      collider.tilt = 0;
+      collider.rigid = &rigid;
+   }
+   return fw_entity_attach_collider(g->reg, id, g->level->world, collider) != NULL;
+}
+
+// Match records and IDs live in the simulation. The map and its strings
+// remain outside checkpoints. Guests bind the same objects without physics.
+bool lodge_bind_static(App *g)
+{
+   Simulation *s = g->sim;
+   if (g->level->lodge.doors < 2 || g->level->lodge.doors > 4)
+      return false;
+   unsigned layout = 1u << (g->level->lodge.doors - 2);
+   for (unsigned i = 1; i <= g->map->count; ++i)
+   {
+      const LodgeNode *o = g->map->nodes + i;
+      if (!(o->layouts & layout))
+         continue;
+      Id id;
+      if (o->schema == LAMP_DATA)
+         id = s->grid.lamps[o->data.drive.slot];
+      else if (o->schema == FIXTURE_DATA)
+         id = g->level->fixtures[o->data.fixture.role];
+      else
+      {
+         if (o->schema == COLLIDER_DATA && o->data.collider.control)
+            continue; // The control itself owns this solid and its interaction slots.
+         int kind = o->schema == SCENERY_DATA ? ENTITY_SCENERY :
+                    o->schema == SURFACE_DATA ? ENTITY_SURFACE : ENTITY_COLLIDER;
+         id = fw_entity_create(g->reg, (fw_entity_desc_t){
+             .object = &g->level->fixed[i], .group = s->group, .kind = kind, .local_only = true});
+         if (!id.value || !fw_entity_bind_authored(g->reg, id, (fw_placement_id_t){1}, o->uid) ||
+             !attach_node(g, id, o))
+            return false;
+         if (kind == ENTITY_SCENERY)
+         {
+            unsigned part = o->data.scenery.part;
+            const char *category = part <= 16 ? "Tree" : part == 28 ? "Bush" : part == 31 ? "Lighting" :
+                                   part == 21 ? "Crate" : part == 17 ? "Rock" : "Kitchen";
+            if (!tag(g, id, category) || !tag(g, id, "Scenery"))
+               return false;
+         }
+      }
+      g->level->fixed[i] = id;
+      if (g->level->world && o->body && !attach_body(g, id, o))
+         return false;
+   }
+   return true;
 }
 
 typedef struct
@@ -133,24 +272,70 @@ static bool box_transform(const fw_map_node_t *node, fw_instance_t *box)
 // Three optional debug tables each add one top and two legs.
 enum { DEBUG_BOXES = 9 };
 
+// Fieldwork stores half-extents in local units. The query, visible box and
+// default collider all use the edited transform, including matrix saves.
+static LodgeNode *read_box(const fw_map_file_t *file, LodgeMap *map, const fw_map_node_t *node,
+                           unsigned schema, fw_instance_t *b)
+{
+   if (!node->editable || map->count >= LODGE_NODES || !box_transform(node, b))
+      return NULL;
+   LodgeNode *o = &map->nodes[++map->count];
+   if (!fw_map_file_read(file, node->index, NULL, fw_box_schema(), &o->box, sizeof o->box))
+      return NULL;
+   V h = o->box.half_extents;
+   o->box.center = b->center;
+   for (int i = 0; i < 3; ++i)
+      o->box.axes[i] = unit(column(node->local + 4 * i));
+   o->box.half_extents = v(h.x * b->size.x, h.y * b->size.y, h.z * b->size.z);
+   b->size = mul(o->box.half_extents, 2);
+   if (len(b->size) > 500 || fminf(b->size.x, fminf(b->size.y, b->size.z)) < .001f)
+      return NULL;
+   o->uid = node->uid;
+   strcpy(o->name, node->name);
+   o->schema = schema;
+   o->layouts = 7;
+   o->shape = *b;
+   return o;
+}
+
+// The route grid and guest prediction use X-tilted walls. Enclose yawed
+// solids conservatively there, while physics keeps the exact oriented box.
+static bool add_solid(Lodge *l, const LodgeNode *o, unsigned control)
+{
+   if (o->body != SOLID)
+      return true;
+   if (l->ns >= COUNT(l->solid) - DEBUG_BOXES)
+      return false;
+   fw_instance_t b = o->shape;
+   if (b.yaw)
+   {
+      fw_part_pose_t p = fw_box_pose(b);
+      b.size = v(fabsf(p.x.x) + fabsf(p.y.x) + fabsf(p.z.x),
+                 fabsf(p.x.y) + fabsf(p.y.y) + fabsf(p.z.y),
+                 fabsf(p.x.z) + fabsf(p.y.z) + fabsf(p.z.z));
+      b.tilt = 0;
+   }
+   l->solid[l->ns++] = (Wall){b.center, b.size, b.tilt, control, true};
+   return true;
+}
+
 static bool geometry(const fw_map_file_t *file, LodgeMap *map, const MapLighting *lights,
                      const fw_map_node_t *node, bool collider)
 {
    fw_instance_t b = {0};
-   unsigned layouts, control = 0;
+   unsigned control = 0;
    int fixture = -2;
-   if (!node->mesh || !box_transform(node, &b))
+   LodgeNode *o = read_box(file, map, node, collider ? COLLIDER_DATA : SURFACE_DATA, &b);
+   if (!o)
       return false;
    if (collider)
    {
-      // Keep Fieldwork's native collision role in sync with the game batch.
-      fw_map_marker_t marker = {.extras_json = node->extras_json};
-      char type[8];
       Collider wall;
-      if (b.yaw != 0 || !READ(file, node, COLLIDER_DATA, wall) ||
-          fw_map_marker_string(&marker, "collision", type, sizeof type) != FW_MAP_STRING || strcmp(type, "box"))
+      if (!READ(file, node, COLLIDER_DATA, wall) || (wall.control && b.yaw))
          return false;
-      layouts = wall.layouts;
+      o->data.collider = wall;
+      o->layouts = wall.layouts;
+      o->body = SOLID;
       control = wall.control;
    }
    else
@@ -158,7 +343,9 @@ static bool geometry(const fw_map_file_t *file, LodgeMap *map, const MapLighting
       Surface art;
       if (!READ(file, node, SURFACE_DATA, art))
          return false;
-      layouts = art.layouts;
+      o->data.surface = art;
+      o->layouts = art.layouts;
+      o->body = art.body;
       b.tint = art.tint;
       b.tile = art.tile;
       if (art.breaker)
@@ -177,17 +364,16 @@ static bool geometry(const fw_map_file_t *file, LodgeMap *map, const MapLighting
    // Preserve the original submission order within each roster variant.
    for (int i = 0; i < COUNT(map->layouts); i++)
    {
-      if (!(layouts & (1 << i)))
+      if (!(o->layouts & (1 << i)))
          continue;
       Lodge *l = &map->layouts[i];
-      if (collider)
+      if (!control)
+         ++l->fixedCount;
+      if (!add_solid(l, o, control))
+         return false;
+      if (!collider)
       {
-         if (l->ns >= COUNT(l->solid) - DEBUG_BOXES)
-            return false;
-         l->solid[l->ns++] = (Wall){b.center, b.size, b.tilt, control};
-      }
-      else
-      {
+         l->artNode[l->n] = map->count;
          if (l->n >= COUNT(l->art) - DEBUG_BOXES)
             return false;
          if (fixture != -2)
@@ -217,25 +403,43 @@ static bool prop(const fw_map_file_t *file, LodgeMap *map, const fw_map_node_t *
    Scenery model;
    bool fixed = READ(file, node, SCENERY_DATA, model);
    bool movable = READ(file, node, FURNITURE_DATA, body);
-   if (fixed == movable || !box_transform(node, &b) || b.tilt != 0)
+   if (fixed == movable)
       return false;
    if (fixed)
    {
-      if (b.size.x != b.size.y || b.size.x != b.size.z)
+      LodgeNode *o = read_box(file, map, node, SCENERY_DATA, &b);
+      if (!o || b.tilt)
          return false;
+      o->data.scenery = model;
+      o->body = model.body;
+      // Trunks and appliances use a narrower collision proxy in metres.
+      V size = model.body_size;
+      if (len(size))
+      {
+         if (fminf(size.x, fminf(size.y, size.z)) < .001f)
+            return false;
+         o->shape.size = size;
+         if (model.part <= 16)
+            o->shape.yaw = 0; // Original axis-aligned trunks.
+      }
+      o->shape.center = add(b.center, model.body_offset);
       for (int i = 0; i < COUNT(map->layouts); i++)
       {
          Lodge *l = &map->layouts[i];
-         if (l->nm == COUNT(l->mesh))
+         if (l->nm == COUNT(l->mesh) || !add_solid(l, o, 0))
             return false;
          int k = l->nm++;
+         ++l->fixedCount;
+         l->meshNode[k] = map->count;
          l->mesh[k] = model.part;
          l->xyz[k] = b.center;
-         l->scale[k] = b.size.x;
+         l->scale[k] = b.size;
          l->angle[k] = -b.yaw;
       }
       return true;
    }
+   if (!box_transform(node, &b) || b.tilt)
+      return false;
    unsigned slot = body.slot;
    if (!fw_map_file_has_tag(file, node->index, "grenville.furniture") || map->props[slot].size.x ||
        !playable(b.center) || b.size.x < .05f || b.size.y < .05f || b.size.z < .05f ||
@@ -243,17 +447,41 @@ static bool prop(const fw_map_file_t *file, LodgeMap *map, const fw_map_node_t *
       return false;
    map->props[slot] = (Furniture){.pos = b.center, .size = b.size, .kind = body.kind, .yaw = b.yaw};
    map->propIds[slot] = node->uid;
+   strcpy(map->propNames[slot], node->name);
    return true;
 }
 
-static bool read_lamp(const fw_map_file_t *file, const fw_map_node_t *node, MapLighting *lights)
+static bool read_lamp(const fw_map_file_t *file, LodgeMap *map, const fw_map_node_t *node, MapLighting *lights)
 {
    Drive drive;
+   Fixture fixture;
    fw_light_settings_t native;
-   if (!READ(file, node, LAMP_DATA, drive) || lights->lamps[drive.slot] >= 0 ||
-       !fw_map_file_read(file, node->index, NULL, fw_light_schema(), &native, sizeof native) ||
-       native.light.type != FW_LIGHT_POINT || !native.enabled || native.gain != 1 || native.flicker || native.light.volumetric)
+   bool special = READ(file, node, FIXTURE_DATA, fixture);
+   if (special == READ(file, node, LAMP_DATA, drive) ||
+       !fw_map_file_read(file, node->index, NULL, fw_light_schema(), &native, sizeof native))
       return false;
+   fw_instance_t b = {0};
+   LodgeNode *o = read_box(file, map, node, special ? FIXTURE_DATA : LAMP_DATA, &b);
+   if (!o)
+      return false;
+   o->body = special ? fixture.body : drive.body;
+   for (int k = 0; k < COUNT(map->layouts); ++k)
+      if (!add_solid(&map->layouts[k], o, 0))
+         return false;
+   if (special)
+   {
+      unsigned role = fixture.role;
+      if (map->fixtureNodes[role] || native.light.type != (role <= SOUTH_SEARCH ? FW_LIGHT_SPOT : FW_LIGHT_POINT))
+         return false;
+      o->data.fixture = fixture;
+      map->fixtureNodes[role] = map->count;
+      map->fixtures[role] = native;
+      return true;
+   }
+   if (lights->lamps[drive.slot] >= 0 || native.light.type != FW_LIGHT_POINT ||
+       !native.enabled || native.gain != 1 || native.flicker || native.light.volumetric)
+      return false;
+   o->data.drive = drive;
    unsigned i = drive.slot;
    lights->lamps[i] = node->index;
    lights->rig.lampIds[i] = node->uid;
@@ -306,6 +534,8 @@ static bool environment(const fw_map_file_t *file, const fw_map_node_t *node, Ma
 
 static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights)
 {
+   if (!map->nodes)
+      map->nodes = fw_alloc_push_struct_array(fw_map_file_arena(file), LodgeNode, LODGE_NODES + 1);
    fw_map_node_t roots[GROUPS] = {0}, root;
    bool spawn[MAXP] = {0}, control[CONTROL_COUNT] = {0};
    for (int i = 0; i < LAMP_COUNT; ++i)
@@ -337,7 +567,7 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
       {
          fw_map_node_t node;
          if (!fw_map_file_child(file, root.index, k, &node) || node.children ||
-             (group >= PROPS_GROUP && !node.editable))
+             !node.editable || !node.name || !*node.name || strlen(node.name) >= 128)
             return false;
          switch (group)
          {
@@ -360,12 +590,14 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
                break;
             }
             case LIGHTING:
-               if (!read_lamp(file, &node, lights))
+               if (!read_lamp(file, map, &node, lights))
                   return false;
                break;
             case ENVIRONMENT:
                if (!environment(file, &node, lights))
                   return false;
+               if (lights->environment[POWERED] == node.index)
+                  strcpy(map->skyName, node.name);
                break;
             case CONTROLS:
             {
@@ -376,6 +608,7 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
                control[key.role] = true;
                map->controls[key.role] = p;
                map->controlIds[key.role] = node.uid;
+               strcpy(map->controlNames[key.role], node.name);
                for (unsigned slot = 0; slot < FW_INTERACTION_SLOTS; ++slot)
                {
                   fw_interaction_t *r = &map->actions[key.role][slot];
@@ -425,6 +658,9 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
    for (int i = 0; i < LAMP_COUNT; ++i)
       if (lights->lamps[i] < 0)
          return false;
+   for (int i = 0; i < FIXTURES; ++i)
+      if (!map->fixtureNodes[i])
+         return false;
    for (int i = 0; i < ENV_COUNT; ++i)
       if (lights->environment[i] < 0)
          return false;
@@ -469,8 +705,17 @@ static void bind_lodge(App *g, LodgeMap *map, const MapLighting *lights)
    g->lighting.mapHash = lights->hash;
 }
 
-bool lodge_decode(App *g, LodgeMap *map, const void *bytes, size_t size)
+// Live node metadata must outlive the decoded file, including on shared restarts.
+static LodgeMap *new_lodge(fw_alloc_t *storage)
 {
+   LodgeMap *map = fw_alloc_push_struct(storage, LodgeMap);
+   map->nodes = fw_alloc_push_struct_array(storage, LodgeNode, LODGE_NODES + 1);
+   return map;
+}
+
+bool lodge_decode(App *g, fw_alloc_t *storage, const void *bytes, size_t size)
+{
+   LodgeMap *map = new_lodge(storage);
    fw_map_file_t *file = fw_map_file_decode(bytes, size, lodge_catalog());
    MapLighting lights = {0};
    bool ok = file && decode(file, map, &lights);
@@ -486,7 +731,7 @@ bool lodge_load(App *g, const void *bytes, size_t length)
    char path[4096];
    if (!fw_game_asset_path(fileName, path, sizeof path))
       return false;
-   LodgeMap *map = fw_alloc_push_struct(g->game->engine, LodgeMap);
+   LodgeMap *map = new_lodge(g->game->engine);
    MapLighting lights = {0};
    fw_map_file_t *file = open_lodge(path, map, &lights);
    if (!file)

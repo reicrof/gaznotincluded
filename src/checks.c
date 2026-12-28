@@ -723,14 +723,12 @@ static void pool_checks(App *g)
 
          // Occupy even the spare player slots. A failed late join must
          // leave no pawn, scoreboard entry, or input behind.
-         Id spare[MAXP + LIMB_CAPACITY];
+         Id spare[LODGE_NODES + MAXP + LIMB_CAPACITY];
          unsigned n = fw_entity_registry_available(g->reg);
-         CHECK(n > LIMB_CAPACITY && n < COUNT(spare) && !s->m.player[1].joined);
+         CHECK(n == COUNT(spare) - g->level->lodge.fixedCount - 1 && !s->m.player[1].joined);
          for (unsigned i = 0; i < n; ++i)
          {
-            spare[i] = i < LIMB_CAPACITY ?
-                fw_entity_register_in(g->reg, s->group, g->level->downed[i / LIMBS].bodies + i % LIMBS, ENTITY_LIMB) :
-                fw_entity_register_in(g->reg, s->group, s->m.player + (i - LIMB_CAPACITY) + 1, ENTITY_PLAYER);
+            spare[i] = fw_entity_register_in(g->reg, s->group, &spare[i], ENTITY_LIMB);
             CHECK(spare[i].value);
          }
          CHECK(!arrive(g, 1, false));
@@ -1567,7 +1565,7 @@ void test_tick(App *g)
             break;
          case 5:
             CHECK(m->phase == LOBBY && !g->level->world && !g->sim->group.value);
-            CHECK(fw_entity_registry_available(g->reg) == ENTITY_CAPACITY - LAMP_COUNT - 1);
+            CHECK(fw_entity_registry_available(g->reg) == ENTITY_CAPACITY - LIGHT_ENTITIES);
             m->player[1] = (Player){0};
             g->input.local.actions = FREE | TOOL;
             break;

@@ -316,6 +316,7 @@ static bool check_fall_clock(App *g)
 {
    Simulation *s = g->sim;
    memset(s->falls, 0, sizeof s->falls);
+   s->fallSerial = 0;
    clear_falls(g);
    s->m.ticks = UINT_MAX - 2;
    record_fall(g, 0, s->m.enemy[0].pos, up(12));
@@ -329,9 +330,10 @@ static bool check_fall_clock(App *g)
    tick_falls(g);
    if (!fw_ragdoll_joint(r->scene, r->id[0], 1, &second) || len(sub(first.a, second.a)) != 0)
       return false;
-   s->m.ticks = s->falls[0].tick + FALL_TICKS;
+   s->m.ticks = s->falls[0].tick + 60 * FW_TICK_RATE;
    tick_falls(g);
-   return !r->serial[0] && r->serial[1] && fw_ragdoll_stats(r->scene).bursts == 1;
+   return r->serial[0] && r->serial[1] && fw_ragdoll_stats(r->scene).bursts == 2 &&
+          !fall_fade(g, 0, 1) && !fall_fade(g, 1, 1);
 }
 
 static bool check_blast_cover(App *g)
@@ -340,6 +342,7 @@ static bool check_blast_cover(App *g)
    FallenRobots *r = &g->fallen;
    clear_falls(g);
    memset(s->falls, 0, sizeof s->falls);
+   s->fallSerial = 0;
    memset(s->impacts, 0, sizeof s->impacts);
    g->level->lodge.solid[g->level->lodge.ns++] = (Wall){.p = {0, 1.5f, -6.8f}, .sz = {3, 3, .1f}};
    V at[] = {{1, 1.1f, -8}, {3.1f, 1.1f, -8}, {0, 1.1f, -5.6f}, {-5, 1.1f, -8}};
@@ -372,6 +375,7 @@ static bool check_reactions(App *g)
    Simulation *s = g->sim;
    FallenRobots *r = &g->fallen;
    memset(s->falls, 0, sizeof s->falls);
+   s->fallSerial = 0;
    clear_falls(g);
    s->m.ticks = 11;
    V at = v(0, .92f, -6);
@@ -379,11 +383,14 @@ static bool check_reactions(App *g)
    s->gait[MAXP] = (Gait){0};
    record_fall(g, 0, at, ZERO);
    tick_falls(g);
-   while (s->m.ticks < 11 + FALL_TICKS - 12 && !fw_ragdoll_sleeping(r->scene, r->id[0]))
+   while (s->m.ticks < 11 + IMPACT_TICKS - 12 && !fw_ragdoll_sleeping(r->scene, r->id[0]))
    {
       ++s->m.ticks;
       tick_falls(g);
    }
+   // A minute-old sleeper must still respond to a shot, a chair and a blast.
+   s->m.ticks += 60 * FW_TICK_RATE;
+   tick_falls(g);
    V rest, moved, rebuilt;
    fw_debris_shape_t parts[LIMBS];
    if (!fw_ragdoll_sleeping(r->scene, r->id[0]) || !fw_ragdoll_center(r->scene, r->id[0], &rest) ||
@@ -551,23 +558,41 @@ bool check_falls(CharacterRig *rig, fw_alloc_t *frame)
    // has none. Both must retain the same unexpired release records.
    record_fall(g, 0, mounts[0].visor, up(12));
    ok = ok && s->fallSerial == FALLS;
-   // Seeking before the deaths clears all instances. The records can be
-   // reused to rebuild the same slots, and expire independently of AI.
+   // Seeking before the deaths clears all instances. Rebuild the same
+   // slots and let the older half of the ring fade while the newer half stays.
    s->m.ticks = 70;
    tick_falls(g);
    ok = ok && !fw_ragdoll_stats(g->fallen.scene).bodies;
    s->m.ticks = 85;
    tick_falls(g);
    ok = ok && fw_ragdoll_stats(g->fallen.scene).bursts == FALLS;
-   s->m.ticks += FALL_TICKS;
+   s->m.ticks = 71 + FALL_FADE / 2;
    tick_falls(g);
-   ok = ok && !fw_ragdoll_stats(g->fallen.scene).bodies;
-   record_fall(g, 0, ZERO, up(12));
+   ok = ok && fall_fade(g, 0, 1) == .5f && fall_fade(g, FALL_LIMIT, 1) == 0;
+   models.batches->count = 0;
+   RobotPose mount;
+   ok = ok && draw_fall(&models, 0, 1, &mount) && models.batches->instances[0].fade_out == .5f;
+   s->m.ticks += FALL_FADE / 2;
+   tick_falls(g);
+   ok = ok && fw_ragdoll_stats(g->fallen.scene).bursts == FALL_LIMIT;
    record_fall(g, 0, ZERO, up(12));
    tick_falls(g);
-   ok = ok && fw_ragdoll_stats(g->fallen.scene).bursts == 2 && check_fall_clock(g) && check_reactions(g);
+   ok = ok && fw_ragdoll_stats(g->fallen.scene).bursts == FALL_LIMIT + 1;
+   s->m.ticks += FALL_FADE / 2;
+   tick_falls(g);
+   ok = ok && fall_fade(g, FALL_LIMIT, 1) == .5f && !fall_fade(g, FALL_LIMIT + 1, 1) && !fall_fade(g, 0, 1);
+   s->m.phase = WIN;
+   tick_falls(g);
+   s->now += FALL_FADE / 2;
+   tick_falls(g);
+   ok = ok && !g->fallen.serial[FALL_LIMIT] && fall_fade(g, FALL_LIMIT + 1, 1) == .5f;
+   s->now += FALL_FADE / 2;
+   tick_falls(g);
+   ok = ok && !fw_ragdoll_stats(g->fallen.scene).bursts;
+   s->m.phase = WAVE;
+   ok = ok && check_fall_clock(g) && check_reactions(g);
    clear_falls(g);
-   fprintf(stderr, "Robot release, %d + %d batch, steps, rewind, rollover and slot reuse %s\n",
+   fprintf(stderr, "Robot release, %d + %d batch, rewind, rollover, fade and slot reuse %s\n",
            ENEMIES, FALLS, ok ? "passed" : "failed");
    return ok;
 }

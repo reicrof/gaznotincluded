@@ -38,7 +38,7 @@ Use `./grenville --solo --rewind` to enable rewind for a solo run. Live rooms ne
 
 - Hold **Backspace** to go back. Hold **Tab** at the same time to move forward through retained ticks. Release Backspace to continue from that moment and discard the later ticks.
 - Open **F12**, then press **Tab** to enter the timeline. Drag the ruler, scroll to zoom, use **Left** and **Right** to step, or press **Space** or **K** to play and pause. At the newest tick, stepping forward advances the simulation. **Tab** returns to inspection. **F12** resumes at the selected tick. Moving a physical body also discards later ticks.
-- Rewind and F12 end the current manual recording. Automatic history starts a new segment when play resumes. Rewind uses 36 MiB. Fieldwork shares the remaining 108 MiB between the visual recording and private history. Busy scenes can retain fewer ticks.
+- Rewind and F12 end the current manual recording. Automatic history starts a new segment when play resumes. Rewind uses 40 MiB in addition to the 128 MiB shared between visual recording and private history. Busy scenes can retain fewer ticks.
 
 ## Shared F12 playtests
 
@@ -107,17 +107,19 @@ Save the GLB and restart Grenville to play the changes. The live match keeps its
 
 ### Map contents
 
-In **F12 → Tags**, **Character** groups players and robots. **Vehicle** finds the ATV. **Prop** includes live furniture. To see the full lodge in a source checkout, click **Local layer / Edit GLB**. Choose **Markers** to focus on editable objects or **Meshes** for fixed surfaces. Try **Prop** for furniture and scenery, **Lighting** for lamps, sky and moonlight, or **Collider** for the physics boxes. Tags combine with text search. For example, choose **Furniture** and type `chair`.
+In a source checkout, open **F12 → Local layer / Edit GLB → Markers**. Search for a name such as `Pine tree 01`, `Camp crate 01` or `Hall north light`. Use **Tags** to filter by **Tree**, **Bush**, **Crate**, **Lighting**, **Geometry** or **Collider**. The live hierarchy also shows individual names for movable props such as `Chair 01`.
+
+Select a marker to change its name or transform in the inspector. Under **Components**, use the Grenville component’s `body` setting to choose `none` (visual only), `sensor` (passable) or `solid` (blocks movement and navigation). Trees and camp crates start solid. Bushes, lanterns and light sources start as sensors. Many walls and floors share a separate collider across several visual pieces. Move that collider too when changing the layout. Save the GLB and restart Grenville to play the changes.
 
 The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenville catalog](src/lodge.c). Each group has an identity transform and a `grenville.group` role. The role determines how the game reads its children. Display names can change. Preserve the authored UUID when moving or renaming an object and give each duplicate a new UUID. Coordinates use metres with Y up.
 
 | Group role | Components and authoring rules |
 | --- | --- |
-| Geometry | `grenville.surface` gives a unit box its layout mask, tile, tint and optional lamp UUID or breaker indicator. Keep the mesh order for drawing. |
-| Colliders | `grenville.collider` selects layouts. Keep Fieldwork’s native `collision` role set to `box` for physics and navigation. Set `control` on exactly one solid per role in each layout for hit and contact triggers. |
-| Props | `grenville.scenery` selects a reusable part in `assets/grenville.glb`. Each of the 44 movable objects has the `grenville.furniture` component and tag, a unique slot and a kind. |
+| Geometry | `grenville.surface` gives a `fieldwork.box` its layout mask, body, tile, tint and optional lamp UUID or breaker indicator. |
+| Colliders | `grenville.collider` selects layouts for a standalone solid `fieldwork.box`. Set `control` on exactly one solid per role in each layout for hit and contact triggers. |
+| Props | `grenville.scenery` selects a reusable part in `assets/grenville.glb`. The body follows the visual box unless `body_size` specifies a smaller or larger box in metres. Use `body_offset` to shift its center in world axes. Each of the 44 movable objects has the `grenville.furniture` component and tag, a unique slot and a kind. |
 | SpawnPoints | `grenville.spawn` identifies the ten player starts by slot. |
-| Lighting | `fieldwork.light` supplies point light color, intensity, radius and shadows. `grenville.lamp` supplies the slot, circuit, grid flicker, pulse and sway. Grenville submits each active light once. |
+| Lighting | `fieldwork.light` supplies the light settings. The **Lighting** panel controls the 18 `grenville.lamp` lights. Use the GLB inspector for the two porch searchlights, hearth and campfire lights, and two beacons. Keep one `grenville.fixture` per role. Lamp housings and glass have their own transforms. |
 | Environment | `fieldwork.environment` supplies fog color. `grenville.sky` identifies the powered or blackout mode and its ambient multiplier. `grenville.moon` and `grenville.fog` supply moonlight and density. |
 | Controls | `grenville.control` sets the interaction point for each role, one each for `button`, `store`, `breaker` and `generator`. Attach `fieldwork.interaction` entries here. Moving a marker leaves its art and solid in place. |
 
@@ -254,11 +256,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v12.bin` | F5 and F6 solo save slot |
-| `solo-v12.replay`, `host-v9.replay` | Last completed manual recordings |
+| `quicksave-v13.bin` | F5 and F6 solo save slot |
+| `solo-v13.replay`, `host-v10.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v12-*.fwm`, `host-v9-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
+| `solo-v13-*.fwm`, `host-v10-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and generated schema. The legacy reader handles match releases 1–8.
@@ -271,10 +273,10 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v9.replay
+./grenville --headless --host-replay /path/to/host-v10.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v12-000.fwm
-./grenville --review /path/to/host-v9-000.fwm
+./grenville --review /path/to/solo-v13-000.fwm
+./grenville --review /path/to/host-v10-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
@@ -291,7 +293,7 @@ Open **F12 → View → Volume sampling** to select a named effect, adjust its s
 
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching Fieldwork source checkout. Use Fieldwork plugin ABI 71 with the lobby, prediction and animation helpers and shared F12 map APIs. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching Fieldwork source checkout. Rebuild the SDK and shaders together for Fieldwork plugin ABI 72. Grenville uses per-instance fades on skins and boxes, live entity names, the lobby, prediction and animation helpers, and shared F12 map APIs. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
 
 Set `-Dfieldwork=/path/to/Fieldwork` or the `FIELDWORK` environment variable to select a checkout. Otherwise the build tries an ignored `build/fieldwork` link, then the sibling `../Fieldwork` or `../fieldwork`. Linux prefers the uppercase spelling and macOS prefers lowercase.
 
@@ -355,7 +357,7 @@ Grenville’s scripted players use Fieldwork action IDs. A press, release or tap
 - `zig build test-recording` runs direct loopback recording, offline host verification, guest exclusion, checkpoint rotation with a pending purchase, backward seeking, safe crash recovery and visual match review. Offscreen players switch cameras, fly while paused and seek independently. The test checks results and replay navigation after a win, defeat and manual end, a rematch on the same listener and offline playback after a simulated room failure. It uses OpenSSL 3 for disposable localhost certificates. Set `OPENSSL` to select the executable.
 - `zig build test-replay` runs the console and worker physics offscreen. It checks solo results and reopening the same replay after a manual end, defeat and victory, switching to a teammate, rematches and private playback across results. It exercises remapping, backwards and forwards solo rewind, F12 ruler dragging, stepping and clip playback after resuming. It restores live match records, owner IDs and transient slots across quickload and world relocation. It uses a temporary profile and map, checks playback in a fresh process, rejects damaged or incompatible recordings and recovers an interrupted update after a deliberate abort in a child process.
 - Set `GREN_ENTITY_BENCH=1` with `zig build test` to time furniture reads and tagged edits. Set `GREN_CAPTURE=/tmp/grenville-frames` with `zig build test-editor` to save twelve offscreen RGBA frames. Add `GREN_CAPTURE_ONLY=1` to stop after capture.
-- `zig build test-editor` uses offscreen Metal on macOS or Vulkan on Linux. It simulates input in a private profile and keeps the desktop and mouse free. It checks entity IDs on rendered models, parts and boxes across three layouts and four power stages. It also checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, slider capture, focus loss, shared lighting and marker saves, map publishing, upgrades, fresh installs and invalid files. Run it after rebuilding Fieldwork.
+- `zig build test-editor` uses offscreen Metal on macOS or Vulkan on Linux. It simulates input in a private profile and keeps the desktop and mouse free. It moves and renames a pine, checks its trunk collider after restart, and verifies entity IDs on rendered models, parts and boxes across three layouts and four power stages. It also checks both wrists, finger movement, full and partial reloads, and both sight mounts on every gun including recoil. It also covers the eleven full-body rigs, F12 animation inspector, slider capture, focus loss, shared lighting and marker saves, map publishing, upgrades, fresh installs and invalid files. Run it after rebuilding Fieldwork.
 - `zig build run -- --defense` exercises five waves with a stationary automatic marksman, accelerated breaks and reserve refills. Damage and reloads use normal game rules.
 - `bash tests/loopback.sh 9` runs one local host and nine guests on 127.0.0.1. It checks input, wave start, layout and synchronized results, using a scripted enemy clear. Use 1 or 4 instead of 9 for smaller rosters.
 - `python3 -B tests/coop.py 1` runs a host and one guest through five waves, results, a second start in the same room and a forced defeat. The test positions players and a chair, supplies cores, downs the host for a guest revive, shortens breaks and tops up reserves. Automated players use normal shooting and reload commands. Each peer must report matching results for both runs.
@@ -412,11 +414,11 @@ The inspector uses each character’s soft stops and drives. Robot previews and 
 
 Each foot has a flat collider from heel to toe and a hinge that lets the ankle flex forward and back. Click a foot in **Select limb** mode to adjust its ankle. The inspector, fallen robots and downed survivors share the same thirteen bodies, six ball joints and six hinges.
 
-[falls.c](src/falls.c) manages up to 128 simultaneous falls for 3.5 seconds each, independent of the 40 live enemy slots. Slots expire by simulation tick so that a headless recorder and a rendered match keep the same falls. When all slots are busy, the next kill still grants its score and core without adding another body. Fallen robots have no gameplay ID. They cannot block shots, navigation or player movement. Drones keep their flight behavior.
+[Fallen robots](src/falls.c) stay on the ground between waves. The newest 64 remain until the run ends. Each additional ground robot death starts a four-second fade on the oldest remaining body, including its equipment and shadows. On the results screen all remaining bodies fade out. The next run starts with a clear lodge. Up to 64 older bodies can finish fading alongside the newest 64. Fallen robots have no gameplay ID. They cannot block shots, navigation or player movement. Drones keep their flight behavior.
 
-Frag grenades and bomb robots apply a four-metre radial impulse to newly killed robots, sleeping robots, downed survivors and furniture. The impulse falls off with distance, respects solid cover and accelerates each limb according to its mass. Furniture uses a lower peak impulse to account for its lighter colliders. A shot that reaches a fallen robot can wake it and kick the struck limb. In solo play or on a host rendering the robot scene, fast furniture can also wake a robot by sweeping across its centre. None of these reactions extend the fall lifetime.
+Frag grenades and bomb robots apply a four-metre radial impulse to newly killed robots, sleeping robots, downed survivors and furniture. The impulse falls off with distance, respects solid cover and accelerates each limb according to its mass. Furniture uses a lower peak impulse to account for its lighter colliders. A shot that reaches a fallen robot can wake it and kick the struck limb. In solo play or on a host rendering the robot scene, fast furniture can also wake a robot by sweeping across its centre. A hit leaves the fade schedule unchanged.
 
-Guests receive redundant, versioned release and impact events. Match release 9 stores the release poses and a rolling history of up to 16 blasts and 32 shot or furniture paths over the 3.5-second window. When a group fills, further cosmetic reactions in that group are skipped until a slot expires. Gameplay damage and world impulses still apply. The generated world keeps all actors, items, falls and recorded impacts alongside an independent ring of 1,024 cues. Match review still reads releases 1–8. Rewind and review reconstruct the robot scene from the surviving releases and impacts. Limb contacts can differ from live play. A private replay additionally verifies the authoritative survivor bodies.
+Guests receive repeat updates for visible bodies so late arrivals can see earlier kills. Match release 9 stores the release poses and a rolling history of up to 16 blasts and 32 shot or furniture paths over the 3.5-second window. When a group fills, further cosmetic reactions in that group are skipped until a slot expires. Gameplay damage and world impulses still apply. The generated world keeps all actors, items, falls and recorded impacts alongside an independent ring of 1,024 cues. Match review still reads releases 1–8. Rewind and review reconstruct the robot scene from the surviving releases and impacts. Limb contacts can differ from live play. A private replay additionally verifies the authoritative survivor bodies.
 
 Downed survivors use the host's physics world, even on a headless host. All avatars use the skeleton in `assets/actor00.glb` for authoritative motion. Keep all ten survivor GLBs with the server. Each avatar uses the physical settings in its own file. Limbs share a collision layer with each other and the lodge. Shots and blasts can move the limbs without dealing extra damage. Limbs cannot push upright players or furniture. The projected pelvis sets the downed camera and revive location. Guests and match review use this position with the downed animation. A successful revive requires standing room, restores the upright controller once and blends the physical pose into animation over 24 ticks.
 
