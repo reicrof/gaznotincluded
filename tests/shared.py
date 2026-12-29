@@ -120,13 +120,15 @@ def check(work, stack, room):
     def wait(fn, label):
         until = time.monotonic() + 30
         while time.monotonic() < until:
-            if any(p.poll() is not None for p in running.values()):
-                break
+            for role, process in running.items():
+                status = process.poll()
+                if status is not None:
+                    raise RuntimeError(f"{role} exited with status {status} while waiting for {label}")
             result = fn()
             if result:
                 return result
             time.sleep(.05)
-        raise RuntimeError("Waiting for " + label)
+        raise RuntimeError(f"Timed out after 30 seconds waiting for {label}")
 
     def tap(key, role="host"):
         target = work / role / "key"
@@ -229,7 +231,11 @@ def check(work, stack, room):
     stack.callback(author.close)
 
     def phase(value):
-        wait(lambda: author.call()["phase"] == value, value)
+        try:
+            wait(lambda: author.call()["phase"] == value, value)
+        except RuntimeError as error:
+            last = getattr(author, "state", {}).get("phase", "unknown")
+            raise RuntimeError(f"{error} (last observed phase {last})") from error
 
     def advance(current, key):
         # The author can see a phase before the host receives it. Never
