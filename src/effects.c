@@ -312,7 +312,7 @@ void ambient_tick(App *g, unsigned age)
 {
    if (g->opts.headless)
       return;
-   ground_powder(g, age);
+   ground_spray(g, age);
    flame(g, v(-5.94, .62, -.35), .94, 0);
    flame(g, v(-6.06, .62, .34), .95, 1);
    flame(g, v(13, .2, 25), 1.04, 1);

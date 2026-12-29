@@ -619,7 +619,11 @@ static void compare_effects(App *g, fw_match_view_t view)
       if (n == 229)
       {
          fw_surface_layer_t layer = ground_layer(s);
-         REQUIRE(fw_surface_stamp(&s->tracks.marks, &layer, SOLE, v(4,-.1f,25), 0, .9f));
+         fw_surface_history_t *marks = &s->tracks.marks;
+         REQUIRE(fw_surface_stamp(marks, &layer, SOLE, v(4,-.1f,25), 0, .9f));
+         REQUIRE(fw_surface_stamp(marks, &layer, PUNCTURE, v(5,-.1f,25), 0, 1));
+         REQUIRE(fw_surface_stroke(marks, &layer, TREAD, v(6,-.1f,25), v(6,-.1f,25.25f), 0, .8f, 0));
+         REQUIRE(fw_surface_stamp(marks, &layer, CRATER, v(8,-.1f,25), 0, 1));
       }
       if (n == 240)
       {
@@ -649,7 +653,7 @@ static void compare_effects(App *g, fw_match_view_t view)
       fw_surface_layer_t originalLayer = ground_layer(s);
       // Sample the same tread groove in the live and restored record.
       float pressed = fw_surface_compression(&originalLayer, v(4,-.1f,25));
-      REQUIRE(pressed > .6f && scene->sim->tracks.marks.serial == 1);
+      REQUIRE(pressed > .6f && scene->sim->tracks.marks.serial == 4);
       REQUIRE(fw_surface_compression(&layer, v(4,-.1f,25)) == pressed);
       REQUIRE(fw_particles_count(host.level) > 1000);
       REQUIRE(fw_particles_count(scene->reviewLevel) == fw_particles_count(host.level));

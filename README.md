@@ -131,14 +131,16 @@ Run `zig-out/bin/grenville --check-lighting maps/grenville.glb` to validate the 
 
 ### Snow and tracks
 
-In F12, select **Snowfield 01** under Geometry. In `grenville.surface`, set `cover` to `snow`, `mud` or `none`. The staged cover, thickness and recovery preview use the current contacts. Save the map and restart the round to apply gameplay changes. The lodge supports one horizontal solid receiver per layout. The playable 96 m square excludes the hall and porch.
+In F12, search for `component=fieldwork.surface` and select **Snowfield 01**. Change its `preset` to `snow`, `mud`, `sand` or `none`. F12 previews the draft with existing contacts. The map explicitly sets thickness and recovery. These survive a preset switch. Type `Preset` or `-1` to inherit either value, or tune wetness, grain, ripples, softness and pressure individually. Save the map and restart the round to apply changes to gameplay.
+
+The shipped 96 m square uses `half_opening = 20 0 17` to keep the hall and porch clear. For a separate patch, disable the original and choose **Surfaces → Surface layer**. Place it on top of an axis-aligned solid box that contains the whole patch. The lodge supports one active receiver per layout. For older custom maps, move the old `grenville.surface` cover, thickness and recovery settings to a `fieldwork.surface` component on the same box, with `preset` replacing `cover`. Set its dimensions and cutout to match the deck.
 
 - `thickness` is in metres, up to 0.35. The default 0.08 leaves movement unchanged. Above 0.10, grounded survivors lift their feet higher and slow down, and the ATV loses power. Collision stays on the firm ground.
 - `recovery` is in seconds, up to 600. The default is 90. Zero keeps impressions until the oldest contacts leave the 8,129-entry ring.
-- Survivors and grounded robots leave different prints. Landings press both boots into the surface, fast strides scuff the powder, and four suspension contacts cut tire tracks. Sliding bodies and ground impacts displace the same material. Smoke, snow spray and surface appearance stay cosmetic.
+- Survivors and grounded robots leave different prints. Landings press both boots into the surface, fast strides scuff the powder, and four suspension contacts cut tire tracks. Sliding bodies and ground impacts displace the same material. Each contact can throw material into the air. Boots shed a few flecks, reversing tires and sliding bodies kick material back along their tracks, and impacts produce larger bursts. Snow puffs, wet clods and sand clouds use the same marks in live play and match review.
 - The host sends recent marks and refreshes older ranges for reconnects. Public match release 10 records up to 8,129 contacts. The viewer also reads the 4,096-contact ring in release 9 and earlier matches without ground records, given a compatible map. Private saves and recordings use new names because the simulation layout changed. Older private files remain untouched.
 
-See [ground.c](src/ground.c) for contact rules, materials and shape profiles. The Fieldwork SDK owns the journal, displacement, shadows and texture cache. After a seek or a sudden change of view, fresh nearby contacts appear first and older detail fills in over several frames. Movement uses the current simulation throughout.
+See [ground.c](src/ground.c) for game-specific contact rules and brush slots. The Fieldwork SDK owns presets, placement, trail sampling, the journal, displacement, shadows and texture cache. After a seek or a sudden change of view, fresh nearby contacts appear first and older detail fills in over several frames. Movement uses the current simulation throughout.
 
 ## Weapons, supplies and transport
 
@@ -259,11 +261,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v14.bin` | F5 and F6 solo save slot |
-| `solo-v14.replay`, `host-v11.replay` | Last completed manual recordings |
+| `quicksave-v15.bin` | F5 and F6 solo save slot |
+| `solo-v15.replay`, `host-v12.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v14-*.fwm`, `host-v11-*.fwm` | Match poses and events, including the final result for a completed match |
+| `solo-v15-*.fwm`, `host-v12-*.fwm` | Match poses and events, including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and pose format.
@@ -276,10 +278,10 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v11.replay
+./grenville --headless --host-replay /path/to/host-v12.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v14-000.fwm
-./grenville --review /path/to/host-v11-000.fwm
+./grenville --review /path/to/solo-v15-000.fwm
+./grenville --review /path/to/host-v12-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.

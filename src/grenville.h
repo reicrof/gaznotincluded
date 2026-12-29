@@ -349,6 +349,8 @@ typedef struct
    unsigned control; // One-based control role for confirmed hits and solid contacts.
    bool authored; // The map entity creates its collider. Test racks have no source.
 } Wall;
+// Stable mark IDs in public matches and the host contact stream.
+enum { SOLE, METAL_FOOT, HEAVY_FOOT, TREAD, BODY_DRAG, SCUFF, PUNCTURE, CRATER, PRINT_TYPES };
 enum { LODGE_NODES = 4096 }; // Fieldwork's source document limit.
 typedef struct
 {
@@ -356,9 +358,9 @@ typedef struct
    uint16_t artNode[4300], meshNode[620]; // One-based indices, zero for debug racks.
    int n, ns, doors, windows;
    unsigned fixedCount;
-   unsigned coverNode, coverMaterial;
-   float coverDepth, coverRecovery;
-   fw_instance_t ground;
+   unsigned coverNode;
+   fw_surface_patch_t cover;
+   fw_surface_brush_t brushes[PRINT_TYPES];
    struct
    {
       int box, source;
@@ -705,19 +707,10 @@ typedef struct
 } SpawnPool;
 _Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
 
-enum { COVER_NONE, COVER_SNOW, COVER_MUD };
-enum { SOLE, METAL_FOOT, HEAVY_FOOT, TREAD, BODY_DRAG, SCUFF, PUNCTURE, CRATER, PRINT_TYPES };
-typedef struct
-{
-   V point;
-   float phase;
-   unsigned contact;
-} Trail;
-
 typedef struct
 {
    fw_surface_history_t marks;
-   Trail wheels[4], bodies[MAXP + FALLS], boots[MAXP];
+   fw_surface_trail_t wheels[4], bodies[MAXP + FALLS], boots[MAXP];
 } GroundTracks;
 
 // The complete local timeline lives in the level. Only its native pointers need relocation.
@@ -1138,12 +1131,12 @@ void interact(App *g, int i);
 void open_supplies(App *g, int i);
 void send_cmd(App *g, Cmd c);
 V walk_velocity(Player *p, const Cmd *c);
-fw_surface_layer_t ground_cover(const Simulation *s, unsigned material, float depth, float recovery);
+void ground_configure(Lodge *lodge, const fw_surface_patch_t *patch);
 fw_surface_layer_t ground_layer(const Simulation *s);
 void ground_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
 void ground_contacts(App *g);
 void ground_impact(App *g, Effect e);
-void ground_powder(App *g, unsigned age);
+void ground_spray(App *g, unsigned age);
 void wheel_track(App *g, int wheel, const V *point, float yaw, float slip);
 float ground_speed(const Simulation *s, V pos);
 void track_preview(App *g);

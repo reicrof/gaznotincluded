@@ -533,6 +533,7 @@ int main(int argc, char **argv)
        .manual_map_entities = o.shared,
 #endif
        .components = lodge_catalog(),
+       .editor_groups = "Surfaces",
        .interactions = {actions, COUNT(actions)},
        .contact = interaction_contact,
        .editor_validate_source = lighting_check_map,

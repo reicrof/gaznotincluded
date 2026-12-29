@@ -825,9 +825,9 @@ static void ground_checks(App *g)
    s->gait[0].foot = 1;
    ground_contacts(g);
    CHECK(s->tracks.marks.serial == 3 && ground_speed(s, p->pos) == 1);
-   s->lodge.coverDepth = .28f;
+   s->lodge.cover.material.thickness = .28f;
    CHECK(ground_speed(s, p->pos) < .8f && ground_speed(s, v(0,.9f,0)) == 1);
-   s->lodge.coverDepth = l.thickness;
+   s->lodge.cover.material.thickness = l.thickness;
    ground_impact(g, (Effect){.kind=FX_BULLET, .a={4,-.1f,22}, .b={0,1,0}});
    CHECK(s->tracks.marks.serial == 4 && s->tracks.marks.marks[3].brush == PUNCTURE);
    s->m.player[0] = saved;

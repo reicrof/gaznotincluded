@@ -4,7 +4,7 @@
 // Same fixed simulation and camera in each pass. Populate the real ring with
 // reproducible curved tread and shoe samples so lighting comparisons line up.
 static void (*advance)(fw_game_t *, bool);
-static unsigned frames, uploads, updates, restored, rebuilding;
+static unsigned frames, uploads, updates, restored, rebuilding, initialTiles;
 static Uint64 firstUpdate, longestUpdate;
 static bool seek, capturing;
 static Uint64 startTime, previousTime, samples[90];
@@ -28,7 +28,8 @@ static void track_sample(fw_game_t *game, bool paused)
    Simulation *s = g->sim;
    if (s->now != 6)
       return;
-   CHECK(s->lodge.coverMaterial == COVER_SNOW && s->lodge.coverDepth == .08f);
+   CHECK(s->lodge.cover.preset == FW_SURFACE_SNOW && s->lodge.cover.material.thickness == .08f);
+   CHECK(s->lodge.cover.half_opening.x == 20 && s->lodge.cover.half_opening.z == 17);
    if (!strcmp(mode, "walk"))
    {
       // Enter the scene once, then use real action input and the physics
@@ -39,10 +40,16 @@ static void track_sample(fw_game_t *game, bool paused)
       CHECK(fw_game_press(game, MOVE_AHEAD));
       return;
    }
-   if (!strcmp(mode, "mud"))
-      s->lodge.coverMaterial = COVER_MUD;
+   if (!strcmp(mode, "mud") || !strcmp(mode, "sand"))
+   {
+      bool mud = !strcmp(mode, "mud");
+      fw_surface_patch_t patch = s->lodge.cover;
+      patch.preset = mud ? FW_SURFACE_MUD : FW_SURFACE_SAND;
+      patch.material = mud ? fw_surface_mud() : fw_surface_sand();
+      ground_configure(&s->lodge, &patch);
+   }
    if (!strcmp(mode, "deep"))
-      s->lodge.coverDepth = .21f;
+      s->lodge.cover.material.thickness = .21f;
    fw_surface_layer_t l = ground_layer(s);
    fw_surface_history_t *h = &s->tracks.marks;
    bool cluster = !strncmp(mode, "cluster", 7);
@@ -162,6 +169,8 @@ static void finish(fw_game_t *game, fw_frame_info_t info)
       else if (seek)
          CHECK(!info.layer_pending && !info.layer_tiles);
    }
+   if (frames < 30)
+      initialTiles += info.layer_tiles;
    if (++frames == 30)
       previousTime = startTime = SDL_GetTicksNS();
    if (frames > 30 && frames <= 120)
@@ -190,7 +199,10 @@ static void finish(fw_game_t *game, fw_frame_info_t info)
          CHECK(busy.serial == FW_SURFACE_MARKS);
       qsort(samples, 90, sizeof *samples, compare_time);
       CHECK(uploads == updates * 16384);
-      CHECK(strstr(mode, "bare") ? !updates : seek || updates);
+      if (!strcmp(mode, "mud"))
+         CHECK(initialTiles && !updates); // The preset keeps impressions until eviction.
+      else
+         CHECK(strstr(mode, "bare") ? !updates : seek || updates);
       printf(
           "Ground %s %ux%u: %.2f ms/frame, median %.2f, p95 %.2f over 90 frames, %u tile uploads (%u bytes)\n",
           mode,
