@@ -290,8 +290,6 @@ static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, 
    g->matchScene->charactersReady = g->charactersReady;
    out->state = g->matchScene;
    out->entities = g->matchScene->reg;
-   out->sounds = NULL;
-   out->sound_count = 0;
    if (!out->entities || !display_world(g->matchScene, viewer, out))
       return false;
    review_audio(g, viewer);

@@ -429,7 +429,7 @@ FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast bench-gtao -- --height 
 
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 80 with deterministic ambient particles, catalog sounds, particles and decals, scene decoding, surface layers, scene geometry, the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 85 with deterministic ambient particles, catalog sounds, particles and decals, scene decoding, surface layers, scene geometry, the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
 
 With an extracted SDK, run `zig build -j4 -Dfieldwork-sdk=/path/to/engine`. The game, its shaders, the analyzer and `package` use the installed SDK. Shared F12 tests need the separate server tools.
 

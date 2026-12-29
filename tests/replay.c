@@ -839,7 +839,7 @@ static void compare_world(App *g, fw_match_view_t view)
    for (int pass = 0; pass < 2; ++pass)
    {
       REQUIRE(match_render().prepare(g->game, &view, &out));
-      REQUIRE(out.state == scene && !out.sound_count);
+      REQUIRE(out.state == scene);
       REQUIRE(s->pawn[1].value && s->botId[0].value && !scene->sim->pawn[1].value && !scene->sim->botId[0].value);
       fw_debris_shape_t before[LIMBS], after[LIMBS];
       REQUIRE(fw_ragdoll_shapes(live->fallen.scene, live->fallen.id[0], before, LIMBS) == LIMBS);
