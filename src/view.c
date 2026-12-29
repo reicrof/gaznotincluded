@@ -55,9 +55,15 @@ V present_effect(App *g, Effect e, unsigned elapsed)
    e.time = e.kind == FX_DEPOSIT ? .38f : e.kind == FX_BLAST ? .65f : e.kind == FX_SPARK ? .21f :
             e.kind == FX_LASER ? .12f : MUZZLE_LIGHT_TIME;
    e.time -= elapsed * DT;
-   if (e.kind == FX_MUZZLE && !(g->reviewLevel && g->thirdPerson))
-      e.a = display_muzzle(g, e.a);
+   // Keep births at the shot origin for every camera. Only the draw
+   // submission projects local flashes onto the animated barrel.
    burst_fx(g, e);
+   if (e.kind == FX_MUZZLE)
+   {
+      e.b = e.a;
+      if (!g->thirdPerson)
+         e.a = display_muzzle(g, e.b);
+   }
    if (e.kind && e.time > 0)
       g->sim->fx[g->sim->nextFx++ % COUNT(g->sim->fx)] = e;
    return e.a;
@@ -66,9 +72,9 @@ V present_effect(App *g, Effect e, unsigned elapsed)
 void effect(App *g, Effect e)
 {
    ground_impact(g, e);
-   record_effect(g, e);
+   bool mixed = record_effect(g, e);
    V at = present_effect(g, e, 0);
-   if (!g->reviewAudio.active)
+   if (!mixed && !g->reviewAudio.active)
       world_sound(g, e.sound, at);
 }
 void cue(App *g, V a, V b, int kind, int sound)
@@ -361,6 +367,22 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    fw_environment_t *steady = fw_alloc_push_struct(f, fw_environment_t);
    lighting_environment(g, env, steady);
    scene->environment = env;
+   if (!g->thirdPerson)
+   {
+      fw_particle_origin_t *origins = NULL;
+      for (int i = 0; i < COUNT(g->sim->fx); ++i)
+      {
+         const Effect *e = g->sim->fx + i;
+         if (e->kind != FX_MUZZLE || e->time < -MUZZLE_SMOKE_MS * .001f || len(sub(e->a, e->b)) < .00001f)
+            continue;
+         int age = (int)lroundf((MUZZLE_LIGHT_TIME - e->time) * FW_TICK_RATE) - 1;
+         if (age < 0 || age >= MUZZLE_TICKS || (unsigned)age > g->sim->effectTick)
+            continue;
+         if (!origins)
+            scene->particle_origins = origins = fw_alloc_push_struct_array(f, fw_particle_origin_t, COUNT(g->sim->fx));
+         origins[scene->particle_origin_count++] = (fw_particle_origin_t){g->sim->effectTick - age, e->b, e->a};
+      }
+   }
    scene->sun_resolution = 2048;
    scene->local_shadow_resolution = 256;
    scene->local_shadow_interval = 2;

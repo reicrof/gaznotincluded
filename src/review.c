@@ -1,10 +1,12 @@
 #include "review_internal.h"
 #include "fieldwork_world.h"
 
-enum { LAST_POSE_RELEASE = 8, FIRST_WORLD_RELEASE = 9, TRACK_RELEASE = 10, WORLD_RELEASE = TRACK_RELEASE,
-       BURST_TICKS = 2 * FW_TICK_RATE, AMBIENT_TICKS = 7 * FW_TICK_RATE };
-_Static_assert(FW_SHARED_BYTES + sizeof(fw_surface_history_t) <= FW_MATCH_WORLD_BYTES,
-               "Public world and full contact journal must fit together");
+enum { LAST_POSE_RELEASE = 8, FIRST_WORLD_RELEASE = 9, TRACK_RELEASE = 10, SOUND_RELEASE = 11,
+       POOL_RELEASE = 12, WORLD_RELEASE = 13 };
+_Static_assert(FW_SHARED_BYTES + sizeof(fw_surface_history_t) + FW_MATCH_EFFECT_HEADER +
+               FW_MATCH_CUE_HEADER + FW_MATCH_AMBIENT_HEADER + FW_ACTIVE_EFFECTS * FW_MATCH_CUE_BYTES +
+               GRENVILLE_BURSTS * FW_MATCH_BURST_BYTES + GRENVILLE_DECALS * FW_MATCH_STAMP_BYTES <= FW_MATCH_WORLD_BYTES,
+               "Public world, full contact journal and catalog effects must fit together");
 
 fw_match_version_t match_version(const App *g)
 {
@@ -37,29 +39,26 @@ void reset_cues(App *g)
    memset(g->sim->cameras, 0, sizeof g->sim->cameras);
 }
 
-// Record before any headless, sound or camera decisions. Keep complete
-// contacts including silent pellets, beam endpoints and surface normals.
-void record_effect(App *g, Effect e)
+// Current games emit once. Only the legacy importer and standalone
+// projection fixtures need the old contact history.
+bool record_effect(App *g, Effect e)
 {
-   if (!g->guest && (e.kind || (unsigned)e.sound < SOUNDS))
-      g->sim->cues[g->sim->nextCue++ % CUE_HISTORY] = (RecordedCue){e, g->sim->m.ticks};
+   if (g->guest)
+      return false;
+   uint32_t id = one_shot_id(e.sound);
+   if (!g->reviewLevel && g->game && g->game->engine)
+      return id && fw_sound_emit(g->game, id, e.a);
+   g->sim->cues[g->sim->nextCue++ % CUE_HISTORY] = (RecordedCue){e, g->sim->m.ticks};
+   return false;
 }
 
-void record_sound(App *g, int id, V at)
+bool record_sound(App *g, int id, V at)
 {
-   record_effect(g, (Effect){at, at, FX_NONE, id, 0});
-}
-
-unsigned review_cue_ticks(unsigned kind)
-{
-   if (kind >= FX_BULLET && kind <= FX_SMOKE)
-      return (kind == FX_SMOKE ? SOOT_SECONDS : MARK_SECONDS) * FW_TICK_RATE;
-   // This also covers interaction sparks triggered by a sound alone.
-   return kind ? BURST_TICKS : FW_TICK_RATE / 2;
+   return record_effect(g, (Effect){at, at, FX_NONE, id, 0});
 }
 
 // Only the viewer index needs poses. The generated record is authoritative
-// for every gameplay value, including cues, inventory and view motion.
+// for gameplay values, inventory and view motion. Fieldwork appends FX.
 void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
 {
    const App *g = game->state;
@@ -88,52 +87,6 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
           .flags = FW_MATCH_PLAYER | ((g->sim->teleports & (1u << i)) ? FW_MATCH_CUT : 0),
           .yaw = p->yaw, .pitch = p->pitch, .eye_height = p->hp > 0 ? .62f : -.46f,
           .score = (unsigned)p->kills, .attributes = {p->hp > 0}};
-   }
-}
-
-// Rebuild from a bounded window on a private clock. Emit old decals first,
-// then interleave bursts and ambient emitters exactly as in a live tick.
-void review_effects(App *g, const ReviewCues *fx, bool advance)
-{
-   Simulation *s = g->sim;
-   unsigned now = s->now, tick = s->m.ticks;
-   float time = s->time;
-   // Normal playback keeps the existing particle and decal history.
-   // A seek, camera change, skipped tick or rematch rebuilds it below.
-   if (advance && !g->opts.headless)
-   {
-      for (unsigned i = 0; i < fx->count; ++i)
-         if (fx->list[i].tick == tick)
-            present_effect(g, fx->list[i].effect, 0);
-      age_effects(s);
-      ambient_tick(g, 0);
-      return;
-   }
-   fw_particles_clear(g->reviewLevel);
-   fw_decals_clear(g->reviewLevel);
-   memset(s->fx, 0, sizeof s->fx);
-   s->nextFx = 0;
-   if (g->opts.headless)
-      return;
-   unsigned i = 0;
-   while (i < fx->count && tick - fx->list[i].tick >= BURST_TICKS)
-   {
-      const RecordedCue *c = fx->list + i++;
-      s->effectTick = now - (tick - c->tick);
-      surface_mark(g, c->effect);
-   }
-   unsigned span = now < AMBIENT_TICKS ? now + 1u : AMBIENT_TICKS;
-   for (int age = (int)span - 1; age >= 0; --age)
-   {
-      s->effectTick = s->now = now - age;
-      s->time = time - age * DT;
-      while (i < fx->count && tick - fx->list[i].tick == (unsigned)age)
-      {
-         // Live effects age once on the firing tick.
-         present_effect(g, fx->list[i++].effect, age + 1);
-      }
-      if (s->now)
-         ambient_tick(g, age);
    }
 }
 
@@ -195,6 +148,13 @@ static bool valid_scene(const App *g, const Simulation *s)
           (s->bodies[i].count != LIMBS || !fw_ragdoll_snapshot_valid(&s->bodies[i]) ||
            (character_rig(g, m->player[i].avatar) && s->bodies[i].bones != character_joints(g, m->player[i].avatar)))))
          return false;
+   for (int i = 0; i < COUNT(s->fx); ++i)
+   {
+      const Effect *e = s->fx + i;
+      if (!review_position(e->a) || !review_position(e->b) || (unsigned)e->kind >= FX_COUNT ||
+          e->sound < -1 || e->sound >= SOUNDS || fabsf(e->time) > 10)
+         return false;
+   }
    for (unsigned i = 0; i < CUE_HISTORY; i++)
    {
       const Effect *e = &s->cues[i].effect;
@@ -210,7 +170,7 @@ static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_
    Simulation *next = fw_alloc_push_struct(g->game->frame, Simulation);
    bool tracks = viewer->info->version.release >= TRACK_RELEASE;
    if (!frame->world || frame->world_bytes < FW_SHARED_BYTES || (!tracks && frame->world_bytes != FW_SHARED_BYTES) ||
-       !fw_shared_decode(next, frame->world, FW_SHARED_BYTES) || !valid_scene(g, next) ||
+       !fw_shared_decode_scene(next, frame->world, FW_SHARED_BYTES) || !valid_scene(g, next) ||
        (frame->players && fw_roster_hash(frame->players, 0) != fw_roster_hash(&next->roster, 0)))
       return false;
    // The decoder validates the entire suffix before replacing any marks.
@@ -238,7 +198,7 @@ static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_
    }
    // The isolated registry owns its own handles and monotonic switch clock.
    next->grid = s->grid;
-   if (advance)
+   if (advance && viewer->info->version.release < POOL_RELEASE)
    {
       memcpy(next->fx, s->fx, sizeof s->fx);
       next->nextFx = s->nextFx;
@@ -264,41 +224,25 @@ static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_
    s->yaw = self(g)->yaw;
    s->pitch = self(g)->pitch;
    scene->vertical_fov = outside ? 75 * PI / 180 : view_fov(g);
-   ReviewCues fx = {0};
-   unsigned first = s->nextCue > CUE_HISTORY ? s->nextCue - CUE_HISTORY : 0;
-   for (unsigned n = first; n < s->nextCue; n++)
+   if (viewer->info->version.release < POOL_RELEASE)
+      legacy_world_effects(g, scene, advance, viewer->info->version.release < SOUND_RELEASE);
+   else
    {
-      RecordedCue cue = s->cues[n % CUE_HISTORY];
-      if (s->m.ticks - cue.tick < review_cue_ticks(cue.effect.kind))
-         fx.list[fx.count++] = cue;
+      // The world already contains the transient lights, beams and pickups.
+      // The recorded muzzle origin is independent of the selected camera.
+      for (int i = 0; i < COUNT(s->fx); ++i)
+      {
+         Effect *e = s->fx + i;
+         if (e->kind == FX_MUZZLE)
+            e->a = outside ? e->b : display_muzzle(g, e->b);
+      }
    }
-   review_effects(g, &fx, advance);
    g->reviewId = viewer->info->id;
    return true;
 }
 
-void review_sound(App *g, int id, V position)
-{
-   if (id < 0)
-      return;
-   if (id == S_OUTAGE || id == S_WAVE || id == S_CLEAR || id == S_WIN || id == S_LOSS)
-      local_sound(g, id);
-   else
-      world_sound(g, id, position);
-}
-
-static void recorded_audio(App *g, unsigned span)
-{
-   const Simulation *s = g->matchScene->sim;
-   unsigned first = s->nextCue > CUE_HISTORY ? s->nextCue - CUE_HISTORY : 0;
-   for (unsigned i = first; i < s->nextCue; ++i)
-   {
-      const RecordedCue *cue = s->cues + i % CUE_HISTORY;
-      if (s->m.ticks - cue->tick < span)
-         review_sound(g, cue->effect.sound, cue->effect.a);
-   }
-}
-
+// Fieldwork owns recorded voices, seeks and the playback clock. Only the
+// lodge's dynamic ambience and live-world occlusion depend on game state.
 void review_audio(App *g, const fw_match_view_t *view)
 {
    if (!g->audio)
@@ -308,66 +252,21 @@ void review_audio(App *g, const fw_match_view_t *view)
    {
       stop_scene_sound(g);
       *r = (ReviewAudio){.active = view->active};
-      // Live doors and props don't describe the recorded scene.
       fw_physics_t *live = g->acousticWorld ? g->acousticWorld : g->level->world;
       fw_audio_configure_occlusion(g->audio, r->active ? NULL : live, NULL);
    }
    if (!r->active)
       return;
-   bool exact = view->frame && view->quality == FW_MATCH_EXACT_FRAME && g->matchScene;
-   if (!exact)
-   {
-      if (r->running || r->ending)
-         stop_scene_sound(g);
-      r->running = r->ending = r->anchored = false;
-      return;
-   }
-   App *scene = g->matchScene;
-   unsigned now = scene->sim->m.ticks;
-   bool legacy = view->info->version.release <= LAST_POSE_RELEASE;
-   bool jump = !r->anchored || now < r->tick || now - r->tick > AUDIO_TICKS;
-   // Fieldwork automatically pauses as it advances onto the final frame.
-   // Let the last shot or victory cue ring out, then silence it on any seek.
-   bool finish = view->paused && r->running && !jump && now > r->tick && view->frame->tick == view->info->last;
-   if (r->ending && (!view->paused || now != r->tick))
-   {
-      stop_scene_sound(g);
-      r->ending = false;
-   }
-   if (view->paused && !finish)
+   bool running = !view->paused && view->frame && view->quality == FW_MATCH_EXACT_FRAME;
+   if (running)
+      mix_scene(g, g->matchScene, view->camera);
+   else
    {
       if (r->running)
          stop_scene_sound(g);
-      r->running = false;
-      // Starting on a shot marker includes the shot. A simple pause and
-      // resume on the same tick must not play it twice.
-      if (jump || now != r->tick)
-         r->includeStart = true;
-      if (legacy)
-         legacy_review_audio(g, view, 0, false);
+      sound_listener(g, view->camera);
    }
-   else
-   {
-      if (jump && r->running)
-         stop_scene_sound(g);
-      r->listener = view->camera.eye;
-      mix_scene(g, scene, view->camera);
-      unsigned span = jump ? 1 : now - r->tick + r->includeStart;
-      if (span)
-      {
-         if (legacy)
-            legacy_review_audio(g, view, span, !jump && now != r->tick);
-         else
-            recorded_audio(g, span);
-      }
-      if (finish)
-         stop_scene_loops(g);
-      r->ending = finish;
-      r->running = !finish;
-      r->includeStart = false;
-   }
-   r->anchored = true;
-   r->tick = now;
+   r->running = running;
 }
 
 static const char *marker_label(uint32_t kind)
@@ -394,7 +293,7 @@ bool review_file(App *g)
       request = NULL;
    // Releases 1 through 8 used the original pose schema.
    fw_match_version_t version = match_version(g);
-   if (fw_game_match_review(g->game, request, version, (uint64_t[]){FIRST_WORLD_RELEASE}, 1))
+   if (fw_game_match_review(g->game, request, version, (uint64_t[]){POOL_RELEASE, SOUND_RELEASE, TRACK_RELEASE, FIRST_WORLD_RELEASE}, 4))
       return true;
    version.release = LAST_POSE_RELEASE;
    version.schema = 1;
@@ -424,8 +323,6 @@ static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, 
          return false;
       scene->sim = &scene->level->sim;
       scene->opts.headless = g->opts.headless;
-      if (!create_effects(scene->reviewLevel, scene->sim))
-         return false;
       scene->reg = fw_entity_registry_create_with_groups(host, LIGHT_ENTITIES, 1);
       if (!scene->reg || !grid_bind(scene))
       {
@@ -440,11 +337,23 @@ static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, 
    g->matchScene->charactersReady = g->charactersReady;
    out->state = g->matchScene;
    out->entities = g->matchScene->reg;
+   out->sounds = NULL;
+   out->sound_count = 0;
    if (!out->entities || !viewer->frame || !viewer->info)
       return false;
    uint64_t release = viewer->info->version.release;
    if (!release || release > WORLD_RELEASE)
       return false;
+   if (release >= POOL_RELEASE && (!viewer->frame->effects ||
+       viewer->frame->effect_bytes < FW_MATCH_EFFECT_HEADER + FW_MATCH_CUE_HEADER))
+      return false;
+   if (release < POOL_RELEASE && !g->matchScene->legacyPools)
+   {
+      if (!create_effects(g->matchScene->reviewLevel, g->matchScene->sim))
+         return false;
+      g->matchScene->legacyPools = true;
+   }
+   g->matchScene->legacyVisuals = release < POOL_RELEASE;
    bool ready = release >= FIRST_WORLD_RELEASE ? display_world(g->matchScene, viewer, out)
                                                 : legacy_frame(g->matchScene, viewer, out);
    if (!ready)
@@ -457,7 +366,8 @@ static void review_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *out)
 {
    const App *scene = ctx->state;
    draw(ctx, out);
-   out->level = scene->reviewLevel;
+   if (scene->legacyVisuals)
+      out->level = scene->reviewLevel;
 }
 
 static void hands(void *state, const fw_view_t *view, fw_frame_overlay_t *out)

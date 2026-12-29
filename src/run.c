@@ -13,6 +13,8 @@ void lobby(App *g)
    release_world(g);
    memset(g->sim->round, 0, sizeof g->sim->round);
    g->sim->lastSpawn = 0;
+   fw_effects_clear(g->game->level);
+   fw_particles_clear(g->game->level);
    fw_decals_clear(g->game->level);
    fw_players_clear_bots(&g->input.players);
    Player old[MAXP];
@@ -122,6 +124,8 @@ bool build_round(App *g, fw_alloc_t *level)
    memset(g->input.host.continuous, 0, sizeof g->input.host.continuous);
    memset(g->sim->round, 0, sizeof g->sim->round);
    memset(g->sim->fx, 0, sizeof g->sim->fx);
+   fw_effects_clear(level);
+   fw_particles_clear(level);
    fw_decals_clear(level);
    for (int i = 0; i < MAXP; i++)
       if (roster[i].in)

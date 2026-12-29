@@ -1,5 +1,78 @@
 #include "review_internal.h"
 
+// Only files predating full pool capture need procedural reconstruction.
+enum { BURST_TICKS = 2 * FW_TICK_RATE, AMBIENT_TICKS = 7 * FW_TICK_RATE };
+
+static unsigned review_cue_ticks(unsigned kind)
+{
+   if (kind >= FX_BULLET && kind <= FX_SMOKE)
+      return (kind == FX_SMOKE ? SOOT_SECONDS : MARK_SECONDS) * FW_TICK_RATE;
+   // This also covers interaction sparks triggered by a sound alone.
+   return kind ? BURST_TICKS : FW_TICK_RATE / 2;
+}
+
+// Rebuild from a bounded window on a private clock. Emit old decals first,
+// then interleave bursts and ambient emitters exactly as in a live tick.
+static void review_effects(App *g, const ReviewCues *fx, bool advance)
+{
+   Simulation *s = g->sim;
+   unsigned now = s->now, tick = s->m.ticks;
+   float time = s->time;
+   // Normal playback keeps the existing particle and decal history.
+   // A seek, camera change, skipped tick or rematch rebuilds it below.
+   if (advance && !g->opts.headless)
+   {
+      for (unsigned i = 0; i < fx->count; ++i)
+         if (fx->list[i].tick == tick)
+            present_effect(g, fx->list[i].effect, 0);
+      age_effects(s);
+      ambient_tick(g, 0);
+      return;
+   }
+   fw_particles_clear(g->reviewLevel);
+   fw_decals_clear(g->reviewLevel);
+   memset(s->fx, 0, sizeof s->fx);
+   s->nextFx = 0;
+   if (g->opts.headless)
+      return;
+   unsigned i = 0;
+   while (i < fx->count && tick - fx->list[i].tick >= BURST_TICKS)
+   {
+      const RecordedCue *c = fx->list + i++;
+      s->effectTick = now - (tick - c->tick);
+      surface_mark(g, c->effect);
+   }
+   unsigned span = now < AMBIENT_TICKS ? now + 1u : AMBIENT_TICKS;
+   for (int age = (int)span - 1; age >= 0; --age)
+   {
+      s->effectTick = s->now = now - age;
+      s->time = time - age * DT;
+      while (i < fx->count && tick - fx->list[i].tick == (unsigned)age)
+      {
+         // Live effects age once on the firing tick.
+         present_effect(g, fx->list[i++].effect, age + 1);
+      }
+      if (s->now)
+         ambient_tick(g, age);
+   }
+}
+
+void legacy_world_effects(App *g, fw_match_scene_t *scene, bool advance, bool with_sounds)
+{
+   Simulation *s = g->sim;
+   ReviewCues fx = {0};
+   unsigned first = s->nextCue > CUE_HISTORY ? s->nextCue - CUE_HISTORY : 0;
+   for (unsigned n = first; n < s->nextCue; n++)
+   {
+      RecordedCue cue = s->cues[n % CUE_HISTORY];
+      if (s->m.ticks - cue.tick < review_cue_ticks(cue.effect.kind))
+         fx.list[fx.count++] = cue;
+   }
+   if (with_sounds)
+      legacy_sounds(g, &fx, scene);
+   review_effects(g, &fx, advance);
+}
+
 // Releases 1–8 stored records in fixed ranges of pose IDs. These strides
 // are on disk and must not move when the simulation grows.
 enum {
@@ -240,6 +313,69 @@ static void restore_camera(App *g, unsigned i, const fw_match_pose_t *hand, cons
        .hands = {.leftPunch = hand->score & 1, .release = hand->roll, .toss = p->throwTime}};
 }
 
+// Decode pre-catalog sounds into the same engine mixer as new files.
+// Keep the newest group of one-shots, oldest first.
+void legacy_sounds(App *g, const ReviewCues *fx, fw_match_scene_t *scene)
+{
+   fw_match_sound_t *end = fw_alloc_push_struct_array(g->game->frame, fw_match_sound_t, FW_ACTIVE_EFFECTS) + FW_ACTIVE_EFFECTS;
+   fw_match_sound_t *first = end;
+   for (unsigned i = fx->count; i && first != end - FW_ACTIVE_EFFECTS; --i)
+   {
+      const RecordedCue *c = fx->list + i - 1;
+      uint32_t id = one_shot_id(c->effect.sound);
+      if (id)
+         *--first = (fw_match_sound_t){id, g->sim->m.ticks - c->tick, c->effect.a};
+   }
+   scene->sounds = first;
+   scene->sound_count = (unsigned)(end - first);
+}
+
+// Releases 1 and 2 only have gameplay markers and (from release 2) hand
+// animations. Use the visible weapon for reports and infer other contacts
+// only between adjacent poses, never across a seek.
+static void infer_sounds(App *g, const fw_match_frame_t *frame, Match *previous, bool power, bool continuous)
+{
+   Match *m = &g->sim->m;
+   bool fired[MAXP] = {0};
+   for (unsigned j = 0; j < frame->event_count; ++j)
+   {
+      const fw_match_event_t *e = frame->events + j;
+      unsigned i = e->actor - CREW;
+      if (e->kind == MARK_SHOT && i < MAXP)
+         fired[i] = true;
+      if (e->kind == MARK_KILL)
+         record_sound(g, S_BREAK, e->origin);
+      if (e->kind == MARK_IMPACT)
+         record_sound(g, S_SPARKS, e->origin);
+   }
+   for (int i = 0; i < MAXP; i++)
+   {
+      Player *p = &m->player[i];
+      Player *old = &previous->player[i];
+      int gun = held(p)->type;
+      if (p->in && (fired[i] || (continuous && p->kick > old->kick)))
+         record_sound(g, shot_sound(gun, m->ticks / 3 + i), eye(p));
+      if (continuous && old->in && p->in)
+      {
+         if (p->hp < old->hp)
+            record_sound(g, p->hp ? S_HURT : S_DOWN, p->pos);
+         if (p->swipe > old->swipe)
+            record_sound(g, gun == AXE ? S_AXE : gun ? S_BASH : S_PUNCH, eye(p));
+         if (p->load > 0 && p->load < old->load && gun == held(old)->type)
+            for (float t = old->load; t > p->load + DT * .5f; t -= DT)
+               record_sound(g, load_sound(held(p), t), eye(p));
+      }
+   }
+   if (continuous)
+   {
+      if (m->phase != previous->phase && phase_sound(m->phase) >= 0)
+         record_sound(g, phase_sound(m->phase), ZERO);
+      if (power && !g->sim->grid.powered)
+         record_sound(g, S_OUTAGE, ZERO);
+      movement_sound(g, g);
+   }
+}
+
 bool legacy_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_t *scene)
 {
    const fw_match_frame_t *frame = viewer->frame;
@@ -430,6 +566,8 @@ bool legacy_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_t *scene
          if (!props[i])
             m->prop[i] = g->sim->m.prop[i];
    }
+   Match prior = g->sim->m;
+   bool power = g->sim->grid.powered;
    *g->sim = *s;
    s = g->sim;
    m = &s->m;
@@ -470,78 +608,20 @@ bool legacy_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_t *scene
    // history no longer contains them. New recordings are self-contained.
    if (layout.effects || !paused || !sameCamera)
       review_effects(g, &fx, advance && sameCamera);
-   g->reviewId = viewer->info->id;
-   return true;
-}
-
-// Releases 1 and 2 only have gameplay markers and (from release 2) hand
-// animations. Use the visible weapon for reports and infer other contacts
-// only between adjacent poses, never across a seek.
-static void legacy_audio(App *g, const fw_match_frame_t *frame, unsigned span, bool continuous)
-{
-   ReviewAudio *r = &g->reviewAudio;
-   App *scene = g->matchScene;
-   Match *m = &scene->sim->m;
-   bool fired[MAXP] = {0};
-   if (span)
-      for (unsigned j = 0; j < frame->event_count; ++j)
-      {
-         const fw_match_event_t *e = frame->events + j;
-         unsigned i = e->actor - CREW;
-         if (e->kind == MARK_SHOT && i < MAXP)
-            fired[i] = true;
-         if (e->kind == MARK_KILL)
-            world_sound(g, S_BREAK, e->origin);
-         if (e->kind == MARK_IMPACT)
-            world_sound(g, S_SPARKS, e->origin);
-      }
-   for (int i = 0; i < MAXP; i++)
-   {
-      Player *p = &m->player[i], *old = &r->players[i];
-      int gun = held(p)->type;
-      if (p->in && span && (fired[i] || (continuous && p->kick > old->kick) ||
-                             (r->includeStart && old->kick > .14f)))
-         world_sound(g, shot_sound(gun, m->ticks / 3 + i), eye(p));
-      if (continuous && old->in && p->in)
-      {
-         if (p->hp < old->hp)
-            world_sound(g, p->hp ? S_HURT : S_DOWN, p->pos);
-         if (p->swipe > old->swipe)
-            world_sound(g, gun == AXE ? S_AXE : gun ? S_BASH : S_PUNCH, eye(p));
-         if (p->load > 0 && p->load < old->load && gun == held(old)->type)
-            for (float t = old->load; t > p->load + DT * .5f; t -= DT)
-               world_sound(g, load_sound(held(p), t), eye(p));
-      }
-      *old = *p;
-   }
-   if (continuous)
-   {
-      if (m->phase != r->phase)
-         local_sound(g, phase_sound(m->phase));
-      if (r->power && !scene->sim->grid.powered)
-         local_sound(g, S_OUTAGE);
-      movement_sound(g, scene);
-   }
-   r->phase = m->phase;
-   r->power = scene->sim->grid.powered;
-}
-
-void legacy_review_audio(App *g, const fw_match_view_t *view, unsigned span, bool continuous)
-{
-   const fw_match_frame_t *frame = view->frame;
-   ReviewLayout layout = review_layout(view);
    if (!layout.audio)
    {
-      legacy_audio(g, frame, span, continuous);
-      return;
+      if (!paused)
+      {
+         if (!advance || cut)
+            s->nextCue = 0;
+         infer_sounds(g, frame, &prior, power, advance && !cut);
+      }
+      fx.count = 0;
+      unsigned start = s->nextCue > CUE_HISTORY ? s->nextCue - CUE_HISTORY : 0;
+      for (unsigned n = start; n < s->nextCue; ++n)
+         fx.list[fx.count++] = s->cues[n % CUE_HISTORY];
    }
-   if (!span)
-      return;
-   unsigned now = g->matchScene->sim->m.ticks;
-   for (unsigned j = 0; j < frame->pose_count; j++)
-   {
-      const fw_match_pose_t *p = frame->poses + j;
-      if (is_cue(layout, p->id) && now - p->score < span)
-         review_sound(g, (int)p->attributes[HEALTH] - layout.effects, p->position);
-   }
+   legacy_sounds(g, &fx, scene);
+   g->reviewId = viewer->info->id;
+   return true;
 }

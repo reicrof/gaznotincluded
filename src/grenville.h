@@ -1,6 +1,7 @@
 #pragma once
 #include <fieldwork/game.h>
 #include "simulation.h"
+#include "visuals.h"
 #include <fieldwork/animator.h>
 #include <fieldwork/particles.h>
 #include <fieldwork/decals.h>
@@ -82,6 +83,7 @@ enum
    SHAPES = 16,
    LOCAL_BUS = 3,
    VEHICLE_BUS = 4,
+   DIRECT_BUS = 5,
    AUDIO_TICKS = 16,
    MOTOR_LAYERS = 5,
    AMBIENCE_BUS = 2,
@@ -90,7 +92,7 @@ enum
 // Effect packets carry a signed byte, with -1 for a silent visual.
 enum
 {
-#define SOUND(id, file, gain, reach) S_##id,
+#define SOUND(id, file, gain, reach, ms) S_##id,
 #include "sound_bank.def"
 #undef SOUND
    SOUNDS
@@ -235,9 +237,9 @@ typedef struct
    float reach, stop, speed, charge, recovery;
 } Attack;
 extern const Attack attacks[];
-enum { MARK_SECONDS = 90, SOOT_SECONDS = 28, OUTAGE_TICK = 300 };
+enum { OUTAGE_TICK = 300 };
 #define MUZZLE_LIGHT_TIME .085f
-enum { MUZZLE_SMOKE_MS = 431, MUZZLE_TICKS = (MUZZLE_SMOKE_MS * FW_TICK_RATE + 999) / 1000 };
+enum { MUZZLE_TICKS = (MUZZLE_SMOKE_MS * FW_TICK_RATE + 999) / 1000 };
 typedef struct
 {
    V pos, size;
@@ -604,12 +606,8 @@ MenuInput menu_state(const InputAdapter *s);
 
 typedef struct
 {
-   bool active, running, anchored, includeStart, ending;
-   unsigned tick;
+   bool active, running;
    V listener;
-   // Releases 1 and 2 need the previous poses to infer unmarked actions.
-   Player players[MAXP];
-   int phase, power;
 } ReviewAudio;
 
 typedef struct App
@@ -666,6 +664,7 @@ typedef struct App
    MenuInput pendingMenu;
    uint64_t mapRevision;
    struct App *matchScene;  // Presentation only, outside the saved world.
+   bool legacyPools, legacyVisuals;
    fw_alloc_t *reviewLevel;  // Owned by the match scene, never the live level.
    bool thirdPerson;
    Multiplayer mp;
@@ -895,6 +894,10 @@ fw_camera_t camera(const fw_game_t *game, float alpha);
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
 bool media(App *g);
 bool open_audio(App *g);
+fw_effect_catalog_t gren_effects(void);
+void configure_audio(fw_game_config_t *config);
+uint32_t sound_id(int id);
+uint32_t one_shot_id(int id);
 void sound(App *g);
 void ui_sound(App *g, int id);
 void local_sound(App *g, int id);
@@ -905,14 +908,15 @@ float gust(float t);
 void atmosphere(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
 void atmosphere_resolution(fw_game_t *game, const fw_view_t *view);
 void guest_acoustics(App *g, bool active);
+void sound_listener(App *g, fw_camera_t camera);
 void mix_scene(App *g, App *scene, fw_camera_t camera);
 void landscape_sound(App *g, App *scene, V listener);
 void movement_sound(App *g, App *scene);
 void stop_scene_loops(App *g);
 void stop_scene_sound(App *g);
 void reset_cues(App *g);
-void record_effect(App *g, Effect e);
-void record_sound(App *g, int id, V at);
+bool record_effect(App *g, Effect e);
+bool record_sound(App *g, int id, V at);
 void review_audio(App *g, const fw_match_view_t *viewer);
 int phase_sound(int phase);
 bool spatial_mode(App *g, bool headphones);
@@ -978,5 +982,4 @@ void ambient_tick(App *g, unsigned age);
 V present_effect(App *g, Effect e, unsigned elapsed);
 void combat_overlay(App *g, fw_frame_overlay_t *out);
 void burst_fx(App *g, Effect e);
-void muzzle_burst(fw_alloc_t *level, unsigned tick, V at);
 void surface_mark(App *g, Effect e);

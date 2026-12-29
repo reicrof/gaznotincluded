@@ -4,7 +4,7 @@ const Path = Build.LazyPath;
 const world_build = @import("tools/world_build.zig");
 const Optimize = std.builtin.OptimizeMode;
 
-const Engine = struct { source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step, draw: *Build.Step, test_draw: *Build.Step, world: world_build.Output };
+const Engine = struct { source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step, draw: *Build.Step, test_draw: *Build.Step, world: world_build.Output, effects: Path };
 
 fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
     const source: Path = .{ .cwd_relative = b.pathFromRoot(repo) };
@@ -50,6 +50,8 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "tools/world_codegen.py",
         "tools/replay_contract.py",
         "tools/zig/world_generate.zig",
+        "tools/zig/effects_generate.zig",
+        "include/fieldwork/effects.h",
         "tools/zig/reflect_common.zig",
         "include/fieldwork/network.h",
         "include/fieldwork/players.h",
@@ -89,9 +91,13 @@ fn withWorld(b: *Build, source: Path, sdk: Path, check: *Build.Step, analyze: *B
     const translate = world_build.translate(b, b.path("src/simulation.h"), b.graph.host, optimize);
     translate.addIncludePath(sdk.path(b, "include"));
     translate.step.dependOn(check);
+    const catalog = world_build.translate(b, b.path("src/catalog.h"), b.graph.host, optimize);
+    catalog.addIncludePath(sdk.path(b, "include"));
+    catalog.step.dependOn(check);
+    const effects = world_build.effects(b, sdk.path(b, "tools"), catalog);
     const world = world_build.generate(b, sdk.path(b, "tools"), translate, "Simulation");
     b.step("world-schema", "Generate the replay schema").dependOn(&b.addInstallFile(world.report, "world.schema").step);
-    return .{ .source = source, .sdk = sdk, .check = check, .analyze = analyze, .draw = b.step("verify-draw", "Audit presentation objects"), .test_draw = b.step("verify-test-draw", "Audit verification presentation objects"), .world = world };
+    return .{ .source = source, .sdk = sdk, .check = check, .analyze = analyze, .draw = b.step("verify-draw", "Audit presentation objects"), .test_draw = b.step("verify-test-draw", "Audit verification presentation objects"), .world = world, .effects = effects };
 }
 
 fn groundMist(b: *Build, engine: Engine) *Build.Step {
@@ -130,8 +136,10 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, name: []const u8, paths
         if (oneOf(path, schema_sources) or oneOf(path, &.{ "tests/contract.c", "tests/replay.c" })) break true;
     } else false;
     if (driver) m.addIncludePath(b.path("src"));
+    const effects = oneOf("src/audio.c", paths) or oneOf("src/effects.c", paths);
     m.addIncludePath(engine.sdk.path(b, "include"));
     if (world) m.addIncludePath(engine.world.include);
+    if (effects) m.addIncludePath(engine.effects);
     if (testing) m.addCMacro("FW_VERIFY_WORLD", "1");
     if (testing and !driver) {
         m.addCMacro("fw_game_run_on_display", "test_run_on_display");
@@ -150,6 +158,8 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, name: []const u8, paths
         run.addPrefixedDirectoryArg("-I", engine.sdk.path(b, "include"));
         if (world)
             run.addPrefixedDirectoryArg("-I", engine.world.include);
+        if (effects)
+            run.addPrefixedDirectoryArg("-I", engine.effects);
         run.addArgs(flags);
         run.addFileArg(b.path(path));
         run.setName(b.fmt("Analyze {s}", .{path}));

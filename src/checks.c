@@ -1769,13 +1769,15 @@ void test_tick(App *g)
                   CHECK(stone.what == MAP && fabsf(stone.dist - 1.24f) < .025f);
                }
          }
-         g->opts.headless = false;
+         CHECK(g->opts.headless);
          visuals_tick(g);
          unsigned flakes = fw_particles_count(g->game->level);
-         burst_fx(g, (Effect){.kind = 4});
-         g->opts.headless = true;
+         burst_fx(g, (Effect){.kind = FX_BLAST});
          CHECK(flakes > 0);
          CHECK(fw_particles_count(g->game->level) >= flakes + 109);
+         unsigned marks = fw_decals_count(g->game->level);
+         surface_mark(g, (Effect){.kind = FX_MOLOTOV, .b = up(1)});
+         CHECK(fw_decals_count(g->game->level) == marks + 2);
 
          break;
       case 20:

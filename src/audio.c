@@ -1,14 +1,39 @@
 #include "grenville.h"
+#include "catalog.h"
+#include "fieldwork_effects.h"
 
 static const struct
 {
    const char *path;
    float gain, reach;
+   uint32_t catalog;
 } bank[SOUNDS] = {
-#define SOUND(id, file, gain, reach) [S_##id] = {"assets/fx/" file ".wav", gain, reach},
+#define SOUND(id, file, gain, reach, ms) [S_##id] = {"assets/fx/" file ".wav", gain, reach, SND_##id},
 #include "sound_bank.def"
 #undef SOUND
 };
+
+uint32_t sound_id(int id)
+{
+   return (unsigned)id < SOUNDS ? bank[id].catalog : 0;
+}
+
+uint32_t one_shot_id(int id)
+{
+   return (unsigned)id < SOUNDS && bank[id].gain > 0 ? bank[id].catalog : 0;
+}
+
+// Bus zero is reserved for reflected effects. Menus, continuous layers
+// and network prediction all use the same device and listener.
+static const unsigned buses[] = {FW_ACTIVE_EFFECTS, 6, [AMBIENCE_BUS] = 4 + FIELDS,
+                                [LOCAL_BUS] = 16, [VEHICLE_BUS] = MOTOR_LAYERS, [DIRECT_BUS] = 64};
+
+void configure_audio(fw_game_config_t *config)
+{
+   config->effects = gren_effects();
+   config->extra_audio_buses = buses + 1;
+   config->extra_audio_bus_count = COUNT(buses) - 1;
+}
 
 bool spatial_mode(App *g, bool headphones)
 {
@@ -36,16 +61,15 @@ static bool lodge_acoustics(App *g)
       return false;
    return fw_audio_configure_acoustics(g->audio, &rooms, author ? path : local) &&
           fw_audio_bus_reverb(g->audio, 0, .50f) &&
-          fw_audio_preview_clip(g->audio, 0, "Footstep", g->sounds[S_WOOD_0], 0) &&
-          fw_audio_preview_clip(g->audio, 1, "Pistol", g->sounds[S_M1911], 0);
+          fw_audio_bus_reverb(g->audio, DIRECT_BUS, .50f) &&
+          fw_audio_preview_clip(g->audio, 0, "Footstep", g->sounds[S_WOOD_0], DIRECT_BUS) &&
+          fw_audio_preview_clip(g->audio, 1, "Pistol", g->sounds[S_M1911], DIRECT_BUS);
 }
 
 bool open_audio(App *g)
 {
-   // Reserve the wind, ambient bed, hearth, generator and every active
-   // loop without competing with reports, footsteps or menu clicks.
-   unsigned limits[] = {64, 6, [AMBIENCE_BUS] = 4 + FIELDS, [LOCAL_BUS] = 16, [VEHICLE_BUS] = MOTOR_LAYERS};
-   g->audio = fw_audio_open(limits, COUNT(limits));
+   // Headless asset checks explicitly request a temporary test device.
+   g->audio = g->opts.headless ? fw_audio_open(buses, COUNT(buses)) : fw_game_effect_audio(g->game);
    if (!g->audio)
       return false;
    bool complete = true;
@@ -54,7 +78,7 @@ bool open_audio(App *g)
    for (int i = 0; i < COUNT(g->sounds); i++)
    {
       const char *path = bank[i].path;
-      g->sounds[i] = fw_audio_load(g->audio, path);
+      g->sounds[i] = g->opts.headless ? fw_audio_load(g->audio, path) : fw_game_effect_clip(g->game, sound_id(i));
       if (!g->sounds[i])
       {
          fprintf(stderr, "Could not load %s\n", path);
@@ -84,8 +108,9 @@ void stop_scene_sound(App *g)
    if (!g->audio)
       return;
    stop_scene_loops(g);
-   fw_audio_stop_bus(g->audio, 0);
+   fw_audio_stop_bus(g->audio, DIRECT_BUS);
    fw_audio_stop_bus(g->audio, LOCAL_BUS);
+   fw_audio_reset_reverb(g->audio);
    g->aimingSound = false;
 }
 
@@ -101,16 +126,24 @@ int phase_sound(int phase)
    }
 }
 
-void mix_scene(App *g, App *scene, fw_camera_t c)
+void sound_listener(App *g, fw_camera_t c)
 {
    V f = fw_camera_forward(c);
    fw_audio_master_gain(g->audio, g->vol);
    fw_audio_bus_gain(g->audio, 0, g->sfx);
+   fw_audio_bus_gain(g->audio, DIRECT_BUS, g->sfx);
    fw_audio_bus_gain(g->audio, 1, g->uiVol);
    fw_audio_bus_gain(g->audio, AMBIENCE_BUS, g->ambience);
    fw_audio_bus_gain(g->audio, VEHICLE_BUS, g->sfx);
    fw_audio_bus_gain(g->audio, LOCAL_BUS, g->sfx);
    fw_audio_listener(g->audio, c.eye, f, cross(right(c.yaw), f));
+   if (g->reviewAudio.active)
+      g->reviewAudio.listener = c.eye;
+}
+
+void mix_scene(App *g, App *scene, fw_camera_t c)
+{
+   sound_listener(g, c);
    if (!g->wind && g->sounds[S_WIND])
       g->wind = fw_audio_play(g->audio, AMBIENCE_BUS, g->sounds[S_WIND], 0, true);
    if (!g->bed && g->sounds[S_BED])
@@ -178,7 +211,7 @@ void world_sound(App *g, int id, V at)
    if (!reach)
       return;
    float variation = noise(++g->soundSequence) - .5f;
-   fw_audio_play_at(g->audio, 0, g->sounds[id],
+   fw_audio_play_at(g->audio, DIRECT_BUS, g->sounds[id],
        (fw_audio_source_t){.position = at, .gain = bank[id].gain, .min_distance = reach,
                            .max_distance = fminf(75, 12 * reach), .priority = reach >= 3,
                            .pitch = 1 + .055f * variation});

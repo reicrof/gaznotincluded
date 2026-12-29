@@ -103,8 +103,7 @@ void grid_sync(App *g)
    grid->powered = on;
    if (!on && playing(g) && g->game && g->game->state == g)
    {
-      record_sound(g, S_OUTAGE, ZERO);
-      if (!g->reviewAudio.active)
+      if (!record_sound(g, S_OUTAGE, ZERO) && !g->reviewAudio.active)
          local_sound(g, S_OUTAGE);
    }
 }

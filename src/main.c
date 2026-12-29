@@ -377,19 +377,14 @@ static void update(fw_game_t *game, bool paused)
       }
       if (!phase && g->input.menu != HOME)
          go(g, ROOM);
+      // The recorder samples the final tick after this update. Keep its
+      // impacts alive through results and reset them with the round.
       if (phase >= WIN)
-      {
-         // Clear live impacts at a deterministic boundary, including
-         // during private replay, before the viewer can seek backwards.
-         fw_decals_clear(game->level);
-         fw_particles_clear(game->level);
          go(g, RESULTS);
-      }
       int id = phase_sound(phase);
       if (id >= 0)
       {
-         record_sound(g, id, ZERO);
-         if (!g->reviewAudio.active)
+         if (!record_sound(g, id, ZERO) && !g->reviewAudio.active)
             local_sound(g, id);
       }
       g->sim->oldphase = phase;
@@ -453,7 +448,7 @@ static void shutdown_game(fw_game_t *game)
       fw_alloc_release(g->matchScene->reviewLevel);
    close_net(g);
    release_world(g);
-   if (g->audio)
+   if (g->audio && g->audio != fw_game_effect_audio(game))
       fw_audio_close(g->audio);
    g->sim = NULL;
 }
@@ -609,6 +604,7 @@ int main(int argc, char **argv)
        .editor_tool_dirty = o.characters ? character_dirty : NULL,
        .editor_select = o.characters ? select_character : NULL,
        .shutdown = shutdown_game};
+   configure_audio(&config);
    Session session = {config, module, o};
    configure_lodge(&session);
    if (o.headless)

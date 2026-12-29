@@ -241,8 +241,7 @@ static void step_sound(App *g, App *scene, int id, V pos, int player)
 {
    if (g == scene)
    {
-      record_sound(g, id, pos);
-      if (g->reviewAudio.active)
+      if (record_sound(g, id, pos) || g->reviewAudio.active)
          return;
    }
    if (player == scene->input.me && !scene->thirdPerson)

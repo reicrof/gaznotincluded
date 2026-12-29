@@ -839,7 +839,10 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
       mp->sceneSince = e->tick;
       memset(g->sim->fx, 0, sizeof g->sim->fx);
       if (g->game)
+      {
+         fw_particles_clear(g->game->level);
          fw_decals_clear(g->game->level);
+      }
       reset_guest_motion(mp);
       memset(mp->pages, 0, sizeof mp->pages);
       mp->outgoing = (Requests){0};
