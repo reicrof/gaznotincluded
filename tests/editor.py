@@ -133,6 +133,25 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     # values even after a designer publishes new defaults or matrix transforms.
     authored = Path("maps/grenville.glb")
     validate(authored)
+    # Same binary, independently authored event. The private map must outlive
+    # the document that provided the node arguments.
+    graph, chunk = decode(authored.read_bytes())
+    eye, = [n for n in graph["nodes"] if n["name"] == "IMN1 golden eye"]
+    shutil.copy2(authored, source)
+    shutil.copy2(authored.with_suffix(".rooms"), rooms)
+    run("collectible-edit", profile=root / "collectible", pick_at=position(eye))
+    edited, saved_chunk = decode(source.read_bytes())
+    by_name = {node["name"]: node for node in edited["nodes"]}
+    reward = components(by_name["Eye reward"])["grenville.reward"]
+    assert saved_chunk == chunk and reward["velocity"] == [.5, 1, -.25]
+    reward["item"] = "M4"
+    components(by_name["IMN1 golden eye"])["fieldwork.interaction"].update(
+        no_input=True, hit=True, min_damage=5)
+    components(by_name["Eye celebration"])["grenville.cue"]["sound"] = "Pickup"
+    source.write_bytes(encode(edited, saved_chunk))
+    run("collectible", profile=root / "collectible")
+    if os.environ.get("GREN_GRAPH_CAPTURE") and os.environ.get("GREN_CAPTURE_ONLY"):
+        raise SystemExit(0)
     if output := os.environ.get("GREN_CAPTURE"):
         destination = Path(output).resolve()
         destination.mkdir(exist_ok=True, parents=True)
@@ -391,6 +410,12 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         ("Chair 01", "grenville.furniture", {"slot": "1"}),
         ("Player spawn 01", "grenville.spawn", {"slot": 1}),
         ("Generator", "grenville.control", {"role": "breaker"}),
+        ("IMN1 golden eye", "fieldwork.interaction", {"once": False}),
+        ("Eye reward", "grenville.reward", {"item": "Missing"}),
+        ("Eye reward", "grenville.reward", {"velocity": [0, 21, 0]}),
+        ("Eye reward", "fieldwork.flow", {"otherwise": index["Eye captured"]["extras"]["fieldwork"]["id"]}),
+        ("Eye captured", "fieldwork.flow", {"operation": "Sequence"}),
+        ("Eye celebration", "fieldwork.flow", {"next": index["Eye reward"]["extras"]["fieldwork"]["id"]}),
         ("Wave button", "fieldwork.interaction", {"action": 5}),  # Runtime-only pickup
         ("Wave button", "fieldwork.interaction", {"binding": 1}),
         ("Wave button", "fieldwork.interaction", {"action": 4, "hit": True}),  # Shop requires Use

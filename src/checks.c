@@ -1064,21 +1064,30 @@ static void eye_checks(App *g)
    Match *m = &g->sim->m, original = *m;
    Player *p = m->player;
    V at = g->map->controls[CONTROL_EYE];
+   Id owner = g->sim->control[CONTROL_EYE];
+   const fw_interaction_t *rule = fw_interaction_read(g->reg, owner, 0);
+   CHECK(rule && rule->once && !rule->fired && g->map->eyeGraph);
+   CHECK(actions[ACT_CAPTURE].graph && !actions[ACT_CAPTURE].execute);
    p->pos = v(at.x + 1, .91f, at.z + 1);
    aim(p, at);
    m->debug = true;
    CHECK(!buy(g, p, EAGLE));
    m->debug = original.debug;
    g->sim->cmd[0] = (Cmd){.actions = USE};
+   unsigned cues = g->sim->nextCue;
    // A full loot pool must leave the eye available for the next press.
    for (int j = 0; j < DROPS; j++)
       m->loot[j].gear = equip(CORE);
    interact(g, 0);
    CHECK(!(m->upgrades & EYE_CAPTURED) && p->action == ACT_CAPTURE);
+   CHECK(!fw_interaction_read(g->reg, owner, 0)->fired && g->sim->nextCue == cues);
    memcpy(m->loot, original.loot, sizeof m->loot);
    interact(g, 0);
    Drop *d = m->loot;
-   CHECK((m->upgrades & EYE_CAPTURED) && d->gear.type == EAGLE && d->vel.y > 0);
+   CHECK((m->upgrades & EYE_CAPTURED) && d->gear.type == EAGLE && d->vel.y == .65f);
+   CHECK(!d->armed && d->owner == 255 && len(sub(d->pos, at)) < .001f);
+   CHECK(fw_interaction_read(g->reg, owner, 0)->fired);
+   CHECK(g->sim->nextCue == cues + 1 && g->sim->cues[cues % CUE_HISTORY].effect.sound == S_BUY);
    for (int i = 0; i < 2 * FW_TICK_RATE; i++)
       projectiles(g);
    CHECK(d->pos.y > .29f && d->pos.y < .43f);

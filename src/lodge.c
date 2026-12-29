@@ -75,6 +75,14 @@ static const fw_component_field_t sky_fields[] = {CHOICE(Sky, mode, modes), FIEL
 static const fw_component_field_t moon_fields[] = {
     FIELD(Moon, color, COLOR, 0, 4), FIELD(Moon, direction, VEC3, -10, 10), FIELD(Moon, intensity, FLOAT, 0, 4)};
 static const fw_component_field_t fog_fields[] = {FIELD(Fog, density, FLOAT, 0, 2)};
+#define LABEL(name, id) name,
+static const char *const rewards[] = {LODGE_REWARDS(LABEL)};
+static const char *const sounds[] = {LODGE_CUES(LABEL)};
+#undef LABEL
+static const fw_component_field_t reward_fields[] = {
+    CHOICE(SpawnItem, item, rewards), FIELD(SpawnItem, velocity, VEC3, -20, 20)};
+static const fw_component_field_t cue_fields[] = {CHOICE(PlayCue, sound, sounds)};
+static const SpawnItem default_reward = {.velocity = {0, .65f, 0}};
 #undef FIELD
 #undef CHOICE
 
@@ -96,12 +104,14 @@ static const fw_component_schema_t schemas[] = {
     [SKY_DATA] = SCHEMA("sky", Sky, sky_fields, NULL),
     [MOON_DATA] = SCHEMA("moon", Moon, moon_fields, NULL),
     [FOG_DATA] = SCHEMA("fog", Fog, fog_fields, NULL),
-    [FIXTURE_DATA] = SCHEMA("fixture", Fixture, fixture_fields, NULL)};
+    [FIXTURE_DATA] = SCHEMA("fixture", Fixture, fixture_fields, NULL),
+    SCHEMA("reward", SpawnItem, reward_fields, &default_reward),
+    SCHEMA("cue", PlayCue, cue_fields, NULL)};
 #undef SCHEMA
 
 fw_component_catalog_t lodge_catalog(void)
 {
-   return (fw_component_catalog_t){schemas, COUNT(schemas)};
+   return (fw_component_catalog_t){schemas, COUNT(schemas), &lodge_flow};
 }
 
 bool lodge_bind_prop(App *g, int slot, Id id)
@@ -578,7 +588,7 @@ static bool bind_ground(const fw_map_file_t *file, LodgeMap *map)
    return true;
 }
 
-static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights)
+static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights, fw_alloc_t *storage)
 {
    if (!map->nodes)
       map->nodes = fw_alloc_push_struct_array(fw_map_file_arena(file), LodgeNode, LODGE_NODES + 1);
@@ -661,6 +671,13 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
                       fabsf(eye.size.x - eye.size.y) > .0001f || fabsf(eye.size.x - eye.size.z) > .0001f)
                      return false;
                   map->eyePose = fw_box_pose(eye);
+                  const char *error;
+                  map->eyeGraph = fw_map_file_graph(file, node.index, storage, &error);
+                  if (!map->eyeGraph)
+                  {
+                     fprintf(stderr, "Invalid collectible graph on %s: %s\n", node.name, error);
+                     return false;
+                  }
                }
                control[key.role] = true;
                map->controls[key.role] = p;
@@ -673,9 +690,10 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
                      continue;
                   // Only Use is carried as an interaction button on the ordered command stream.
                   bool capture = key.role == CONTROL_EYE;
-                  if ((capture ? r->action != ACT_CAPTURE || r->no_input : r->action > ACT_SHOP) ||
+                  if ((capture ? r->action != ACT_CAPTURE || !r->once || r->timer : r->action > ACT_SHOP) ||
                       (!r->no_input && (r->binding != INTERACT || !r->range)) ||
-                      ((r->action == ACT_SHOP || capture) && (r->hit || r->proximity || r->collision || r->timer)))
+                      (r->no_input && !r->hit && !r->proximity && !r->collision && !r->timer) ||
+                      (r->action == ACT_SHOP && (r->hit || r->proximity || r->collision || r->timer)))
                      return false;
                   map->proximity |= r->proximity;
                   map->timers |= r->timer;
@@ -734,7 +752,7 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
 static fw_map_file_t *open_lodge(const char *path, MapLighting *lights)
 {
    fw_map_file_t *file = fw_map_file_open(path, lodge_catalog());
-   if (file && decode(file, fw_alloc_push_struct(fw_map_file_arena(file), LodgeMap), lights))
+   if (file && decode(file, fw_alloc_push_struct(fw_map_file_arena(file), LodgeMap), lights, fw_map_file_arena(file)))
       return file;
    fprintf(stderr, "%s: invalid lodge layout or lighting\n", path);
    fw_map_file_close(file);
@@ -770,7 +788,7 @@ bool lodge_decode(App *g, fw_alloc_t *storage, const void *bytes, size_t size)
    LodgeMap *map = fw_alloc_push_struct(storage, LodgeMap);
    map->nodes = fw_alloc_push_struct_array(storage, LodgeNode, LODGE_NODES + 1);
    MapLighting lights = {0};
-   bool ok = decode(file, map, &lights);
+   bool ok = decode(file, map, &lights, storage);
    if (ok)
    {
       g->mapRevision = fw_map_source_hash(fw_map_file_asset(file));
@@ -865,7 +883,7 @@ static bool review_lodge(const fw_map_file_t *candidate, void *context)
 {
    MapLighting after = {0};
    LodgeMap *map = fw_alloc_push_struct(fw_map_file_arena(candidate), LodgeMap);
-   return decode(candidate, map, &after) && after.hash == *(const uint64_t *)context;
+   return decode(candidate, map, &after, fw_map_file_arena(candidate)) && after.hash == *(const uint64_t *)context;
 }
 
 bool lighting_save_map(Lighting *l)

@@ -35,7 +35,7 @@ static bool observe_panel(fw_game_t *game, fw_editor_panel_t *e)
       ++panel.draws;
    if (e->phase == FW_EDITOR_PANEL_OPEN && mode && !strcmp(mode, "volumes"))
       *e->camera = (fw_camera_t){.eye = {4, 6.5f, 33}, .yaw = -.29f, .pitch = -.26f, .vertical_fov = 1.06f};
-   if (e->phase == FW_EDITOR_PANEL_OPEN && mode && !strcmp(mode, "marker-pick"))
+   if (e->phase == FW_EDITOR_PANEL_OPEN && mode && getenv("GREN_PICK_AT"))
    {
       const char *target = getenv("GREN_PICK_AT");
       REQUIRE(target && sscanf(target, "%f %f %f", &pickTarget.x, &pickTarget.y, &pickTarget.z) == 3);
@@ -310,9 +310,14 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    density = scene->environment->fog_strength;
    bool tags = mode && !strcmp(mode, "tags");
    bool volumes = mode && !strcmp(mode, "volumes");
-   const char *capture = getenv(volumes ? "GREN_VOLUME_CAPTURE" : tags ? "GREN_TAG_CAPTURE" : "GREN_SOUND_CAPTURE");
-   int captureStep = volumes ? 8 : 5;
-   if (capture && mode && (tags || volumes || !strcmp(mode, "sound")) && panel.open)
+   bool graph = mode && !strcmp(mode, "collectible-edit");
+   const char *capture = getenv(graph ? "GREN_GRAPH_CAPTURE" : volumes ? "GREN_VOLUME_CAPTURE" :
+                                tags ? "GREN_TAG_CAPTURE" : "GREN_SOUND_CAPTURE");
+   bool compact = graph && step >= 6;
+   if (compact)
+      capture = getenv("GREN_GRAPH_COMPACT_CAPTURE");
+   int captureStep = compact ? 6 : graph ? 4 : volumes ? 8 : 5;
+   if (capture && mode && (graph || tags || volumes || !strcmp(mode, "sound")) && panel.open)
    {
       if (step == captureStep && editorFrames % 2 == 1)
       {
@@ -843,6 +848,34 @@ fw_ik_result_t test_solve_two_bone(fw_pose_t *pose, fw_ik_binding_t chain, fw_ik
    return result;
 }
 
+static void collectible_update(fw_game_t *game, bool paused)
+{
+   game_update(game, paused);
+   App *g = game->state;
+   if (g->sim->now < 8)
+      return;
+   Match *m = &g->sim->m;
+   Id eye = g->sim->control[CONTROL_EYE];
+   fw_interaction_event_t hit = {.source = FW_INTERACT_HIT, .actor = g->sim->pawn[0],
+                                 .target = eye, .hit_source = FW_HIT_HITSCAN, .damage = 1};
+   REQUIRE(!fw_game_interaction_event(game, hit) && !(m->upgrades & EYE_CAPTURED));
+   hit.damage = 5;
+   unsigned cues = g->sim->nextCue;
+   g->guest = true;
+   REQUIRE(!fw_game_interaction_event(game, hit) && !(m->upgrades & EYE_CAPTURED));
+   g->guest = false;
+   REQUIRE(fw_game_interaction_event(game, hit) == 1 && (m->upgrades & EYE_CAPTURED));
+   REQUIRE(g->sim->nextCue == cues + 1 && g->sim->cues[cues % CUE_HISTORY].effect.sound == S_PICKUP);
+   const Drop *drop = m->loot;
+   REQUIRE(drop->gear.type == M4 && drop->gear.ammo == item[M4].cap);
+   REQUIRE(len(sub(drop->vel, v(.5f, 1, -.25f))) < .001f);
+   REQUIRE(len(sub(drop->pos, g->map->controls[CONTROL_EYE])) < .001f);
+   REQUIRE(!fw_game_interaction_event(game, hit) && !m->loot[1].gear.type);
+   REQUIRE(g->sim->nextCue == cues + 1);
+   puts("Authored collectible hit, threshold, authority, reward, velocity, cue and one-shot dispatch passed");
+   fw_game_exit(game, 0);
+}
+
 static void hands_update(fw_game_t *game, bool paused)
 {
    game_update(game, paused);
@@ -1248,6 +1281,38 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          case 36:
             REQUIRE(!panel.open && !l->open);
             puts("F12 tags, filtered acoustic entities, inspector, preview, shared history and save passed");
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
+   if (!strcmp(mode, "collectible-edit"))
+   {
+      float center = 288 - .5f * panel.width;
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, center, .5f * panel.height); break;
+         case 2:
+            REQUIRE(l->inspector && panel.selected && !panel.dirty);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_G));
+            break;
+         case 3: click(game, center, 235); break; // Spawn Item card
+         case 4: click(game, 288 - panel.width + 490, 54); break; // Compact
+         case 5: click(game, center, 175); break; // Same card in compact view
+         case 6: click(game, 200, 362); break; // grenville.reward velocity
+         case 7:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "0.5 1 -0.25"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         // The game panel receives draft notifications in World view.
+         case 8: REQUIRE(fw_game_tap_key(game, FW_KEY_G)); break;
+         case 9:
+            REQUIRE(panel.dirty);
+            click(game, 168, 17);
+            break;
+         case 10:
+            REQUIRE(!panel.dirty);
             fw_game_exit(game, 0);
             break;
       }
@@ -1707,6 +1772,12 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
       replay_test_setup(&test, replay);
       if (!strcmp(replay, "host-live"))
          options.recording.checkpoint_seconds = 1;
+   }
+   else if (!strcmp(mode, "collectible"))
+   {
+      game_update = module->fixed_update;
+      test.fixed_update = collectible_update;
+      test.presented = NULL;
    }
    else if (!strcmp(mode, "hands"))
    {

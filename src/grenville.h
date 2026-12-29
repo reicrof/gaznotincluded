@@ -293,6 +293,7 @@ typedef struct
    V spawn[MAXP];
    fw_authored_id_t propIds[PROPS];
    fw_part_pose_t eyePose;
+   const fw_flow_graph_t *eyeGraph;
    fw_reflection_probe_t probes[FW_MAX_REFLECTION_PROBES];
    unsigned probeCount;
    V controls[CONTROL_COUNT];
@@ -722,6 +723,14 @@ void resume_controls(App *g);
 void replay_presented(fw_game_t *game, fw_frame_info_t info);
 void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t size);
 const char *lodge_file(void);
+// Keep GLB enum names paired with native IDs. Only unarmed loot and
+// positional cues with a matching particle burst are offered in F12.
+#define LODGE_REWARDS(X) \
+   X("Gold Desert Eagle", EAGLE) X("M1911", PISTOL) X("M4", M4) X("Wood Axe", AXE) X("Apple", APPLE)
+#define LODGE_CUES(X) X("Buy", S_BUY) X("Pickup", S_PICKUP) X("Heal", S_HEAL) X("Switch", S_SWITCH)
+extern const fw_flow_catalog_t lodge_flow;
+typedef struct { uint32_t item; V velocity; } SpawnItem;
+typedef struct { uint32_t sound; } PlayCue;
 fw_component_catalog_t lodge_catalog(void);
 bool lodge_bind_prop(App *g, int slot, Id id);
 bool lodge_bind_static(App *g);

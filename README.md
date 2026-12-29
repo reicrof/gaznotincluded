@@ -121,7 +121,22 @@ On macOS the source build and package share `~/Library/Application Support/Grenv
 
 Run `zig build solo` from a source checkout. Open **F12**, choose **Local layer / Edit GLB** in the upper left, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. It starts with **Input → Use / grab → Press**. Enable **Hit** on the same entry to let a shot start the wave too. Use **+** to give another trigger a different action. Find all hit targets with `trigger=hit`.
 
-Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. The five lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies and Capture the eye require a host-confirmed Use and cannot run on hit, contact, proximity or a timer. The game attaches pickup, revive and the two ATV seats at runtime.
+Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. The five lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies requires a host-confirmed Use. The game attaches pickup, revive and the two ATV seats at runtime.
+
+#### Edit the Golden Eye reward
+
+Use the matching Fieldwork SDK (module ABI 79) and the updated [lodge map](maps/grenville.glb). In **F12 → Edit GLB**, select **IMN1 golden eye** and press **G** to see **Event 1**. Its [game actions](src/collectible.c) run in order on the host.
+
+Hover a card to read its effect below the graph. **Compact** keeps the same icons and colors.
+
+| Symbol | Card | What to edit |
+| --- | --- | --- |
+| Cyan bolt | On interaction | In World, select **Capture the eye**. Keep **Once** on. Use, hit, contact and proximity can trigger collection by a living player. Timers have no player. |
+| Gold package | Spawn Item | Choose the item and launch velocity in `grenville.reward`. The default drops one unowned Gold Desert Eagle at the Eye with a velocity of (0, 0.65, 0) m/s. |
+| Green shield | Mark Captured | Keep this after the drop. The shared capture flag hides the model and accent lights and prevents further collection. |
+| Purple speaker | Play Cue | Pick a sound in `grenville.cue` for the particle burst, or remove the last action and clear the preceding **next** link to omit the cue. |
+
+Keep failure outputs empty. A full loot pool leaves the Eye available to retry. Save and restart to try the new reward. The lodge still requires exactly one Eye, and older lodge maps need the interaction and its event route before loading.
 
 ### Map contents
 
