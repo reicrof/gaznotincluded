@@ -1,0 +1,39 @@
+.invite { width: min(100%, 40vw, 415px); }
+.invite label { font-size: 15px; font-weight: 600; }
+.input { position: relative; margin-top: 9px; }
+.input > .icon {
+  position: absolute;
+  top: 50%;
+  left: 17px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.invite input {
+  width: 100%;
+  height: 54px;
+  padding: 0 48px 0 50px;
+  border-radius: 7px;
+  border: 1px solid #e4f0ff70;
+  color: var(--paper);
+  background: #0a1b2cef;
+  font: inherit;
+}
+.invite input::placeholder { color: #b5c6d5; }
+.invite input:focus { outline: 2px solid var(--gold); outline-offset: 2px; }
+#reveal { position: absolute; right: 2px; top: 2px; height: 50px; width: 46px; }
+#reveal[hidden], input[type="password"] + button #slash { display: none; }
+.invite input::-ms-reveal { display: none; }
+#message:not(:empty) {
+  display: block;
+  color: #ffd0ba;
+  font-size: 15px;
+  margin-top: 12px;
+  text-shadow: 0 1px 5px #07121d;
+}
+.invite .download { width: 100%; margin-top: 16px; min-height: 3.2em; }
+@media (max-width: 760px), (max-aspect-ratio: 9/10) {
+  .invite { width: min(100%, 415px); }
+  .invite .download { min-height: 54px; }
+  .hero { justify-content: flex-start; }
+}

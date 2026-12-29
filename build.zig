@@ -4,9 +4,9 @@ const Path = Build.LazyPath;
 const world_build = @import("tools/world_build.zig");
 const Optimize = std.builtin.OptimizeMode;
 
-const Engine = struct { source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step, draw: *Build.Step, test_draw: *Build.Step, world: world_build.Output, effects: Path };
+const Engine = struct { source: Path, sdk: Path, check: *Build.Step, analyze: *Build.Step, draw: *Build.Step, test_draw: *Build.Step, world: world_build.Output, effects: Path, asan_dir: ?[]const u8 = null };
 
-fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
+fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize, sanitize: bool) Engine {
     const source: Path = .{ .cwd_relative = b.pathFromRoot(repo) };
     const analyze = b.step("analyze", "Check Grenville and its test drivers with the Fieldwork static analyzer");
     const prebuilt = b.option([]const u8, "fieldwork-sdk", "Use this prebuilt Fieldwork engine directory");
@@ -21,6 +21,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         sdk.setCwd(source);
         sdk.has_side_effects = true;
         const prefix = sdk.addOutputDirectoryArg("fieldwork");
+        if (sanitize) sdk.addArg("-Dsanitize=true");
         return withWorld(b, source, prefix.path(b, "engine"), &sdk.step, analyze, optimize);
     }
     const sdk: Path = if (prebuilt) |prefix|
@@ -55,6 +56,11 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "tools/zig/reflect_common.zig",
         "include/fieldwork/network.h",
         "include/fieldwork/players.h",
+        "include/fieldwork/player_name.h",
+        "include/fieldwork/text_edit.h",
+        "bin/assets/ui/names/names.fwn",
+        "licenses/harfbuzz.txt",
+        "licenses/freetype.txt",
         "include/fieldwork/lobby.h",
         "include/fieldwork/match_flow.h",
         "include/fieldwork/nullability.h",
@@ -148,7 +154,9 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, name: []const u8, paths
         m.addCMacro("fw_pose_solve_two_bone", "test_solve_two_bone");
         m.addCMacro("fw_sound_emit", "test_sound_emit");
     }
-    m.addCSourceFiles(.{ .files = paths, .flags = flags });
+    if (engine.asan_dir != null) m.sanitize_c = .full;
+    const instrumented = flags.* ++ .{ "-fsanitize=address", "-fno-omit-frame-pointer" };
+    m.addCSourceFiles(.{ .files = paths, .flags = if (engine.asan_dir != null) &instrumented else flags });
     // Check each game source once, plus the separate test drivers.
     if (!testing or driver) for (paths) |path| {
         const run = b.addSystemCommand(&.{ "python3", "-B" });
@@ -227,6 +235,11 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: [4]Path, test
 }
 
 fn link(b: *Build, engine: Engine, m: *Build.Module, name: []const u8) *Build.Step.Compile {
+    if (engine.asan_dir) |dir| {
+        m.sanitize_c = .full;
+        m.addLibraryPath(.{ .cwd_relative = dir });
+        m.linkSystemLibrary("asan", .{ .needed = true, .use_pkg_config = .no });
+    }
     m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork_net.a"));
     m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork.a"));
     m.addObjectFile(engine.sdk.path(b, "lib/libfieldwork_tls.a"));
@@ -295,7 +308,13 @@ pub fn build(b: *Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const repo = b.option([]const u8, "fieldwork", "Fieldwork source checkout") orelse
         b.graph.environ_map.get("FIELDWORK") orelse defaultFieldwork(b);
-    const engine = fieldwork(b, repo, optimize);
+    const sanitize = b.option(bool, "sanitize", "Check native Linux game and test code with ASan and UBSan") orelse false;
+    var engine = fieldwork(b, repo, optimize, sanitize);
+    if (sanitize) {
+        if (b.graph.host.result.os.tag != .linux) @panic("Grenville's combined ASan and UBSan build requires native Linux");
+        const path = std.mem.trim(u8, b.run(&.{ b.graph.zig_exe, "cc", "-print-file-name=libasan.so" }), " \n\r");
+        engine.asan_dir = std.fs.path.dirname(path) orelse @panic("Install the native libasan development runtime");
+    }
     const probe = module(b, optimize);
     probe.addObjectFile(object(b, engine, optimize, "sdk", &.{"tests/sdk.c"}, false));
     const sdk = link(b, engine, probe, "check-sdk");
@@ -372,12 +391,15 @@ pub fn build(b: *Build) void {
     bench.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
     if (b.args) |args| bench.addArgs(args);
     b.step("bench-gtao", "Measure Grenville offscreen with GTAO toggled or continuously enabled").dependOn(&bench.step);
-    for ([_][]const u8{ "editor", "replay", "ground" }) |suite| {
+    for ([_][]const u8{ "editor", "replay", "ground", "names" }) |suite| {
         const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });
         test_cmd.step.dependOn(install);
         if (std.mem.eql(u8, suite, "replay")) test_cmd.step.dependOn(&audit.step);
         test_cmd.step.dependOn(&installed_driver.step);
         test_cmd.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
+        if (std.mem.eql(u8, suite, "names")) {
+            if (b.args) |args| test_cmd.addArgs(args);
+        }
         b.step(b.fmt("test-{s}", .{suite}), b.fmt("Run offscreen {s} tests", .{suite})).dependOn(&test_cmd.step);
     }
 
@@ -403,6 +425,8 @@ pub fn build(b: *Build) void {
     smoke.addFileArg(engine.world.report);
     smoke.addArgs(&.{ "--report", b.getInstallPath(.prefix, "world-test.json"), "--case", "world" });
     smoke.addArtifactArg(contract_exe);
+    const replay_fixture = b.pathFromRoot("tests/fixtures/solo-v10.fwm");
+    smoke.setEnvironmentVariable("GRENVILLE_REPLAY_FIXTURE", replay_fixture);
     b.step("test-world", "Check relocation, schema and retained history").dependOn(&smoke.step);
     const contract = b.addSystemCommand(&.{ "python3", "-B" });
     contract.addFileArg(engine.sdk.path(b, "tools/replay_contract.py"));
@@ -414,6 +438,7 @@ pub fn build(b: *Build) void {
     }
     contract.addArgs(&.{ "--report", b.getInstallPath(.prefix, "replay-contract.json"), "--case", "world" });
     contract.addArtifactArg(contract_exe);
+    contract.setEnvironmentVariable("GRENVILLE_REPLAY_FIXTURE", replay_fixture);
     contract.addArgs(&.{ "--case", "solo" });
     contract.addFileArg(b.path("tests/replay.py"));
     contract.addArgs(&.{ "--case", "hosted" });

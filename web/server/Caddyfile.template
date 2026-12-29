@@ -1,0 +1,95 @@
+{
+	admin off
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+# Only the Pi's existing Caddyfile contains the original share path.
+(playtest) {
+	forward_auth unix//run/grenville-auth/auth.sock {
+		uri /check
+	}
+}
+
+fieldwork.mynetgear.com {
+	bind 0.0.0.0
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	header {
+		-Server
+		Cache-Control "private, no-store"
+		Referrer-Policy "same-origin"
+		X-Content-Type-Options "nosniff"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+	}
+
+	@account {
+		method GET HEAD POST
+		path / /logout
+	}
+	handle @account {
+		request_body {
+			max_size 2048
+		}
+		reverse_proxy unix//run/grenville-auth/auth.sock {
+			header_up X-Login-IP {remote_host}
+		}
+	}
+
+	@public {
+		method GET HEAD
+		path /invite.js /invite.css /style.css /mark.svg /title.svg /nightfall.webp
+	}
+	handle @public {
+		root * /srv/grenville-download/site
+		file_server
+	}
+
+	@old {
+		method GET HEAD
+		path /download /__LEGACY__ /__LEGACY__/ /__LEGACY__/index.html
+	}
+	handle @old {
+		route {
+			import playtest
+			redir * /download/ 303
+		}
+	}
+
+	@page {
+		method GET HEAD
+		path /download/ /download/index.html /download/mark.svg /download/title.svg /download/style.css /download/page.js /download/nightfall.webp /download/lodge.webp /download/robots.webp /download/forest.webp
+	}
+	handle @page {
+		route {
+			import playtest
+			root * /srv/grenville-download/site
+			uri strip_prefix /download
+			file_server
+		}
+	}
+
+	@zip {
+		method GET HEAD
+		path /download/Grenville-windows-x86_64-b3eb9966.zip /__LEGACY__/Grenville-windows-x86_64-b3eb9966.zip
+	}
+	handle @zip {
+		route {
+			import playtest
+			root * /srv/grenville-download
+			rewrite * /Grenville-windows-x86_64-b3eb9966.zip
+			header Content-Disposition "attachment; filename=Grenville-windows-x86_64-b3eb9966.zip"
+			file_server
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

@@ -6,11 +6,21 @@ Run `./grenville -h` or `zig build run -- --help` to list launch options.
 
 Grenville runs physics on a worker thread by default. Existing commands with `--threaded` still work. Use `--single-threaded` for diagnostics. Shared F12 sessions always use the worker.
 
+## Player names
+
+Choose **Play solo**, **Host a room** or **Join with code** to edit your name. Solo players can clear the field and keep the numbered survivor label. Playing hosts and guests must supply a name. In the join dialog, Tab switches between name and room code. A duplicate leaves the destination in place. Edit the name and try again.
+
+Names contain 1–32 Unicode code points after surrounding spaces are removed. Use at least one letter, number or emoji. Backspace deletes a complete visible character. For example, 👩🏽‍🚀 uses four code points. Rooms compare names without regard to case or alternate encodings of an accent. Spelling, accents and emoji are preserved. Leave the room to change your name. The last accepted choice is saved in `player-name.txt` in the local preference directory. Skipping the solo field, backing out, a refused connection and playback leave that value alone.
+
+Use `./grenville --solo --name '山田🔥'`, `./grenville --host --name 'André'` or `./grenville --join CODE --name 'Ольга'`. The same option works with `--connect`. Headless guests and scripted playing hosts must provide it. Dedicated servers have no playing host. Names go to the game host, participants and match recordings. Directory lookup and reports do not include names.
+
+Fieldwork rasterizes Noto text and Twemoji color glyphs on demand from `assets/ui/names/names.fwn`. The base pack covers Latin, Greek, combining marks and Emoji 14 through Twemoji Mozilla 0.7.0. Build the Fieldwork SDK with `-Dcjk=true` to include the optional Chinese, Japanese and Korean pack; Grenville packages it with its notice when present. Rosters, teammate labels, results and loading screens use a stable `Player <id>` label when a name cannot be displayed faithfully. The editable draft shows replacement glyphs, and names retain their original UTF-8 spelling. FreeType, HarfBuzz, utf8proc and LZFSE are statically linked into Fieldwork. No system fonts or shared text libraries are required. The package includes font and library notices. All names display left to right.
+
 ## First run
 
 The home menu appears before the characters load. You can open Settings or Play solo immediately. The ready room and wardrobe show each survivor as it becomes available. If you select **Start run** early, the game waits for the remaining characters and starts automatically. Leave the room to cancel.
 
-Pick **Play solo** and choose a survivor and class. Start with one wave for a short run. Support carries the M1911, Assault starts with an axe, and Engineer has a shotgun and lights. Debug gear in the lobby places an equipment selection inside the hall and allows free purchases with B. Choose **AI crew** to add up to nine computer teammates. The debug host can use Escape to hold the timer, start a wave, grant cores, heal the team or enable invincibility.
+Pick **Play solo**, enter an optional name and choose a survivor and class. Start with one wave for a short run. Support carries the M1911, Assault starts with an axe, and Engineer has a shotgun and lights. Debug gear in the lobby places an equipment selection inside the hall and allows free purchases with B. Choose **AI crew** to add up to nine computer teammates. The debug host can use Escape to hold the timer, start a wave, grant cores, heal the team or enable invincibility.
 
 Face north at spawn. After five seconds, reset the breaker beside the far door and restart the generator in the shed beyond that door for two shared cores. Look at each control from close range and press E. Press E at the red button by the purple dispenser or hit it to start a wave early. Survive the wave, collect cores from defeated robots and throw them into the purple intake. Press E at the counter to purchase gear and team upgrades. Solo and co-op both open the match replay before results. Press **Esc** to see the scores and return to the lobby.
 
@@ -52,7 +62,7 @@ Start a dedicated server with editing enabled, then join using the code it print
 
 The first player to join controls **F12** and saving. Join first if you want that role, then share the code with people you trust. The dedicated server runs the game, keeps the draft and writes its own `grenville.glb` when the controller saves. In a development build the path can point into the source checkout. Use a disposable copy for experiments.
 
-Press **F12** to pause everyone and open the editor. Everyone can fly around and edit independently. The controller can save with **Ctrl+S** or press **F12** again and choose **P** to play the unsaved draft, **S** to save and play, or **Esc** to keep editing. Playing the draft starts a new round. Shared playtests disable match recording, rewind and personal lighting overrides. Use plain `--dedicated` for a regular game with recordings.
+Press **F12** to pause everyone and open the editor. Everyone can choose Map or Live independently. Map edits are shared. Live inspection is read-only. The controller can save with **Ctrl+S** or press **F12** again and choose **R** to resume the current game, **P** to play the unsaved draft, **S** to save and play, or **Esc** to keep editing. Playing the draft starts a new round. Shared playtests disable match recording, rewind and personal lighting overrides. Use plain `--dedicated` for a regular game with recordings.
 
 Open the Golden Eye, breaker, generator or wave button graph to see who is working on each node. Blue **Viewing** and amber **Editing** show current activity. Mint **Updated**, **Undone** or **Redone** shows who last changed a node and the server revision. Hover or select a node for details, including when the label collapses to a dot. These indicators never reserve a node. Draft values stay private until submitted, and activity stays out of the saved lodge.
 
@@ -91,13 +101,22 @@ FW_SHARED_F12="$team/guest.f12" "$bin" --connect 127.0.0.1 --port 45241 --ca "$t
 ```
 
 1. Wait for both players to join. The host presses **F12** in the room or during a match. Both players can navigate and edit independently.
-2. Move a dining set or a hall light. The changes appear in both views. Press **F12** again on the host, then choose **P** to play the draft without saving, **S** to save the server copy and play, or **Esc** to keep editing.
+2. Move a dining set or a hall light. The changes appear in both players’ Map views. Live still shows the paused game. Press **F12** again on the host, then choose **R** to resume the paused game, **P** to play the draft without saving, **S** to save the server copy and play, or **Esc** to keep editing.
 3. A successful play starts a fresh round with the connected players. Returning to F12 brings back the draft. If Grenville rejects the layout, correct it or undo the edit and try again. Playtest sessions keep recording, rewind and personal lighting overrides off so that every participant uses the same authored revision.
 4. Close the clients, then run `kill "$server"` in that shell when you are done. Unsaved changes live only on the server.
 
 For LAN play, use a certificate covering the server address, pass the server address to the editor tool with `--bind` and `--host`, and set `--name` to the certificate name. Omit `--loopback` from the game server. Give each client its own participant file and the public CA certificate. Update line two of that file to the client-local CA path. Use the LAN address for `--connect` and the local CA path for `--ca`. Keep the server configuration and private key on the host.
 
 Use a Debug Fieldwork SDK for this test. Release builds disable F12 in live multiplayer sessions. Run `FW_TEST_OFFSCREEN=1 zig build -j4 -Dfieldwork=../Fieldwork -Doptimize=Debug test-shared` after building the tools to check the ready vote, stationary camera during a local and remote reload, cancellation, invalid placement recovery, unsaved restarts and a save on a disposable copy. The test uses two offscreen game clients and one headless server.
+
+## Edit the starting map or inspect a run
+
+In a source checkout, press **F12** during solo play. Choose **Map** or **Live** at the top, or press **Tab**. Each view has its own camera.
+
+* **Map** shows the starting lodge. Move a chair, edit a lamp or change an interaction. The golden eye is present even if someone collected it during the match.
+* **Live** shows the paused game. A chair pushed outdoors stays there. Inspect it or move it for this run. With rewind enabled, the timeline belongs to Live.
+
+Press **F12** to continue the same run. **Ctrl+S** saves a map edit to the source file without replacing that run. Choose **Restart draft** or press **Ctrl+Enter** to try the new layout. **R** restarts using the in-memory map, **S** saves and restarts, and **Esc** cancels. A restart replaces the current round. Unsaved edits remain in F12. Packaged games use personal marker layers when no editable GLB is available.
 
 ## Tune the lodge lighting
 
@@ -121,13 +140,13 @@ On macOS the source build and package share `~/Library/Application Support/Grenv
 
 ### Edit lodge interactions in F12
 
-Run `zig build solo` from a source checkout. Open **F12**, choose **Local layer / Edit GLB** in the upper left, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. Both **Input → Use / grab → Press** and **Hit** start the same graph. Turn off **Hit** to require Use. Additional slots must use the same action as the control. Find all hit targets with `trigger=hit`.
+Run `zig build solo` from a source checkout. Open **F12 → Map**, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. Both **Input → Use / grab → Press** and **Hit** start the same graph. Turn off **Hit** to require Use. Additional slots must use the same action as the control. Find all hit targets with `trigger=hit`.
 
-Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. Lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies requires a host-confirmed Use. The game attaches pickup, revive and the two ATV seats at runtime.
+Choose **Restart draft** to play the changes. The live match keeps its original settings. Lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies requires a host-confirmed Use. The game attaches pickup, revive and the two ATV seats at runtime.
 
 #### Edit the Golden Eye reward
 
-Use the matching Fieldwork SDK (module ABI 81) and the updated [lodge map](maps/grenville.glb). In **F12 → Edit GLB**, select **IMN1 golden eye** and press **G** to see **Event 1**. Its [game actions](src/graphs.c) run in order on the host.
+Use the matching Fieldwork SDK (module ABI 84) and the updated [lodge map](maps/grenville.glb). In **F12 → Map**, select **IMN1 golden eye** and press **G** to see **Event 1**. Its [game actions](src/graphs.c) run in order on the host.
 
 Hover a card to read its effect below the graph. **Compact** keeps the same icons and colors.
 
@@ -148,7 +167,7 @@ The original has a built-in plinth. Copies get their own stand, collider, intera
 
 #### Edit shared controls
 
-Select a control in **F12 → Edit GLB** and press **G**. Keep **Global** scope on these three entries.
+Select a control in **F12 → Map** and press **G**. Keep **Global** scope on these three entries.
 
 | Event | Channel | Behavior |
 | --- | --- | --- |
@@ -164,9 +183,9 @@ Keep the condition before the required effect. **Add Cores** is optional and can
 
 In **F12**, click a model linked to a map marker to select that marker in the inspector. If the inspector shows interactions, choose **Entity** to edit the transform. In solo from a source checkout, clicking the model opens **Edit GLB** automatically. Save or undo local edits first. Use **X-ray** to select a marker behind the model or **Live** to inspect the running object.
 
-In a source checkout, open **F12 → Local layer / Edit GLB → Markers**. Search for a name such as `Pine tree 01`, `Camp crate 01` or `Hall north light`. Use **Tags** to filter by **Tree**, **Bush**, **Crate**, **Lighting**, **Geometry** or **Collider**. The live hierarchy also shows individual names for movable props such as `Chair 01`.
+In a source checkout, open **F12 → Map → Markers**. Search for a name such as `Pine tree 01`, `Camp crate 01` or `Hall north light`. Use **Tags** to filter by **Tree**, **Bush**, **Crate**, **Lighting**, **Geometry** or **Collider**. The live hierarchy also shows individual names for movable props such as `Chair 01`.
 
-Select a marker to change its name or transform in the inspector. Under **Components**, use the Grenville component’s `body` setting to choose `none` (visual only), `sensor` (passable) or `solid` (blocks movement and navigation). Trees and camp crates start solid. Bushes, lanterns and light sources start as sensors. Many walls and floors share a separate collider across several visual pieces. Move that collider too when changing the layout. Save the GLB and restart Grenville to play the changes.
+Select a marker to change its name or transform in the inspector. Under **Components**, use the Grenville component’s `body` setting to choose `none` (visual only), `sensor` (passable) or `solid` (blocks movement and navigation). Trees and camp crates start solid. Bushes, lanterns and light sources start as sensors. Many walls and floors share a separate collider across several visual pieces. Move that collider too when changing the layout. Choose **Restart draft** to play the changes.
 
 The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenville catalog](src/lodge.c). Each group has an identity transform and a `grenville.group` role. The role determines how the game reads its children. Display names can change. Preserve the authored UUID when moving or renaming an object and give each duplicate a new UUID. Coordinates use metres with Y up.
 
@@ -195,7 +214,7 @@ The shipped 96 m square uses `half_opening = 20 0 17` to keep the hall and porch
 - `thickness` is in metres, up to 0.35. The default 0.08 leaves movement unchanged. Above 0.10, grounded survivors lift their feet higher and slow down, and the ATV loses power. Collision stays on the firm ground.
 - `recovery` is in seconds, up to 600. The default is 90. Zero keeps impressions until the oldest contacts leave the 8,129-entry ring.
 - Survivors and grounded robots leave different prints. Landings press both boots into the surface, fast strides scuff the powder, and four suspension contacts cut tire tracks. Sliding bodies and ground impacts displace the same material. Each planted boot kicks up flakes and a small puff. Its toe scuff adds no second burst. Reversing tires and sliding bodies kick material back along their tracks. Impacts produce larger bursts. Snow puffs, wet clods and sand clouds use the same marks in live play and match review.
-- The host sends recent marks and refreshes older ranges for reconnects. Public match releases 10–13 append up to 8,129 contacts to the generated world. Only the surface journal is shared for tracks. Wheel interpolation and collision queries stay local. Release 9 uses the same generated world without the contact journal. Releases 1–8 use the legacy pose reader. Playback requires a compatible map. Private saves and recordings use new names because the simulation layout changed. Older private files remain untouched.
+- The host sends recent marks and refreshes older ranges for reconnects. Public match releases 10–14 append up to 8,129 contacts to the generated world. Only the surface journal is shared for tracks. Wheel interpolation and collision queries stay local. Release 9 uses the same generated world without the contact journal. Releases 1–8 use the legacy pose reader. Playback requires a compatible map. Private saves and recordings use new names because the simulation layout changed. Older private files remain untouched.
 
 See [ground.c](src/ground.c) for game-specific contact rules and brush slots. The Fieldwork SDK owns presets, placement, trail sampling, the journal, displacement, shadows and texture cache. After a seek or a sudden change of view, fresh nearby contacts appear first and older detail fills in over several frames. Movement uses the current simulation throughout.
 
@@ -227,7 +246,7 @@ Aim at the front or rear seat to board. The driver steers, and the rear passenge
 
 ## Co-op
 
-Use **Host a room**, then share the code shown in the ready room. Guests choose **Join with code**, enter the code and select **Ready**. The host starts when everyone is ready. All players must run the same build. The existing Fieldwork RoomDirectory and transport handle discovery, NAT traversal and relay. Internet rooms depend on the configured directory being reachable. The game does not start a directory or change the service. The host plays and owns the simulation. There is no host migration.
+Use **Host a room**, enter a name, then share the code shown in the ready room. Guests choose **Join with code**, enter a name and the code and select **Ready**. The host starts when everyone is ready. All players must run the same build. The existing Fieldwork RoomDirectory and transport handle discovery, NAT traversal and relay. Internet rooms depend on the configured directory being reachable. The game does not start a directory or change the service. The host plays and owns the simulation. There is no host migration.
 
 Run `./grenville --dedicated` to host without a window or a local player. Once the directory lists the room, the terminal prints its code and a `./grenville --join CODE` command to share with friends. Direct servers using `--cert` and `--key` skip the directory and use `--connect HOST` instead.
 
@@ -292,6 +311,8 @@ In a solo five-wave trial the Support player needed 37 shots for 30 kills. The s
 
 ## Recording, recovery and match review
 
+Release 14 stores the full UTF-8 player name in each public roster. The reader still accepts releases 1–13, including the 40-byte layout in releases 9–13. Open an older public recording by its path. The new private checkpoint tags are `grenville-solo-v17` and `grenville-host-v14`. Older private saves and replay journals require the matching older executable. All peers need protocol `0x474e4914` and the matching Fieldwork SDK.
+
 Every solo and co-op run records automatically from preparation through victory, defeat or **End run**. Results show each survivor's enemies killed, hits, shots and accuracy. Accuracy is the percentage of shots that hit an enemy. Each shotgun shell counts once, even when several pellets hit. Select **View replay** to open the Fieldwork timeline paused in first person. You can follow any player, including AI teammates, or fly around the lodge. In co-op, only the host records. Each guest streams the replay with independent camera and playback controls.
 
 | Control | Action |
@@ -314,7 +335,7 @@ Since release 11, Grenville records gameplay sounds with Fieldwork’s FX catalo
 
 Each player can switch between results and replay independently. When the host returns to the lobby the review ends for everyone. A guest leaving during play does not end the run. A headless host serves the same review without a local viewer. If the room fails during play, the graphical host tries to open that run offline. Closing the game normally finalizes the captured portion for later playback. A crash, forced shutdown or storage failure can leave no playable file.
 
-**Who can see what** — In releases 10–13, participants reviewing a completed match can inspect the entire recorded simulation, including **everyone’s inventory, enemy targets and actions outside the original camera**. During play the host still sends each guest only their permitted updates. Raw input, peer routes, device settings, menus, crash reports and private input recordings stay local. Finishing a round does not publish the file.
+**Who can see what** — In releases 10–14, participants reviewing a completed match can inspect the entire recorded simulation, including **everyone’s inventory, enemy targets and actions outside the original camera**. During play the host still sends each guest only their permitted updates. Raw input, peer routes, device settings, menus, crash reports and private input recordings stay local. Finishing a round does not publish the file.
 
 Solo and hosted recordings each have a 512 MiB disk budget. The writer stores a full generated record once per second and compresses the changes between ticks with LZFSE. A committed rewind cuts the discarded future from the retained match. Quickloading seals the old segment and resumes from the restored world. If space runs out Fieldwork can retain a shorter continuous interval. Check the first available tick before assuming a recording starts at the beginning.
 
@@ -326,11 +347,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v16.bin` | F5 and F6 solo save slot |
-| `solo-v16.replay`, `host-v13.replay` | Last completed manual recordings |
+| `quicksave-v17.bin` | F5 and F6 solo save slot |
+| `solo-v17.replay`, `host-v14.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v16-*.fwm`, `host-v13-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
+| `solo-v17-*.fwm`, `host-v14-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and generated schema. The legacy reader handles match releases 1–8.
@@ -343,17 +364,17 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v13.replay
+./grenville --headless --host-replay /path/to/host-v14.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v16-000.fwm
-./grenville --review /path/to/host-v13-000.fwm
+./grenville --review /path/to/solo-v17-000.fwm
+./grenville --review /path/to/host-v14-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
 
 The host resolves Use with the aim in the ordered command. A guest opens supplies only after receiving the host's reply for this run. Push and throw share a binding. If the ATV moves out of reach before the host receives a shove, that press is cancelled. Throwing requires a fresh press.
 
-Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4913`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
+Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4914`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
 
 ## Gold reflections
 
@@ -491,6 +512,12 @@ Grenville’s scripted players use Fieldwork action IDs. A press, release or tap
 - `zig build run -- --preview 1` opens a brief hands-off preview of the snowy lodge. Modes 2–8 show the ready room, first person, survivor selection, combat, store, settings and class selection.
 - `zig build run -- --preview 9` shows two survivors walking with weapons. Use modes 10–21 for the twelve firearms in shop order, 22 for the axe, 23 for an M4 reload, 24 for the M1911 sights and 25 for automatic fire. Preview 26 stages the four special attacks with player damage disabled.
 
+Run `FW_TEST_OFFSCREEN=1 zig build -j4 test-names` for isolated name entry, preferences, validation, host and guest retry, and old and new replay checks. Append `-- --local` to limit this run to entry, solo play and replay. The network harness compares participant IDs and exact UTF-8 spellings on all peers. With the sibling Rust RoomDirectory release executable or `ROOM_DIRECTORY` set, the name suite also exercises room-code retry.
+
+For a native Linux sanitizer run, use `FW_TEST_OFFSCREEN=1 zig build -j4 -Dsanitize=true -p build/name-check test-world` and repeat with `test-names`. Omit `-Dfieldwork-sdk` so the build instruments the engine and game together. Keep this prefix separate from distributable binaries.
+
+After packaging, run `FW_TEST_OFFSCREEN=1 python3 -B tests/package_names.py dist/Grenville-linux-x86_64.tar.gz` with Python 3.12 or newer. Substitute the local archive name on other platforms. This checks the extracted game, bundled fonts, notices, linked libraries, preferences, current recordings and rejection of incompatible maps with system font discovery disabled. `test-world` checks the original release-10 recording's legacy roster separately; that recording predates the authored graph map.
+
 ## Code organization
 
 - [launch.c](src/launch.c) parses and validates options. [main.c](src/main.c) owns the Fieldwork callbacks and session lifetime.
@@ -539,7 +566,7 @@ Each foot has a flat collider from heel to toe and a hinge that lets the ankle f
 
 Frag grenades and bomb robots apply a four-metre radial impulse to newly killed robots, sleeping robots, downed survivors and furniture. The impulse falls off with distance, respects solid cover and accelerates each limb according to its mass. Furniture uses a lower peak impulse to account for its lighter colliders. A shot that reaches a fallen robot can wake it and kick the struck limb. In solo play or on a host rendering the robot scene, fast furniture can also wake a robot by sweeping across its centre. A hit leaves the fade schedule unchanged.
 
-Guests receive repeat updates for visible bodies so late arrivals can see earlier kills. Match releases 10–13 store the release poses and a rolling history of up to 16 blasts and 32 shot or furniture paths over the 3.5-second window. When a group fills, further cosmetic reactions in that group are skipped until a slot expires. Gameplay damage and world impulses still apply. The generated world keeps all actors, items, falls and recorded impacts. Only older recordings use the 1,024-entry cue ring for visuals. Match review still reads releases 1–8. Rewind and review reconstruct the robot scene from the surviving releases and impacts. Limb contacts can differ from live play. A private replay additionally verifies the authoritative survivor bodies.
+Guests receive repeat updates for visible bodies so late arrivals can see earlier kills. Match releases 10–14 store the release poses and a rolling history of up to 16 blasts and 32 shot or furniture paths over the 3.5-second window. When a group fills, further cosmetic reactions in that group are skipped until a slot expires. Gameplay damage and world impulses still apply. The generated world keeps all actors, items, falls and recorded impacts. Only older recordings use the 1,024-entry cue ring for visuals. Match review still reads releases 1–13. Rewind and review reconstruct the robot scene from the surviving releases and impacts. Limb contacts can differ from live play. A private replay additionally verifies the authoritative survivor bodies.
 
 Downed survivors use the host's physics world, even on a headless host. All avatars use the skeleton in `assets/actor00.glb` for authoritative motion. Keep all ten survivor GLBs with the server. Each avatar uses the physical settings in its own file. Limbs share a collision layer with each other and the lodge. Shots and blasts can move the limbs without dealing extra damage. Limbs cannot push upright players or furniture. The projected pelvis sets the downed camera and revive location. Guests and match review use this position with the downed animation. A successful revive requires standing room, restores the upright controller once and blends the physical pose into animation over 24 ticks.
 

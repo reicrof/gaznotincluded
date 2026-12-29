@@ -207,14 +207,12 @@ static void menu_button(App *g, int i, const char *msg, int target)
          fw_game_exit(g->game, target == JOIN ? OPEN_JOIN : OPEN_HOST);
          return;
       }
-      // The offline home screen already owns an initialized solo lobby.
-      if (target == ROOM && !g->opts.offline)
+      if (target == ROOM || target == JOIN)
       {
-         close_net(g);
-         g->opts.code = g->opts.connect = g->opts.cert = g->opts.key = NULL;
-         if (i == 1 && !network(g))
-            return;
-         lobby(g);
+         g->opts.host = i == 1;
+         g->opts.joinMenu = target == JOIN;
+         name_entry(g, false);
+         return;
       }
       if (target == OPTIONS)
          g->input.back = HOME;
@@ -263,28 +261,90 @@ static void backdrop(App *g, float w, float h, const char *name)
 }
 static void join(App *g)
 {
-   float x = g->ui.width / 2 - 215, y = g->ui.height / 2 - 140;
-   backdrop(g, 490, 280, "Join a room");
-   label(g, x, y + 83, MUTE, "ROOM CODE");
-   rect(g, x, y + 114, 430, 56, 7, TILE);
-   type(g, x + 18, y + 122, 27, PAPER, FW_UI_MONO, 2, 0, "%s%s", g->code, (int)(2 * g->sim->time) % 2 ? "_" : "");
-   if (button(g, x, y + 202, 135, 48, "Back", false))
-      go(g, HOME);
-   if (button(g, x + 145, y + 202, 285, 48, "Connect", true) || g->input.enter)
+   bool remote = g->opts.joinMenu || g->opts.code || g->opts.connect;
+   bool code = remote && !g->opts.connect;
+   bool solo = !remote && !g->opts.host;
+   float h = code ? 412 : 312, x = g->ui.width / 2 - 215, y = (g->ui.height - h) / 2;
+   backdrop(g, 490, h, remote ? "Join a room" : solo ? "Play solo" : "Host a room");
+   fw_text_edit_t *draft = &g->nameDraft;
+   fw_player_name_t check = fw_player_name_validate(draft->text, draft->bytes);
+   fw_name_t value = {0};
+   bool skip = solo && check.error == FW_NAME_EMPTY;
+   if (!check.error)
+      fw_name_set(&value, check.text, strlen(check.text));
+   bool taken = g->nameRefused && fw_name_equal(&value, &g->rejectedName);
+   bool valid = (!check.error || skip) && !draft->failed && !draft->composition && !taken;
+   label(g, x, y + 95, MUTE, solo ? "PLAYER NAME / OPTIONAL" : "PLAYER NAME");
+   endtext(g, x + 430, y + 90, 16, check.error == FW_NAME_TOO_LONG ? WARN : SEA, "%zu/32", check.count);
+   if (g->input.click && over(g, x, y + 122, 430, 52))
+      name_focus(g, false);
+   rect(g, x, y + 122, 430, 52, 6, g->codeFocus ? TILE : accent(g));
+   rect(g, x + 2, y + 124, 426, 48, 5, TILE);
+   char preview[512];
+   fw_text_edit_preview(draft, preview, sizeof preview);
+   if (*preview)
+      fw_ui_name(&g->ui, (fw_ui_rect_t){x + 14, y + 124, 402, 48}, 21, 0, draft->composition ? SEA : PAPER, preview);
+   else if (!g->codeFocus)
+      bodytext(g, x + 14, y + 134, 21, MUTE, "Type your name");
+   const char *error = draft->failed ? "Edit failed. Correct the name and try again." :
+                       taken ? "That name is already in use in this room." :
+                       skip ? "Leave blank to use your survivor label." :
+                       draft->composition ? "Finish composing your name." : fw_player_name_error(check.error);
+   bodytext(g, x, y + 181, 15, valid ? MUTE : WARN, "%s", error);
+   if (code)
    {
-      if (strlen(g->code) < 3)
+      label(g, x, y + 218, MUTE, "ROOM CODE");
+      if (g->input.click && over(g, x, y + 243, 430, 52))
+         name_focus(g, true);
+      rect(g, x, y + 243, 430, 52, 6, g->codeFocus ? accent(g) : TILE);
+      rect(g, x + 2, y + 245, 426, 48, 5, TILE);
+      type(g, x + 14, y + 254, 21, PAPER, FW_UI_MONO, 1, 0, "%s%s", g->code, g->codeFocus ? "_" : "");
+   }
+   if (button(g, x, y + h - 78, 135, 48, "Back", false))
+   {
+      go(g, HOME);
+      return;
+   }
+   if (!button(g, x + 145, y + h - 78, 285, 48, remote ? "Connect" : solo ? "Continue" : "Host", valid)
+       && !g->input.enter)
+      return;
+   if (!valid)
+   {
+      name_focus(g, false);
+      return;
+   }
+   if (code && strlen(g->code) < FW_NET_ROOM_MIN)
+   {
+      name_focus(g, true);
+      message(g, "Enter the code from your host");
+      return;
+   }
+   fw_game_text_input(g->game, NULL);
+   if (g->opts.host || (g->opts.solo && g->opts.promptName))
+   {
+      *g->opts.pendingName = value;
+      fw_game_exit(g->game, OPEN_NAMED);
+      return;
+   }
+   g->input.chosen = value;
+   if (remote)
+   {
+      if (code)
+         g->opts.code = g->code;
+      if (!network(g))
       {
-         message(g, "Enter the code from your host");
+         name_focus(g, false);
          return;
       }
-      g->opts.connect = g->opts.cert = g->opts.key = NULL;
-      g->opts.code = g->code;
-      if (network(g))
-      {
-         lobby(g);
-         go(g, ROOM);
-      }
+      lobby(g);
    }
+   else
+   {
+      save_player_name(g);
+      if (!g->menuInput && !skip)
+         fw_player_set_name(&g->input.players, 0, check.text);
+   }
+   go(g, ROOM);
 }
 static void room(App *g)
 {
@@ -309,22 +369,33 @@ static void room(App *g)
                                       : "Requesting code...";
    bodytext(g, x, 127, 17, SEA, "%s", mode);
    endtext(g, x + 363, 127, 17, PAPER, "%d / %d", n, MAXP - automatic);
+   const fw_player_t *hovered = NULL;
    for (int j = automatic; j < MAXP; j++)
    {
       Player *p = m->player + j;
       const fw_player_t *player = fw_player_at(&g->input.players.roster, j);
       int cell = j - automatic;
-      float px = x + (cell % 5) * 73, py = 166 + cell / 5 * 37;
-      rect(g, px, py, 67, 31, 5, p->in ? TILE : 0x1c343d80);
-      center(
-          g,
-          px + 33,
-          py + 6,
-          14,
-          p->in ? (player != host && !p->ready ? MUTE : SEA) : 0x53717aff,
-          "%s",
-          !p->in || !player ? "-" : player->id == g->input.players.local ? "YOU"
-                                  : player == host ? "HOST" : p->ready ? "RDY" : "...");
+      float px = x + (cell % 2) * 183, py = 154 + cell / 2 * 20;
+      if (!player || !p->in)
+      {
+         rect(g, px, py, 177, 18, 3, 0x1c343d80);
+         continue;
+      }
+      bool local = player->id == g->input.players.local;
+      rect(g, px, py, 177, 18, 3, local ? 0x385058ff : TILE);
+      fw_name_t name = fw_ui_player_label(&g->ui, player->id, &player->name);
+      fw_ui_name(&g->ui, (fw_ui_rect_t){px + 5, py, 121, 18}, 13, 0, local ? accent(g) : PAPER,
+                 fw_name_text(&name));
+      endtext(g, px + 171, py + 1, 12, player == host || p->ready ? SEA : MUTE,
+              "%s", player == host ? "HOST" : p->ready ? "RDY" : "...");
+      if (over(g, px, py, 177, 18))
+         hovered = player;
+   }
+   if (hovered)
+   {
+      rect(g, x - 5, 118, 374, 33, 4, INK);
+      fw_name_t name = fw_ui_player_label(&g->ui, hovered->id, &hovered->name);
+      fw_ui_name(&g->ui, (fw_ui_rect_t){x, 118, 364, 33}, 16, .5, PAPER, fw_name_text(&name));
    }
    label(g, x, 257, MUTE, "YOUR SURVIVOR");
    label(g, x + 186, 257, MUTE, "CLASS");
@@ -761,12 +832,40 @@ static void aim_feedback(App *g)
       }
 }
 
+static void teammate_names(App *g, const fw_view_t *view)
+{
+   for (int i = 0; i < MAXP; ++i)
+   {
+      const Player *mate = g->sim->m.player + i;
+      if (!mate->in || i == g->input.me)
+         continue;
+      V screen;
+      if (!fw_view_project(view, add(mate->pos, up(mate->hp ? 1.1 : .4)), &screen))
+         continue;
+      float x = screen.x / g->ui.scale, y = screen.y / g->ui.scale;
+      float size = 15 * (g->nameSize > 0 ? g->nameSize : 1);
+      if (!mate->hp)
+      {
+         center(g, x, y, size, WARN, "%02d   REVIVE", i + 1);
+         continue;
+      }
+      const fw_player_t *player = fw_player_at(&g->sim->roster, i);
+      fw_name_t shown = player ? fw_ui_player_label(&g->ui, player->id, &player->name) : (fw_name_t){0};
+      const char *name = player && !mate->bot ? fw_name_text(&shown) : faces[mate->avatar];
+      char labelText[FW_PLAYER_NAME + 16];
+      snprintf(labelText, sizeof labelText, "%02d   %s", i + 1, name);
+      float width = fminf(18 * size, g->ui.width - 24);
+      fw_ui_name(&g->ui, (fw_ui_rect_t){x - width * .5f, y, width, size * 1.4f}, size, .5f, SEA, labelText);
+   }
+}
+
 // Only the first-person camera uses combat feedback. Inventory, prompts
 // and menus belong to the live player and stay out of public reviews.
-void combat_overlay(App *g, fw_frame_overlay_t *out)
+void combat_overlay(App *g, const fw_view_t *view, fw_frame_overlay_t *out)
 {
    Player *p = self(g);
    fw_game_ui_begin(g->game, &g->ui);
+   teammate_names(g, view);
    damage_feedback(g, p->hp / maxhp(p), p);
    if (p->hp)
       aim_feedback(g);
@@ -783,23 +882,7 @@ static void hud(App *g, const fw_view_t *view)
    float w = g->ui.width, h = g->ui.height, x = w * .5, y = h * .5;
    float ratio = p->hp / maxhp(p);
    Color c = accent(g);
-   for (int i = 0; i < MAXP; i++)
-   {
-      Player *mate = m->player + i;
-      if (!mate->in || i == g->input.me)
-         continue;
-      V screen;
-      if (fw_view_project(view, add(mate->pos, up(mate->hp ? 1.1 : .4)), &screen))
-         center(
-             g,
-             screen.x / g->ui.scale,
-             screen.y / g->ui.scale,
-             15 * g->nameSize,
-             mate->hp ? SEA : WARN,
-             "%02d   %s",
-             i + 1,
-             mate->hp ? faces[mate->avatar] : "REVIVE");
-   }
+   teammate_names(g, view);
    if (m->power == POWER_BREAKER && m->ticks - m->powerTick < 120)
    {
       rect(g, x - 175, y - 135, 350, 74, 8, CARD);
@@ -1031,11 +1114,15 @@ static void results(App *g)
       const Player *p = m->player + i;
       if (!p->joined)
          continue;
-      const fw_player_t *player = fw_player_at(&g->input.players.roster, i);
+      const fw_player_t *player = fw_player_at(&g->sim->roster, i);
       bool mine = player && player->id == g->input.players.local;
       rect(g, x, py, 612, 36, 3, mine ? TILE : 0xffffff08);
-      title(g, x + 12, py + 7, 17, mine ? accent(g) : PAPER, "%s%s", player ? player->name : faces[p->avatar],
-            p->bot ? " (AI)" : p->in ? "" : " (left)");
+      const char *suffix = p->bot ? "AI" : p->in ? "" : "LEFT";
+      fw_name_t name = player ? fw_ui_player_label(&g->ui, player->id, &player->name) : (fw_name_t){0};
+      fw_ui_name(&g->ui, (fw_ui_rect_t){x + 12, py, *suffix ? 188 : 235, 36}, 17, 0,
+                 mine ? accent(g) : PAPER, player ? fw_name_text(&name) : faces[p->avatar]);
+      if (*suffix)
+         endtext(g, x + 246, py + 9, 13, MUTE, "%s", suffix);
       endtext(g, kills, py + 7, 17, SEA, "%d", p->kills);
       endtext(g, hits, py + 7, 17, PAPER, "%d / %d", p->hits, p->shots);
       if (p->shots)
@@ -1068,14 +1155,7 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
    (void)scene;
    App *g = game->state;
    atmosphere_resolution(game, view);
-   fw_game_ui_begin(game, &g->ui);
-   // The larger quad buffer resets the canvas clock. Preserve the session
-   // timestamp so the highlight cooldown can expire in every menu.
-   double time = g->ui.time_ms;
-   fw_ui_begin_workspace(&g->ui, game->frame);
-   g->ui.time_ms = time;
-   g->ui.artwork_width = 1024;
-   g->ui.artwork_height = 896;
+   fw_game_ui_begin_workspace(game, &g->ui);
    out->ui = &g->ui;
    if (g->opts.characters)
    {
@@ -1115,7 +1195,10 @@ void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scen
       {
          unsigned slot = __builtin_ctz(pending);
          const fw_player_t *p = fw_player_at(&g->input.players.roster, slot);
-         center(g, x, y + 85, 16, MUTE, "Waiting for %s", p ? p->name : "guest");
+         bodytext(g, x - 185, y + 85, 16, MUTE, "Waiting for");
+         fw_name_t name = p ? fw_ui_player_label(&g->ui, p->id, &p->name) : (fw_name_t){0};
+         fw_ui_name(&g->ui, (fw_ui_rect_t){x - 88, y + 85, 274, 22}, 16, 0, PAPER,
+                    p ? fw_name_text(&name) : "guest");
          y += 23;
       }
    }

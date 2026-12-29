@@ -28,7 +28,9 @@ def trial(args, tmp, stack):
     def spawn(name, command):
         log = tmp / name
         with log.open("wb") as output:
-            child = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, cwd=BUILD)
+            from offscreen import environment
+            child = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, cwd=BUILD,
+                                     env=environment(tmp / ("home-" + name)))
         processes.append((name, child, log))
         def stop():
             if child.poll() is None:
@@ -68,7 +70,7 @@ def trial(args, tmp, stack):
                     "-nodes", "-days", "1",
                     "-subj", f"/CN={name}", "-addext", f"subjectAltName={names}",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
-    host_args = ["--host", "--history-base", str(tmp / "host-match")]
+    host_args = ["--host", "--name", "山田🔥", "--history-base", str(tmp / "host-match")]
     if args.relay:
         # No service installation, public listing, shared keys or persistent settings.
         cfg = tmp / "directory.toml"
@@ -97,7 +99,7 @@ def trial(args, tmp, stack):
                 endpoint = sock.getsockname()[1]
                 links.append(Link(sock, port, 200, 0, 0) if args.interactions else Link(sock, port, 100, 15, .04))
             connect += ["--port", str(endpoint)]
-        spawn(f"guest{i+1}", connect + ["--net-stats"])
+        spawn(f"guest{i+1}", connect + ["--net-stats", "--name", f"André👩🏽‍🚀{i+1}"])
 
     deadline = time.monotonic() + (960 if args.playtest else 410)
     last = ""
@@ -117,7 +119,7 @@ def trial(args, tmp, stack):
             if args.continuity:
                 blackout = output.count("Interrupt ") > output.count("Reservation ")
                 if "Waiting for intermission player" in output and not started_second:
-                    spawn("guest2", guest + ["--port", str(port), "--net-stats"])
+                    spawn("guest2", guest + ["--port", str(port), "--net-stats", "--name", "Ольга🎮2"])
                     started_second = True
             for link in links:
                 link.pump(args.impaired, blackout, max_wait=0)
@@ -142,9 +144,28 @@ def trial(args, tmp, stack):
     # the last published tick if this driver exits during the match.
     matches = list(tmp.glob("host-match-*.fwm"))
     assert len(matches) == len(expected) and all(m.stat().st_size for m in matches), matches
+    from offscreen import environment
     for match in matches:
         subprocess.run([BUILD / "grenville", "--threaded", "--headless", "--review", match],
-                       cwd=BUILD, timeout=45, check=True)
+                       cwd=BUILD, timeout=45, check=True, env=environment(tmp / "viewer"))
+    if not args.playtest:
+        names = {"山田🔥", *(f"André👩🏽‍🚀{i+1}" for i in range(args.guests))}
+        if args.continuity:
+            names = {"山田🔥", "André👩🏽‍🚀1", "Ольга🎮2"}
+        def roster(log):
+            rows = re.findall(r"^Test roster (\d+) (\d+) (\d+) (.+)$", log.read_text(), re.M)
+            ids = {(slot, pid, text) for _, slot, pid, text in rows}
+            assert len(ids) == len(names) and {text for _, _, text in ids} == names, (log, ids)
+            assert len({pid for _, pid, _ in ids}) == len(names)
+            if not args.continuity and not args.interactions:
+                for run in ("1", "2"):
+                    assert {text for n, _, _, text in rows if n == run} == names, (log, run, ids)
+            return ids
+        original = roster(host)
+        for name, _, log in processes:
+            if name.startswith("guest"):
+                assert roster(log) == original, name
+        print("PASS exact UTF-8 roster and player IDs on all peers")
     path = "relay" if args.relay else "direct"
     assert host.read_text().count("path=" + path) >= args.guests
     for name, _, log in processes:

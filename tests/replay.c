@@ -1,3 +1,4 @@
+#include <SDL3/SDL.h>
 #include "poses.h"
 #include "fieldwork_world.h"
 // Exercise the actual console parser, worker physics, world restoration and
@@ -134,7 +135,10 @@ static void command(fw_game_t *game, const char *line)
 // offscreen render pass, including a step beyond the last captured tick.
 static void timeline_scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
-   draw(ctx, scene);
+   if (ctx->editor_mode == FW_EDITOR_MAP)
+      draw_map(ctx, scene);
+   else
+      draw(ctx, scene);
    const App *g = ctx->state;
    if (!g->lighting.open)
       return;
@@ -391,6 +395,20 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    REQUIRE(stage >= 2 && g->sim->m.phase == WIN && g->input.menu == RESULTS);
    REQUIRE(scene->reg != g->reg && scene->sim != g->sim && !scene->level->world && info.draws);
    const fw_match_info_t *match = viewer.info;
+   if (stage == 2 || (stage == 6 && scene->sim->m.phase == WIN))
+   {
+      static const char *const labels[] = {"山田🔥", "André👩🏽‍🚀"};
+      for (unsigned i = 0; i < COUNT(labels); ++i)
+      {
+         const fw_player_t *live = fw_player_at(&g->input.players.roster, i);
+         const fw_player_t *shared = fw_player_at(viewer.frame->players, i);
+         const fw_player_t *world = fw_player_at(&scene->sim->roster, i);
+         REQUIRE(live && shared && world && live->id == shared->id && shared->id == world->id);
+         REQUIRE(!strcmp(fw_name_text(&live->name), labels[i]));
+         REQUIRE(!memcmp(&live->name, &shared->name, sizeof live->name));
+         REQUIRE(!memcmp(&live->name, &world->name, sizeof live->name));
+      }
+   }
    static V initial;
    if (stage == 2)
    {
@@ -405,7 +423,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(count == 1 && !stars[0].mine && stars[0].color == 0xffb254ff);
       const fw_player_t *host = fw_player_host(viewer.frame->players);
       REQUIRE(host && viewer.player == host->id && viewer.player != g->input.players.local);
-      REQUIRE(stars[0].author == host->id && !strcmp(stars[0].name, host->name));
+      REQUIRE(stars[0].author == host->id && !strcmp(stars[0].name, fw_name_text(&host->name)));
       // The guest marks the timeline while looking through the host's eyes.
       REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_MOUSE_RIGHT, .x = 940, .y = 630}));
       REQUIRE(fw_game_tap_key(game, FW_KEY_TAB));
@@ -465,7 +483,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
          return;
       REQUIRE(count == 2 && stars[1].mine && stars[1].color == 0x67d9f7ff);
       const fw_player_t *local = fw_player_local(&g->input.players);
-      REQUIRE(local && stars[1].author == local->id && !strcmp(stars[1].name, local->name));
+      REQUIRE(local && stars[1].author == local->id && !strcmp(stars[1].name, fw_name_text(&local->name)));
       REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       stage++;
    }
@@ -584,7 +602,7 @@ static void match_results(App *g)
       const fw_match_favorite_t *stars = fw_game_match_favorites(game, &count);
       REQUIRE(count == 1 && stars[0].mine && stars[0].color == 0xffb254ff);
       const fw_player_t *local = fw_player_local(&g->input.players);
-      REQUIRE(local && stars[0].author == local->id && !strcmp(stars[0].name, local->name));
+      REQUIRE(local && stars[0].author == local->id && !strcmp(stars[0].name, fw_name_text(&local->name)));
       if (m->run != 3)
          REQUIRE(view.frame->tick == view.info->last);
       REQUIRE(fw_game_click(game, 125, 40));  // Fieldwork's Back button
@@ -701,7 +719,7 @@ static fw_replay_observation_t submissions(App *app, fw_alloc_t *level, const fw
    {
       draw(&ctx, &output.scene);
       viewmodel(app, view, ctx.alpha, &output.overlay);
-      combat_overlay(app, &output.overlay);
+      combat_overlay(app, view, &output.overlay);
    }
    const char *violation = fw_replay_guard_end();
    if (violation)
@@ -897,7 +915,7 @@ static void compare_effects(App *g, fw_match_view_t view)
    view.frame = &f;
    view.mode = FW_MATCH_EYES;
    view.target = CREW;
-   REQUIRE(view.info->version.release == 13);
+   REQUIRE(view.info->version.release == 14);
    REQUIRE(!match_render().prepare(g->game, &view, &out)); // Missing engine effects.
    // Existing release 10 files use the same world and a legacy sound list.
    fw_match_info_t oldInfo = *view.info;
@@ -951,9 +969,9 @@ static void compare_effects(App *g, fw_match_view_t view)
       REQUIRE(scene->sim->m.player[0].shield == .875f && scene->sim->m.player[1].gear[3].ammo == 17);
       REQUIRE(scene->sim->hitTime > .11f && scene->sim->killTime > .24f);
       fw_frame_overlay_t overlay = {0};
-      combat_overlay(scene, &overlay);
-      REQUIRE(overlay.ui && overlay.ui->count > 90);
       fw_view_t eye_view = fw_game_view(g->game, (fw_camera_t){.eye = eye(self(live)), .vertical_fov = view_fov(live)});
+      combat_overlay(scene, &eye_view, &overlay);
+      REQUIRE(overlay.ui && overlay.ui->count > 90);
       live->game = g->game;
       fw_replay_observation_t a = submissions(live, host.level, &eye_view);
       live->game = &host;
@@ -1492,7 +1510,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
             fclose(done);
             REQUIRE(count == 2 && !stars[1].mine && stars[1].color == 0x67d9f7ff);
             const fw_player_t *guest = fw_player_at(vwr.frame->players, 1);
-            REQUIRE(guest && stars[1].author == guest->id && !strcmp(stars[1].name, guest->name));
+            REQUIRE(guest && stars[1].author == guest->id && !strcmp(stars[1].name, fw_name_text(&guest->name)));
          }
          REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
          g->checks = 1;
@@ -1516,6 +1534,233 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
    }
 }
 
+static void (*name_overlay)(fw_game_t *, const fw_view_t *, const fw_scene_draw_t *, fw_frame_overlay_t *);
+
+// Draw the same slot at maximum label size, once healthy and once downed.
+// Compare the submitted glyphs with an independent label in the same atlas.
+static void check_teammate_label(App *g, bool down)
+{
+   fw_ui_canvas_t room = g->ui, expected = {0};
+   Player *mate = &g->sim->m.player[1];
+   Player saved = *mate;
+   mate->pos = v(0, 0, -6);
+   mate->hp = down ? 0 : 1;
+   fw_view_t view = fw_game_view(g->game, (fw_camera_t){.eye = {0, 1, 0}});
+   fw_frame_overlay_t out = {0};
+   combat_overlay(g, &view, &out);
+   fw_game_ui_begin(g->game, &expected);
+   if (down)
+      fw_ui_text(&expected, 0, 0, FW_UI_HEADING, 30, 0, 0xffffffff, "02   REVIVE");
+   else
+      REQUIRE(fw_ui_name(&expected, (fw_ui_rect_t){0, 0, 540, 42}, 30, .5f, 0xffffffff,
+                         "02   Player 2"));
+   REQUIRE(expected.count && out.ui && out.ui->count >= expected.count);
+   for (unsigned j = 0; j < expected.count; ++j)
+   {
+      const fw_ui_quad_t *q = &out.ui->quads[j], *ref = &expected.quads[j];
+      REQUIRE(!memcmp(&q->uv, &ref->uv, sizeof q->uv) && q->rect.w == ref->rect.w && q->rect.h == ref->rect.h);
+      REQUIRE(q->rect.x >= 0 && q->rect.x + q->rect.w <= room.width);
+   }
+   *mate = saved;
+   g->ui = room;
+}
+
+static void capture_names(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)
+{
+   name_overlay(game, view, scene, out);
+   if (!strcmp(mode, "names-roster") && (frame == 3 || frame == 4))
+      check_teammate_label(game->state, frame == 4);
+   if (getenv("GREN_NAME_CAPTURE") && frame == 4)
+      fw_renderer_capture_next(game->renderer, true);
+}
+
+static void name_test(fw_game_t *game, fw_frame_info_t info)
+{
+   App *g = game->state;
+   const char *chosen = "山田🔥";
+   const char *draft = g->nameDraft.text ? g->nameDraft.text : "";
+   if (frame == 5 && getenv("GREN_NAME_CAPTURE"))
+   {
+      SDL_Surface *image = SDL_CreateSurface(info.width, info.height, SDL_PIXELFORMAT_RGBA32);
+      REQUIRE(image && fw_renderer_read_capture(game->renderer, info.width, info.height, image->pixels, image->pitch * info.height));
+      REQUIRE(SDL_SavePNG(image, getenv("GREN_NAME_CAPTURE")));
+      SDL_DestroySurface(image);
+   }
+   if (!strcmp(mode, "names-roster"))
+   {
+      if (frame == 1)
+      {
+         REQUIRE(fw_window_set_mode(game->window, (fw_window_size_t){680, 720}, false));
+         g->nameSize = 2;
+         static const char *labels[] = {"山田🔥", "Ольга", "ليلى", "किरण", "André🎮", "[Clan]👩🏽‍🚀",
+            "Maximilian the Extraordinary", "A", "Zoë", "12345678901234567890123456789012"};
+         REQUIRE(fw_player_set_name(&g->input.players, 0, labels[0]));
+         for (int i = 1; i < MAXP; ++i)
+         {
+            REQUIRE(fw_players_add_bot(&g->input.players, labels[i]));
+            // Model nine guest seats without creating nine network processes.
+            g->input.players.roster.slots[i].flags = 0;
+            g->sim->m.player[i] = (Player){.in = 1, .joined = 1, .ready = i % 2};
+         }
+         go(g, ROOM);
+      }
+      if (frame == 6)
+      {
+         REQUIRE(g->ui.width <= 700 && g->ui.count > 0 && g->ui.count < g->ui.capacity);
+         // Results preserve the departed occupant even if a new player
+         // gets the same slot before the next publication.
+         REQUIRE(crew_lobby(g, false).players == MAXP);
+         fw_player_t left = g->sim->roster.slots[2];
+         g->input.players.roster.slots[2].flags = FW_PLAYER_BOT;
+         REQUIRE(left.id && fw_players_remove_bot(&g->input.players, left.id));
+         const fw_player_t *next = fw_players_add_bot(&g->input.players, "Successor");
+         REQUIRE(next && next->slot == 2 && next->id != left.id);
+         g->sim->m.phase = WIN;
+         publish_roster(g);
+         REQUIRE(g->sim->roster.slots[2].id == left.id);
+         REQUIRE(!strcmp(fw_name_text(&g->sim->roster.slots[2].name), "ليلى"));
+         g->sim->m.phase = LOBBY;
+         publish_roster(g);
+         REQUIRE(g->sim->roster.slots[2].id == next->id);
+         fw_game_exit(game, 0);
+      }
+      return;
+   }
+   if (!strcmp(mode, "names-review"))
+   {
+      if (frame == 6)
+      {
+         fw_match_view_t view = fw_game_match_view(game);
+         REQUIRE(view.active && view.frame && g->matchScene);
+         const fw_player_t *host = fw_player_host(&g->matchScene->sim->roster);
+         REQUIRE(host && !strcmp(fw_name_text(&host->name), getenv("GREN_EXPECT_NAME")));
+         fw_game_exit(game, 0);
+      }
+      return;
+   }
+   if (!strcmp(mode, "names-retry"))
+   {
+      if (g->nameRefused && g->input.menu == JOIN && !strcmp(draft, "NOVA"))
+      {
+         if (g->opts.connect)
+            REQUIRE(!strcmp(g->opts.connect, "127.0.0.1"));
+         else
+            REQUIRE(g->opts.code && !strcmp(g->code, getenv("GREN_EXPECT_NAME")));
+         REQUIRE(!g->nameSaved && !g->net);
+         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "🔥"}));
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+      }
+      if (g->connected && g->nameSaved)
+      {
+         REQUIRE(g->nameRefused && g->guest);
+         const fw_player_t *p = fw_player_local(&g->input.players);
+         REQUIRE(p && !strcmp(fw_name_text(&p->name), "NOVA🔥"));
+         fw_game_exit(game, 0);
+      }
+      return;
+   }
+   if (!strcmp(mode, "names-host"))
+   {
+      if (transitions == 1)
+      {
+         REQUIRE(!g->net && g->input.menu == JOIN);
+         if (frame == 2)
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+         if (frame == 3)
+         {
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Nova"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+         }
+      }
+      else
+      {
+         REQUIRE(g->net && !g->guest && g->input.menu == ROOM);
+         REQUIRE(!strcmp(fw_name_text(&fw_player_host(&g->input.players.roster)->name), "Nova"));
+         if (g->nameSaved)
+            fw_game_exit(game, 0);
+      }
+      return;
+   }
+   if (!strcmp(mode, "names-invalid"))
+   {
+      REQUIRE(g->input.menu == JOIN && !g->net && !strcmp(draft, "!!!"));
+      if (frame == 1)
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+      if (frame == 3)
+         fw_game_exit(game, 0);
+      return;
+   }
+   if (!strcmp(mode, "names-code"))
+   {
+      REQUIRE(g->input.menu == JOIN && !g->net && !strcmp(g->code, "ABCD"));
+      if (frame == 1)
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+      if (frame == 2)
+      {
+         REQUIRE(!*draft);
+         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "André👩🏽‍🚀"}));
+      }
+      if (frame == 6)
+      {
+         REQUIRE(!strcmp(draft, "André👩🏽‍🚀"));
+         REQUIRE(fw_name_set(&g->input.chosen, draft, strlen(draft)));
+         name_entry(g, true);
+         REQUIRE(g->nameRefused && !strcmp(g->code, "ABCD"));
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+      }
+      if (frame == 7)
+         fw_game_exit(game, 0);
+      return;
+   }
+   if (frame == 2)
+      REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+   if (frame == 3)
+   {
+      REQUIRE(g->input.menu == JOIN && !g->net);
+      if (!strcmp(mode, "names-prefill"))
+      {
+         REQUIRE(!strcmp(draft, chosen));
+         REQUIRE(fw_game_tap_key(game, FW_KEY_BACKSPACE));
+         REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
+      }
+      else
+      {
+         REQUIRE(!*draft);
+         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "!!!"}));
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+      }
+   }
+   if (frame == 4)
+   {
+      if (!strcmp(mode, "names-prefill"))
+      {
+         REQUIRE(g->input.menu == HOME);
+         fw_game_exit(game, 0);
+         return;
+      }
+      REQUIRE(g->input.menu == JOIN && !strcmp(draft, "!!!"));
+      for (unsigned i = 0; i < 3; ++i)
+         REQUIRE(fw_game_tap_key(game, FW_KEY_BACKSPACE));
+      REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = chosen}));
+   }
+   if (frame == 5)
+   {
+      REQUIRE(!strcmp(draft, chosen));
+      REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+   }
+   if (frame == 7)
+   {
+      REQUIRE(g->input.menu == ROOM && !strcmp(fw_name_text(&g->input.chosen), chosen));
+      g->input.local.avatar = 2;
+   }
+   if (frame == 10)
+   {
+      REQUIRE(!strcmp(fw_name_text(&fw_player_host(&g->input.players.roster)->name), chosen));
+      REQUIRE(!strcmp(fw_name_text(&fw_player_host(&g->sim->roster)->name), chosen));
+      fw_game_exit(game, 0);
+   }
+}
+
 static void presented(fw_game_t *game, fw_frame_info_t info)
 {
    if (!strncmp(mode, "host-", 5))
@@ -1533,6 +1778,11 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    Simulation *s = g->sim;
    fw_game_replay_info_t r = fw_game_replay_info(game);
    REQUIRE(++frame < 1200);
+   if (!strncmp(mode, "names-", 6))
+   {
+      name_test(game, info);
+      return;
+   }
    if (!strcmp(mode, "solo-verify"))
    {
       REQUIRE(!fw_game_match_view(g->game).active && !g->net);
@@ -1747,29 +1997,34 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
          }
       }
-      if (frame == 5)
+      if (frame == 5 || frame == 9)
       {
-         REQUIRE(g->input.menu == ROOM);
+         REQUIRE(g->input.menu == JOIN);
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       }
       if (frame == 6)
       {
+         REQUIRE(g->input.menu == ROOM);
+         REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+      }
+      if (frame == 7)
+      {
          REQUIRE(g->startWhenReady && !playing(g));
          REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       }
-      if (frame == 7)
+      if (frame == 8)
       {
          REQUIRE(g->input.menu == HOME && !g->startWhenReady);
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       }
-      if (frame == 8)
-         REQUIRE(fw_game_click(game, 900, 300));
       if (frame == 10)
+         REQUIRE(fw_game_click(game, 900, 300));
+      if (frame == 12)
       {
          REQUIRE(g->input.menu == WARDROBE && g->charactersReady < CHARACTER_COUNT);
          REQUIRE(fw_game_tap_key(game, FW_KEY_ESCAPE));
       }
-      if (frame == 11)
+      if (frame == 13)
       {
          REQUIRE(g->input.menu == ROOM);
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
@@ -1784,7 +2039,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    if (!strcmp(mode, "crash"))
    {
       REQUIRE(r.state == FW_REPLAY_RECORDING && r.memory_limit);
-      if (frame == 2 || frame == 5)
+      if (frame == 2 || frame == 3 || frame == 5)
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
       if (playing(g) && s->m.ticks == 3)
       {
@@ -1929,6 +2184,11 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
    transitions++;
    frame = 0;
    mode = scenario;
+   if (!strncmp(mode, "names-", 6))
+   {
+      name_overlay = module->overlay;
+      module->overlay = capture_names;
+   }
    update_game = module->fixed_update;
    present_game = module->presented;
    if (!strncmp(mode, "host-", 5) || !strncmp(mode, "solo-", 5))
@@ -1940,7 +2200,7 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
       module->external_event = fixture_event;
    if (!strcmp(mode, "rewind"))
    {
-      module->build_scene = timeline_scene;
+      module->build_scene = module->editor_build_map = timeline_scene;
       publish_game = module->physics_completed;
       module->physics_completed = capture_blast;
    }

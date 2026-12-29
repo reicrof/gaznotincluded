@@ -41,7 +41,13 @@ static bool observe_panel(fw_game_t *game, fw_editor_panel_t *e)
       REQUIRE(target && sscanf(target, "%f %f %f", &pickTarget.x, &pickTarget.y, &pickTarget.z) == 3);
       // Blank markers spawn four metres down the center ray. Keep the model
       // closer so the test also catches a marker picking through its surface.
-      *e->camera = (fw_camera_t){.eye = add(pickTarget, v(1.8f, 0, 1.8f)),
+      // At the authored rotation the exact center ray goes through a
+      // hole in the eye. Aim for the solid rim above its origin.
+      float y = 0;
+      for (unsigned i = 0; i < g->map->eyeCount; ++i)
+         if (len(sub(pickTarget, g->map->eyePose[i].origin)) < .001f)
+            y = .10f * len(g->map->eyePose[i].y);
+      *e->camera = (fw_camera_t){.eye = add(pickTarget, v(1.8f, y, 1.8f)),
                                  .yaw = -.25f * PI, .vertical_fov = .84f};
    }
    if (e->ui && e->ui->scale > 0)
@@ -211,12 +217,35 @@ static void next_scene(App *g)
 }
 
 
+static fw_editor_mode_t rendered;
+static bool visible_eye;
+static float table_x;
+
 static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
    REQUIRE(!SDL_GetKeyboardFocus() && !SDL_GetMouseFocus() && !SDL_GetGrabbedWindow());
    REQUIRE(!fw_window_captured(g->game->window));
-   draw(ctx, scene);
+   if (ctx->editor_mode == FW_EDITOR_MAP && !g->opts.characters)
+      draw_map(ctx, scene);
+   else
+      draw(ctx, scene);
+   if (!strcmp(mode, "map-live"))
+   {
+      rendered = ctx->editor_mode;
+      visible_eye = false;
+      table_x = -999;
+      if (rendered == FW_EDITOR_MAP)
+         REQUIRE(!ctx->entities && ctx->editor_map && ctx->editor_data);
+      for (unsigned i = 0; i < scene->parts.count; ++i)
+      {
+         const fw_part_batch_t *batch = scene->parts.batches + i;
+         visible_eye |= batch->part == g->model[GOLD_EYE];
+         for (unsigned j = 0; batch->entities && j < batch->count; ++j)
+            if (batch->entities[j].value == g->level->furn[5].id.value)
+               table_x = batch->poses[j].origin.x;
+      }
+   }
    if (step && !strcmp(mode, "entities"))
    {
       check_owners(g, scene);
@@ -310,13 +339,15 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    density = scene->environment->fog_strength;
    bool tags = mode && !strcmp(mode, "tags");
    bool volumes = mode && !strcmp(mode, "volumes");
+   bool modes = mode && !strcmp(mode, "map-live");
+   bool mapShot = modes && (step == 4 || (step == 5 && editorFrames % 2 == 0));
    bool graph = mode && !strcmp(mode, "collectible-edit");
-   const char *capture = getenv(graph ? "GREN_GRAPH_CAPTURE" : volumes ? "GREN_VOLUME_CAPTURE" :
+   const char *capture = getenv(modes ? (mapShot ? "GREN_MAP_CAPTURE" : "GREN_LIVE_CAPTURE") : graph ? "GREN_GRAPH_CAPTURE" : volumes ? "GREN_VOLUME_CAPTURE" :
                                 tags ? "GREN_TAG_CAPTURE" : "GREN_SOUND_CAPTURE");
    bool compact = graph && step >= 6;
    if (compact)
       capture = getenv("GREN_GRAPH_COMPACT_CAPTURE");
-   int captureStep = compact ? 6 : graph ? 4 : volumes ? 8 : 5;
+   int captureStep = mapShot ? 4 : compact ? 6 : graph ? 4 : volumes ? 8 : 5;
    bool switches = mode && !strcmp(mode, "control-graphs");
    char path[1024];
    if (switches && step >= 5 && step <= 12)
@@ -327,7 +358,7 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       capture = path;
       captureStep = 5 + index * 3;
    }
-   if (capture && mode && (switches || graph || tags || volumes || !strcmp(mode, "sound")) && panel.open)
+   if (capture && mode && (modes || switches || graph || tags || volumes || !strcmp(mode, "sound")) && panel.open)
    {
       if (step == captureStep && editorFrames % 2 == 1)
       {
@@ -1050,6 +1081,62 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
    Lighting *l = &g->lighting;
    if (g->sim->now < 8)
       return;
+   if (!strcmp(mode, "map-live"))
+   {
+      static Simulation *paused;
+      static unsigned run;
+      static float start;
+      float left = 288 - panel.width;
+      if (step > 0 && step <= 7)
+         REQUIRE(g->sim == paused && g->sim->now == tick && g->sim->m.run == run &&
+                 (g->sim->m.upgrades & EYE_CAPTURED) && g->level->furn[5].pos.x == start);
+      switch (step++)
+      {
+         case 0:
+            paused = g->sim;
+            tick = paused->now;
+            run = paused->m.run;
+            start = g->level->furn[5].pos.x;
+            paused->m.upgrades |= EYE_CAPTURED;
+            REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
+            break;
+         case 1:
+            REQUIRE(rendered == FW_EDITOR_MAP && visible_eye && fabsf(table_x - start) < .001f);
+            click(game, left + 80, 76);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Table 02"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 2: click(game, left + 100, 148); break;
+         case 3:
+            REQUIRE(panel.selected);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RIGHT));
+            break;
+         case 4:
+            REQUIRE(panel.dirty && fabsf(table_x - start - .25f) < .001f);
+            click(game, left + 165, 17);
+            break;
+         case 5:
+            REQUIRE(rendered == FW_EDITOR_LIVE && !visible_eye && !actors && fabsf(table_x - start) < .01f);
+            click(game, left + 78, 17);
+            break;
+         case 6:
+            REQUIRE(rendered == FW_EDITOR_MAP && visible_eye && fabsf(table_x - start - .25f) < .001f);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_RETURN, .ctrl = true}));
+            break;
+         case 7: REQUIRE(fw_game_tap_key(game, FW_KEY_R)); break;
+         case 8:
+            REQUIRE(!panel.open && g->sim != paused && g->sim->m.run == run + 1);
+            REQUIRE(!(g->sim->m.upgrades & EYE_CAPTURED) && fabsf(g->level->furn[5].pos.x - start - .25f) < .001f);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
+            break;
+         case 9:
+            REQUIRE(panel.dirty && rendered == FW_EDITOR_MAP && visible_eye);
+            puts("F12 preserved a captured eye, restarted from a moved table and kept the draft unsaved");
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
    if (!strcmp(mode, "layout") || !strcmp(mode, "entities"))
    {
       if (step && !strcmp(mode, "layout"))
@@ -1146,7 +1233,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       {
          case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
          case 1: click(game, -100, 17); break; // View
-         case 2: click(game, -50, 290); break; // Volume sampling
+         case 2: click(game, -50, 261); break; // Volume sampling
          case 3:
             draws = panel.draws;
             REQUIRE(fw_game_tap_key(game, FW_KEY_B));
@@ -1180,8 +1267,8 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       switch (step++)
       {
          case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
-         case 1: click(game, left + 244, 17); break; // Edit GLB
-         case 2: click(game, left + 72, 103); break; // Markers only, exclude live furniture.
+         case 1: click(game, left + 78, 17); break; // Map is active
+         case 2: click(game, left + 72, 103); break; // Authored markers only.
          case 3:
             click(game, left + 80, 76);
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "tag=Furniture"}));
@@ -1243,7 +1330,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             click(game, 144, 374); // Audition selected
             click(game, left + 807, 17); // Add menu
             break;
-         case 10: click(game, left + 821, 84); break; // Acoustic volume
+         case 10: click(game, left + 821, 114); break; // Acoustic volume
          case 11:
             REQUIRE(rooms->count == 6 && panel.dirty);
             click(game, 100, 102);
@@ -1397,29 +1484,34 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       switch (step++)
       {
          case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
-         case 1: click(game, left + 49, panel.height - 43); break; // Unsaved local marker
+         case 1:
+            click(game, left + 244, 17); // Open the personal layer.
+            break;
          case 2:
+            click(game, left + 49, panel.height - 43); // Unsaved local marker
+            break;
+         case 3:
             REQUIRE(panel.selected && panel.dirty);
             click(game, 269, 76); // Clear selection so the gizmo cannot claim the click
             break;
-         case 3:
+         case 4:
             REQUIRE(!panel.selected && panel.dirty);
             click(game, center, .5f * panel.height);
             break;
-         case 4:
+         case 5:
             REQUIRE(!panel.selected && panel.dirty);
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
             break;
-         case 5:
+         case 6:
             REQUIRE(!panel.dirty);
             click(game, center, .5f * panel.height);
             break;
-         case 6:
+         case 7:
             REQUIRE(l->inspector && panel.selected && !panel.dirty);
             click(game, 64, 130); // Entity tab if the interaction inspector is open
             break;
-         case 7: click(game, 96, 156); break; // Position X
-         case 8:
+         case 8: click(game, 96, 156); break; // Position X
+         case 9:
          {
             char x[32];
             snprintf(x, sizeof x, "%.5f", pickTarget.x + .125f);
@@ -1427,27 +1519,27 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
             break;
          }
-         case 9:
+         case 10:
             REQUIRE(panel.dirty);
             click(game, 269, 76); // Clear selection and try again in the open GLB
             break;
-         case 10:
+         case 11:
             REQUIRE(!panel.selected && panel.dirty);
             click(game, center, .5f * panel.height);
             break;
-         case 11:
+         case 12:
             REQUIRE(panel.selected && panel.dirty);
             click(game, 100, 102); // Name
             break;
-         case 12:
+         case 13:
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Picked marker"}));
             REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
             break;
-         case 13:
+         case 14:
             REQUIRE(panel.dirty);
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
             break;
-         case 14:
+         case 15:
             REQUIRE(!panel.dirty);
             fw_game_exit(game, 0);
             break;
@@ -1460,7 +1552,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       switch (step++)
       {
          case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
-         case 1: click(game, left + 244, 17); break; // Edit GLB
+         case 1: click(game, left + 78, 17); break; // Map is active
          case 2: click(game, left + 72, 103); break; // Markers
          case 3:
             click(game, left + 80, 76);
@@ -1531,7 +1623,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       switch (step++)
       {
          case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
-         case 1: click(game, 288 - panel.width + 244, 17); break; // Local layer → Edit GLB
+         case 1: click(game, 211, 48); break; // Inspector
          case 2:
             REQUIRE(l->inspector);
             click(game, 288 - panel.width + 80, 76);
@@ -1587,6 +1679,9 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
             break;
          case 1:
+            click(game, 288 - panel.width + 244, 17); // Personal marker layer
+            break;
+         case 2:
          {
             REQUIRE(l->open && !l->inspector && panel.open);
             float x = (panel.width - panel.right + 157.5f) * panel.scale;
@@ -1596,32 +1691,32 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_MOVE, .x = x / 2, .y = y}));
             break;
          }
-         case 2:
+         case 3:
          {
             REQUIRE(l->drag && l->draft.moon == 0);
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_FOCUS_LOST}));
             break;
          }
-         case 3:
+         case 4:
             REQUIRE(!l->drag);
             click(game, 288 - panel.width + 49, panel.height - 43);  // Blank marker
             break;
-         case 4:
+         case 5:
             REQUIRE(l->inspector && panel.selected && panel.dirty);
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
             break;
-         case 5:
+         case 6:
             REQUIRE(!panel.dirty && l->hasLocal && l->saved.moon == 0);
             click(game, 66, 49);
             click(game, 140, 146);
             click(game, 130, 184);
             break;
-         case 6:
+         case 7:
             REQUIRE(!l->inspector && l->page == LIGHT_LAMPS);
             REQUIRE(fabsf(len(sub(panel.eye, l->draft.lamps[l->selected].position)) - 3) < .001f);
             REQUIRE(fw_game_tap_key(game, FW_KEY_F12));
             break;
-         case 7:
+         case 8:
             REQUIRE(!l->open && !l->releaseInput);
             puts("Lighting drag, focus loss, marker selection, joint save and lamp framing passed");
             fw_game_exit(game, 0);
@@ -1834,6 +1929,8 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
    test.editor_panel = observe_panel;
    test.presented = presented;
    test.build_scene = scene;
+   if (module->editor_build_map)
+      test.editor_build_map = scene;
    fw_game_config_t options = *config;
    options.offscreen = true;
    // Offscreen presentation has no vsync. Advance one tick per scripted frame.

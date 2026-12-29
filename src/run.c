@@ -2,9 +2,35 @@
 
 static void name_player(App *g, int i)
 {
-   char name[FW_PLAYER_NAME];
-   snprintf(name, sizeof name, "%02d %s", i + 1, faces[g->sim->m.player[i].avatar]);
-   fw_player_set_name(&g->input.players, i, name);
+   fw_players_t *r = &g->input.players;
+   const fw_player_t *p = fw_player_at(&r->roster, i);
+   if (!p || r->role == FW_PLAYERS_GUEST)
+      return;
+   bool bot = p->flags & FW_PLAYER_BOT;
+   if (!bot && (i || g->opts.hostViewer))
+      return;
+   if (!bot && g->input.chosen.utf8[0])
+   {
+      r->roster.slots[i].name = g->input.chosen;
+      return;
+   }
+   for (int n = i + 1; n <= i + 1 + MAXP; ++n)
+   {
+      char label[FW_PLAYER_NAME];
+      int bytes = snprintf(label, sizeof label, "%02d %s", n, faces[g->sim->m.player[i].avatar]);
+      fw_name_t value;
+      if (bytes < 1 || (size_t)bytes >= sizeof label || !fw_name_set(&value, label, bytes))
+         return;
+      bool taken = false;
+      for (unsigned j = 0; bot && j < r->capacity; ++j)
+         if (j != (unsigned)i && r->roster.slots[j].id && fw_name_equal(&value, &r->roster.slots[j].name))
+            taken = true;
+      if (!taken)
+      {
+         r->roster.slots[i].name = value;
+         return;
+      }
+   }
 }
 
 void lobby(App *g)

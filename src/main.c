@@ -52,21 +52,35 @@ static void preferences(App *g, bool save)
       }
    }
 }
+// Only development builds with an editable source can restart a private
+// draft. Packaged gameplay and ordinary room clients retain their loaders.
+static bool local_map(const Launch *o)
+{
+   return !o->shared && !o->host && !o->code && !o->connect && !o->joinMenu && !o->characters &&
+          !o->headless && !o->review && !strncmp(lodge_file(), "map-source/", 11);
+}
+
 static bool init(fw_game_t *game)
 {
    App *g = game->state;
    g->game = game;
    g->opts = *(const Launch *)game->launch;
+   g->input.chosen = g->opts.selected;
 #if FW_HAS_COLLABORATION
    if (g->opts.editor && !fw_game_host_editor(game, lodge_file()))
       return false;
    if (g->opts.shared || g->opts.joinMenu || g->opts.code || g->opts.connect)
       fw_game_set_editor_maintenance(game, maintain_session);
-   if (g->opts.shared)
+#endif
+   bool local = local_map(&g->opts);
+   if (g->opts.shared || local)
    {
-      if (!fw_game_load_map(game, lodge_file()))
+      if (local && !fw_game_asset_path(lodge_file(), g->lighting.source, sizeof g->lighting.source))
+         return false;
+      if (!fw_game_load_map(game, local ? g->lighting.source : lodge_file()))
          return false;
    }
+#if FW_HAS_COLLABORATION
    else if (!g->map)
    {
       // A joining client can replace the local lodge with a server draft.
@@ -82,11 +96,11 @@ static bool init(fw_game_t *game)
          return false;
    }
 #endif
-   if (!g->opts.shared && !init_level(g, game->level, game->entities))
+   if (!local && !g->opts.shared && !init_level(g, game->level, game->entities))
       return false;
    if (!load_survivor_rig(g))
       return false;
-   if (!g->opts.shared && !g->opts.headless && !g->opts.characters && g->lighting.source[0])
+   if (!local && !g->opts.shared && !g->opts.headless && !g->opts.characters && g->lighting.source[0])
       fw_game_editor_scene(game, NULL, 0, g->lighting.source);
    g->input.local = (Cmd){.waves = 5, .role = SUPPORT};
    g->input.sens = .0024;
@@ -119,14 +133,19 @@ static bool init(fw_game_t *game)
          return false;
       lobby(g);
    }
+   if (g->opts.promptName || g->opts.joinMenu)
+   {
+      name_entry(g, false);
+      return true;
+   }
    if (g->opts.host || g->opts.code || g->opts.connect)
    {
       if (!network(g))
          return false;
       go(g, ROOM);
    }
-   if (g->opts.joinMenu)
-      go(g, JOIN);
+   if (g->opts.solo)
+      save_player_name(g);
    if (g->opts.solo || g->opts.style == 2)
       go(g, ROOM);
    if (g->opts.style == 3 || g->opts.style >= 5 || g->opts.solo)
@@ -335,6 +354,8 @@ static void update(fw_game_t *game, bool paused)
          return;
       }
       close_net(g);
+      g->input.chosen = (fw_name_t){0};
+      g->nameSaved = false;
       g->sim->m = (Match){0};
       lobby(g);
       go(g, HOME);
@@ -351,6 +372,21 @@ static void update(fw_game_t *game, bool paused)
    }
    g->sim->teleports = 0;
    receive(g);
+   // The local integration harness compares the exact roster at each change,
+   // including the ID retained across a reconnect. Never log names in play.
+   if ((g->opts.coopTest || g->opts.continuity || g->opts.interactions) &&
+       (g->testedRun != g->sim->m.run ||
+        memcmp(&g->testedRoster, &g->input.players.roster, sizeof g->testedRoster)))
+   {
+      g->testedRoster = g->input.players.roster;
+      g->testedRun = g->sim->m.run;
+      for (unsigned i = 0; i < MAXP; ++i)
+      {
+         const fw_player_t *p = fw_player_at(&g->testedRoster, i);
+         if (p)
+            printf("Test roster %u %u %u %s\n", g->testedRun, i, p->id, fw_name_text(&p->name));
+      }
+   }
    if (fw_game_quitting(game))
       return;
    if (!loading(g))
@@ -435,6 +471,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
 static void shutdown_game(fw_game_t *game)
 {
    App *g = game->state;
+   fw_text_edit_clear(&g->nameDraft);
    if (!g->sim)
       return;
    if (g->input.menu == OPTIONS && !g->watching)
@@ -464,12 +501,10 @@ typedef struct
 static void configure_lodge(Session *session)
 {
    Launch *o = &session->launch;
-   bool maps = o->shared || (FW_HAS_COLLABORATION && (o->joinMenu || o->code || o->connect));
+   bool maps = local_map(o) || o->shared || (FW_HAS_COLLABORATION && (o->joinMenu || o->code || o->connect));
    session->config.gameplay_file = maps ? NULL : lodge_file();
-#if FW_HAS_COLLABORATION
    session->module.maps = maps ? &lodge_maps : NULL;
    session->module.manual_map_entities = maps;
-#endif
 }
 
 // A Fieldwork session is either live or local for its entire lifetime.
@@ -480,13 +515,22 @@ static int play(fw_game_display_t *display, void *context)
    Launch *o = &session->launch;
    fw_game_config_t *config = &session->config;
    const char *base = o->base;
+   fw_name_t pending = {0};
    for (;;)
    {
+      o->pendingName = &pending;
       int result = 2;
       if (recording_config(o, config))
       {
          result = fw_game_run_on_display(display, config, &session->module, o);
          gren_recording_close(o);
+      }
+      if (result == OPEN_NAMED && (o->solo || pending.utf8[0]))
+      {
+         o->selected = pending;
+         o->rawName = NULL;
+         o->promptName = false;
+         continue;
       }
       if (o->shared && result >= OPEN_HOST && result <= OPEN_HOME)
          return 0;
@@ -495,6 +539,9 @@ static int play(fw_game_display_t *display, void *context)
       Launch next = launch_defaults();
       next.threaded = o->threaded;
       next.host = result == OPEN_HOST;
+      next.promptName = next.host;
+      if (result != OPEN_HOME && !o->host && !o->connect && !o->code)
+         next.rawName = o->rawName;
       next.joinMenu = result == OPEN_JOIN;
       next.netStats = o->netStats;
       next.noHistory = o->noHistory;
@@ -558,6 +605,7 @@ int main(int argc, char **argv)
                                 FW_PIPELINE_PROBE_SKINNED | FW_PIPELINE_PROBE_FILTER},
        .title = o.shared ? "Grenville - Shared Playtest" : "Gaz Not Included",
        .ui_artwork = {"assets/supply.r8", 1024, 896},
+       .player_names = true,
        .width = 1280,
        .height = 720,
        .resizable = true,
@@ -597,6 +645,8 @@ int main(int argc, char **argv)
        .physics_completed = published,
        .camera = camera,
        .build_scene = draw,
+       .editor_build_map = o.characters ? NULL : draw_map,
+       .editor_decode_map = o.characters ? NULL : decode_map_preview,
        .overlay = overlay,
        .editor_panel = o.characters || o.shared ? NULL : lighting_panel,
        .editor_tool = o.characters ? character_tool : NULL,

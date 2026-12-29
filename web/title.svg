@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 104" fill="#fff7e8">
+  <title>Grenville</title>
+  <defs>
+    <filter id="ink" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" seed="29" baseFrequency=".46" numOctaves="3"/>
+      <feColorMatrix values="0 0 0 0 1  0 0 0 0 .976  0 0 0 0 .93  6 0 0 0 -.92"/>
+      <feComposite in2="SourceGraphic" operator="in"/>
+    </filter>
+    <path id="e" d="M0 1h46v19H21v21h21v18H21v25h25v19H0z"/>
+    <path id="l" d="M0 1h21v83h22v19H0z"/>
+  </defs>
+  <g filter="url(#ink)">
+    <path d="M14 0h29l11 11v23H33V20l-2-2h-7l-2 2v64l2 2h7l2-2V63h-7V46h28v47l-11 11H12L1 93V13z"/>
+    <path fill-rule="evenodd" d="M62 1h43l11 11v35l-9 9 11 47H96L87 62h-4v41H62zm21 18v26h9l3-3V22l-3-3z"/>
+    <use href="#e" x="124"/>
+    <path d="M177 103V1h20l17 54-2-54h20v102h-19l-18-55 2 55z"/>
+    <path d="M238 1h22l7 73 8-73h22l-15 102h-30zM303 1h21v102h-21z"/>
+    <use href="#l" x="333"/>
+    <use href="#l" x="383"/>
+    <use href="#e" x="433"/>
+  </g>
+</svg>

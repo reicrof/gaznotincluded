@@ -31,7 +31,7 @@ bool recording_config(Launch *o, fw_game_config_t *c)
 {
    bool joining = o->joinMenu || o->code || o->connect;
    // Scripted drivers modify the world directly, outside the input stream.
-   bool tool = o->characters || o->style || o->test || o->playtest || o->autoPlay;
+   bool tool = o->promptName || o->characters || o->style || o->test || o->playtest || o->autoPlay;
    bool local = !o->host && !joining && !o->hostViewer && !o->review && !tool;
    o->lock = -1;
    o->offline = local;
@@ -58,6 +58,8 @@ bool recording_config(Launch *o, fw_game_config_t *c)
        .record_effects = true,
        .start_camera = FW_MATCH_EYES, .start_paused = true, .results_first = true,
        .exit_after_ticks = o->review && o->frames > 0 ? (unsigned)o->frames : 0, .return_code = OPEN_HOME};
+   if (o->promptName)
+      return true;
    if (!o->managed && !o->host && (!o->review || strcmp(o->review, "latest")))
       return true;
    if (o->base)
@@ -66,7 +68,7 @@ bool recording_config(Launch *o, fw_game_config_t *c)
          return false;
       strcpy(o->history, o->base);
    }
-   else if (!fw_game_preferences_path("Grenville", "GazNotIncluded", local ? "solo-v16" : "host-v13",
+   else if (!fw_game_preferences_path("Grenville", "GazNotIncluded", local ? "solo-v17" : "host-v14",
                                       o->history, sizeof o->history - 90))
       return false;
    if (o->host || o->review)
@@ -89,13 +91,13 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    }
    if (local)
    {
-      if (!fw_game_preferences_path("Grenville", "GazNotIncluded", "quicksave-v16.bin", o->slot, sizeof o->slot))
+      if (!fw_game_preferences_path("Grenville", "GazNotIncluded", "quicksave-v17.bin", o->slot, sizeof o->slot))
          return false;
-      c->checkpoint = (fw_game_checkpoint_t){.tag = "grenville-solo-v16", .app = "GazNotIncluded", .path = o->slot};
+      c->checkpoint = (fw_game_checkpoint_t){.tag = "grenville-solo-v17", .app = "GazNotIncluded", .path = o->slot};
    }
    c->recording = (fw_game_recording_t){
        .source = local ? FW_RECORD_LOCAL : o->host ? FW_RECORD_AUTHORITY : FW_RECORD_VIEWER,
-       .tag = !o->managed ? NULL : local ? "grenville-solo-v16" : "grenville-host-v13", .path = o->history,
+       .tag = !o->managed ? NULL : local ? "grenville-solo-v17" : "grenville-host-v14", .path = o->history,
        .memory_limit = 128u << 20, .history_seconds = 300, .checkpoint_seconds = 30, .reports = 5,
        .automatic = !o->noHistory && (o->host || (local && option("history.txt", true))),
        .allow_input = gameplay_input};

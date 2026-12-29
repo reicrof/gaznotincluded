@@ -5,7 +5,15 @@
 void publish_roster(App *g)
 {
    Simulation *s = g->sim;
+   fw_player_roster_t previous = s->roster;
    fw_players_publish(&g->input.players, &s->roster, &s->lastPlayer);
+   // Results are frozen by participant ID. A departure cannot transfer
+   // their score to a successor or erase their name from the recording.
+   if (s->m.phase >= WIN)
+      for (unsigned i = 0; i < MAXP; ++i)
+         if (s->m.player[i].joined && previous.slots[i].id &&
+             previous.slots[i].id != s->roster.slots[i].id)
+            s->roster.slots[i] = previous.slots[i];
    if (s->m.phase != LOBBY && !s->m.player[0].joined)
       s->roster.slots[0] = (fw_player_t){0};
 }
@@ -92,7 +100,7 @@ void replay_restored(fw_game_t *game, void *root)
 // the resulting action at that boundary, independent of the viewer's frame rate.
 MenuInput menu_state(const InputAdapter *s)
 {
-   return (MenuInput){s->local, s->menu, s->back, s->tab, s->debugCmd, s->sens, s->toggle, s->leave};
+   return (MenuInput){s->local, s->menu, s->back, s->tab, s->debugCmd, s->sens, s->toggle, s->leave, s->chosen};
 }
 
 static void apply_menu(InputAdapter *s, MenuInput input)
@@ -105,6 +113,7 @@ static void apply_menu(InputAdapter *s, MenuInput input)
    s->sens = input.sens;
    s->toggle = input.toggle;
    s->leave = input.leave;
+   s->chosen = input.chosen;
 }
 
 // The last local physics solve can still be in flight while drawing. Put
@@ -124,6 +133,13 @@ void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t 
    memcpy(&input, data, sizeof input);
    App *g = game->state;
    InputAdapter *s = &g->input;
+   if (input.chosen.utf8[0])
+   {
+      if (!fw_name_valid(&input.chosen))
+         return;
+      if (s->menu == JOIN && input.menu == ROOM && !g->net)
+         fw_player_set_name(&s->players, 0, fw_name_text(&input.chosen));
+   }
    if (s->menu != input.menu)
       go(g, input.menu);
    apply_menu(s, input);

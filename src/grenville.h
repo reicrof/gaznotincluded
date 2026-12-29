@@ -341,6 +341,9 @@ typedef struct
    bool offline, joinMenu, managed, loopback, shared, editor;
    bool noHistory, rewind, record, hostViewer, recover;
    const char *playback, *review, *base;
+   const char *rawName;
+   fw_name_t selected, *pendingName;
+   bool promptName;
    int lock;
    char history[1024], slot[1024];
    const char *connect, *code, *cert, *key, *roots;
@@ -556,6 +559,7 @@ typedef struct
 typedef struct
 {
    fw_players_t players;
+   fw_name_t chosen;
    fw_match_flow_t flow;
    Authority host;
    Cmd local;
@@ -613,6 +617,7 @@ typedef struct
    int menu, back, tab, debugCmd;
    float sens;
    bool toggle, leave;
+   fw_name_t chosen;
 } MenuInput;
 
 MenuInput menu_state(const InputAdapter *s);
@@ -638,6 +643,11 @@ typedef struct App
    fw_volume_shader_t mist;
    bool exteriorVolumes;
    char code[26], notice[128];
+   fw_text_edit_t nameDraft;
+   bool codeFocus, nameSaved, nameRefused;
+   fw_name_t rejectedName;
+   fw_player_roster_t testedRoster;
+   unsigned testedRun;
    int ttl, palette;
    float vol;
    fw_ui_canvas_t ui;
@@ -703,7 +713,10 @@ static inline Wall collectible_stand(V at, float scale, int k)
 {
    return (Wall){sub(at, v(0, .44f * scale, 0)), mul(v(.46f, .12f, .46f), scale), 0, k + 1, false};
 }
-enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME };
+enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME, OPEN_NAMED };
+void name_entry(App *g, bool retry);
+void save_player_name(App *g);
+void name_focus(App *g, bool code);
 fw_binding_config_t controls_config(bool local, bool rewind, bool persist);
 void cancel_edit(App *g);
 bool rewind_branch(fw_game_t *game, fw_track_range_t discarded);
@@ -869,6 +882,7 @@ int pockets(Player *p, Gear *w);
 const char *offer_error(Match *m, Player *p, int t);
 bool buy(App *g, Player *p, int what);
 void build_lodge(App *g, int count);
+void preview_owners(App *g, const App *live);
 bool reset_world(App *g);
 bool place_pawn(App *g, int i);
 V arrival_point(App *g, int i);
@@ -927,6 +941,8 @@ void event(fw_game_t *game, const fw_game_event_t *e);
 void overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out);
 fw_camera_t camera(const fw_game_t *game, float alpha);
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
+void draw_map(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
+const void *decode_map_preview(fw_alloc_t *storage, const void *glb, size_t size);
 bool media(App *g);
 bool open_audio(App *g);
 fw_effect_catalog_t gren_effects(void);
@@ -1016,6 +1032,6 @@ void age_effects(Simulation *s);
 bool create_effects(fw_alloc_t *level, Simulation *s);
 void ambient_tick(App *g, unsigned age);
 V present_effect(App *g, Effect e, unsigned elapsed);
-void combat_overlay(App *g, fw_frame_overlay_t *out);
+void combat_overlay(App *g, const fw_view_t *view, fw_frame_overlay_t *out);
 void burst_fx(App *g, Effect e);
 void surface_mark(App *g, Effect e);

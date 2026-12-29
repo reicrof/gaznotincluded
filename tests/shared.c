@@ -11,6 +11,7 @@ static void (*frame)(fw_game_t *, fw_frame_info_t);
 static void (*update)(fw_game_t *, bool);
 
 static bool hold_load, wrong_map;
+static bool was_editing;
 static void check_motion(fw_game_t *game, bool paused)
 {
    App *g = game->state;
@@ -126,6 +127,11 @@ static void poll_key(fw_game_t *game)
       if (!fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = key == 'z' ? FW_KEY_Z : FW_KEY_Y, .ctrl = true}))
          fw_game_exit(game, 2);
    }
+   else if (key == 'v')
+   {
+      if (!fw_game_click(game, 162, 17))
+         fw_game_exit(game, 2);
+   }
    else if (key == 'm')
    {
       // The live lamp has the same display name. Restrict the hierarchy
@@ -143,7 +149,13 @@ static void poll_key(fw_game_t *game)
       if (!fw_game_click(game, 120, 148) || !fw_game_tap_key(game, FW_KEY_RIGHT))
          fw_game_exit(game, 2);
    }
+   else if (key == 'l' || key == 'u')
+   {
+      if (!fw_game_tap_key(game, key == 'l' ? FW_KEY_TAB : FW_KEY_R))
+         fw_game_exit(game, 2);
+   }
    else if (!fw_game_tap_key(game, key == 'p' ? FW_KEY_P : key == 's' ? FW_KEY_S :
+                              key == 'u' ? FW_KEY_R :
                               key == 'c' ? FW_KEY_ESCAPE : key == 'r' ? FW_KEY_RETURN : FW_KEY_F12))
       fw_game_exit(game, 2);
 }
@@ -191,6 +203,21 @@ static void graph_status(fw_game_t *game, unsigned revision)
    }
 }
 
+static void test_view(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+{
+   const App *g = ctx->state;
+   static fw_editor_mode_t previous;
+   if (ctx->editor_mode != previous)
+   {
+      previous = ctx->editor_mode;
+      printf("VIEW %d run %u map %016" PRIx64 "\n", previous, g->sim->m.run, g->mapRevision);
+   }
+   if (ctx->editor_mode == FW_EDITOR_MAP)
+      draw_map(ctx, scene);
+   else
+      draw(ctx, scene);
+}
+
 static void editing(fw_game_t *game, bool restarted)
 {
    maintain_session(game, restarted);
@@ -201,12 +228,15 @@ static void editing(fw_game_t *game, bool restarted)
       App *g = game->state;
       const fw_player_t *peer = fw_player_at(&g->input.players.roster, 2);
       if (peer)
-         printf("EDITOR NAME %s\n", peer->name);
+         printf("EDITOR NAME %s\n", fw_name_text(&peer->name));
       puts("EDITING");
    }
    active = status.editing;
    if (active)
+   {
+      was_editing = true;
       graph_status(game, status.revision);
+   }
    if (restarted)
       return;
    if (moving_lamp && status.revision)
@@ -232,6 +262,11 @@ static void playing_frame(fw_game_t *game, fw_frame_info_t info)
    const Simulation *s = g->sim;
    static unsigned last = UINT32_MAX;
    static bool ready;
+   if (was_editing)
+   {
+      was_editing = false;
+      printf("RESUMED %u map %016" PRIx64 "\n", s->m.run, g->mapRevision);
+   }
    if (!ready && g->connected && s->m.phase == LOBBY && self(g)->ready)
    {
       ready = true;
@@ -240,6 +275,17 @@ static void playing_frame(fw_game_t *game, fw_frame_info_t info)
    if (g->connected && s->now > 1 && g->mp.lastFrame && last != s->m.run &&
        (!s->m.run || (playing(g) && s->pawn[g->input.me].value && g->input.menu == GAME)))
    {
+      static fw_player_id_t initial;
+      const fw_player_t *local = fw_player_local(&g->input.players);
+      if (!local || !fw_name_valid(&g->input.chosen) ||
+          memcmp(&g->input.chosen, &g->opts.selected, sizeof g->input.chosen) ||
+          memcmp(&local->name, &g->input.chosen, sizeof local->name) || (initial && initial != local->id))
+      {
+         fprintf(stderr, "Shared play lost the chosen name or player ID during map activation.\n");
+         fw_game_exit(game, 1);
+         return;
+      }
+      initial = local->id;
       last = s->m.run;
       printf("PLAY %u player %d frame %" PRIu64 " lamp %.2f table %.2f map %016" PRIx64 "\n",
               last, g->input.me, g->mp.lastFrame, g->lighting.map.lamps[0].position.x,
@@ -249,6 +295,7 @@ static void playing_frame(fw_game_t *game, fw_frame_info_t info)
    SDL_Delay(5);
 }
 
+
 void shared_test_setup(fw_game_module_t *module)
 {
    initialize = module->init;
@@ -257,6 +304,7 @@ void shared_test_setup(fw_game_module_t *module)
    module->fixed_update = check_motion;
    module->init = init;
    module->presented = playing_frame;
+   module->build_scene = module->editor_build_map = test_view;
 }
 
 #else

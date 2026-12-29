@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#08131f">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="referrer" content="same-origin">
+  <title>Grenville — Private playtest | Fieldwork</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/invite.css">
+  <script defer src="/invite.js"></script>
+</head>
+<body>
+  <div class="scene" aria-hidden="true">
+    <img src="/nightfall.webp" alt="" fetchpriority="high">
+  </div>
+  <header>
+    <div class="brand"><img src="/mark.svg" alt="" width="46" height="31">Fieldwork</div>
+  </header>
+  <main>
+    <div class="hero">
+      <p class="eyebrow">Private playtest</p>
+      <h1><img src="/title.svg" width="480" height="104" alt="Grenville"></h1>
+      <p class="pitch">Enter the password from your host to download Grenville for Windows.</p>
+      <form class="invite action" action="/" method="post">
+        <label for="password">Playtest password</label>
+        <div class="input">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <rect x="4" y="10" width="16" height="11" rx="2"/>
+            <path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/>
+          </svg>
+          <input id="password" name="password" type="password" placeholder="Enter password" autocomplete="current-password" maxlength="128" aria-describedby="message" required>
+          <button type="button" id="reveal" aria-label="Show password" hidden>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M2 12q10-15 20 0-10 15-20 0Z"/><circle cx="12" cy="12" r="3"/>
+              <path id="slash" d="M3 3l18 18"/>
+            </svg>
+          </button>
+        </div>
+        <p id="message" role="alert"><!--LOGIN_MESSAGE--></p>
+        <button type="submit" class="download">
+          Open download page
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></svg>
+        </button>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

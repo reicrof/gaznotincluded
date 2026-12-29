@@ -403,7 +403,10 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e4913,
+       .protocol = 0x474e4914,
+       .require_names = true,
+       .dedicated = dedicated(g),
+       .local_name = g->input.chosen,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -436,6 +439,9 @@ bool network(App *g)
    }
    if (g->guest)
       fw_players_init(&g->input.players, MAXP, FW_PLAYERS_GUEST);
+   g->input.players.names_fixed = true;
+   if (!g->guest && !dedicated(g))
+      g->input.players.roster.slots[0].name = g->input.chosen;
    if (!o->shared && !fw_net_bind_game(g->game, g->net, match_version(g), gameplay_message))
       fprintf(stderr, "Could not bind session recording\n");
    return true;
@@ -1343,6 +1349,10 @@ static void poll_session(App *g, bool editing)
       fprintf(stderr, "F12 host control granted\n");
    }
 #endif
+   if (!g->nameSaved && !g->opts.hostViewer && !dedicated(g) &&
+       (g->guest ? g->connected && fw_player_local(&g->input.players) != NULL :
+                   stats.state == FW_NET_ONLINE && (g->opts.cert || stats.listing == FW_NET_LISTED)))
+      save_player_name(g);
    if (dedicated(g) && stats.listing == FW_NET_LISTED)
    {
       const char *code = fw_net_room_name(g->net);
@@ -1355,6 +1365,14 @@ static void poll_session(App *g, bool editing)
    if (stats.state == FW_NET_FAILED)
    {
       fprintf(stderr, "Session failed: %s\n", stats.reason);
+      if (g->guest && stats.name_rejected && !g->opts.headless)
+      {
+         close_net(g);
+         g->sim->m = (Match){0};
+         lobby(g);
+         name_entry(g, true);
+         return;
+      }
       message(g, stats.reason);
       if (g->opts.shared)
       {

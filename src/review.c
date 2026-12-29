@@ -1,8 +1,8 @@
 #include "review_internal.h"
-#include "fieldwork_world.h"
+#include "name_compat.h"
 
 enum { LAST_POSE_RELEASE = 8, FIRST_WORLD_RELEASE = 9, TRACK_RELEASE = 10, SOUND_RELEASE = 11,
-       POOL_RELEASE = 12, WORLD_RELEASE = 13 };
+       POOL_RELEASE = 12, WORLD_RELEASE = 14 };
 _Static_assert(FW_SHARED_BYTES + sizeof(fw_surface_history_t) + FW_MATCH_EFFECT_HEADER +
                FW_MATCH_CUE_HEADER + FW_MATCH_AMBIENT_HEADER + FW_ACTIVE_EFFECTS * FW_MATCH_CUE_BYTES +
                GRENVILLE_BURSTS * FW_MATCH_BURST_BYTES + GRENVILLE_DECALS * FW_MATCH_STAMP_BYTES <= FW_MATCH_WORLD_BYTES,
@@ -169,15 +169,18 @@ static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_
    const fw_match_frame_t *frame = viewer->frame;
    Simulation *next = fw_alloc_push_struct(g->game->frame, Simulation);
    bool tracks = viewer->info->version.release >= TRACK_RELEASE;
-   if (!frame->world || frame->world_bytes < FW_SHARED_BYTES || (!tracks && frame->world_bytes != FW_SHARED_BYTES) ||
-       !fw_shared_decode_scene(next, frame->world, FW_SHARED_BYTES) || !valid_scene(g, next) ||
+   bool old = viewer->info->version.schema == LEGACY_NAME_SCHEMA;
+   size_t bytes = old ? OLD_WORLD_BYTES : FW_SHARED_BYTES;
+   uint8_t *scratch = old ? fw_alloc_push_struct_array(g->game->frame, uint8_t, FW_SHARED_BYTES) : NULL;
+   if (!frame->world || frame->world_bytes < bytes || (!tracks && frame->world_bytes != bytes) ||
+       !decode_recorded_world(next, frame->world, bytes, viewer->info->version.schema, scratch) || !valid_scene(g, next) ||
        (frame->players && fw_roster_hash(frame->players, 0) != fw_roster_hash(&next->roster, 0)))
       return false;
    // The decoder validates the entire suffix before replacing any marks.
    // Reuse the viewer journal, even on a cold seek into another layout.
    fw_surface_history_t *marks = &g->level->tracks.marks;
-   if (tracks && !fw_surface_read(marks, frame->world + FW_SHARED_BYTES,
-                                  frame->world_bytes - FW_SHARED_BYTES, PRINT_TYPES))
+   if (tracks && !fw_surface_read(marks, frame->world + bytes,
+                                  frame->world_bytes - bytes, PRINT_TYPES))
       return false;
    if (!tracks)
       marks->serial = 0;
@@ -208,6 +211,7 @@ static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_
                     memcmp(s->impacts, next->impacts, sizeof s->impacts)))
       clear_falls(g);
    *s = *next;
+   g->input.players.roster = next->roster;
    grid_sync(g);
    tick_falls(g);
    g->thirdPerson = outside;
@@ -293,6 +297,10 @@ bool review_file(App *g)
       request = NULL;
    // Releases 1 through 8 used the original pose schema.
    fw_match_version_t version = match_version(g);
+   if (fw_game_match_review(g->game, request, version, NULL, 0))
+      return true;
+   version.release = 13;
+   version.schema = LEGACY_NAME_SCHEMA;
    if (fw_game_match_review(g->game, request, version, (uint64_t[]){POOL_RELEASE, SOUND_RELEASE, TRACK_RELEASE, FIRST_WORLD_RELEASE}, 4))
       return true;
    version.release = LAST_POSE_RELEASE;
@@ -375,7 +383,7 @@ static void hands(void *state, const fw_view_t *view, fw_frame_overlay_t *out)
    App *scene = state;
    atmosphere_resolution(scene->game, view);
    viewmodel(scene, view, 1.f, out);
-   combat_overlay(state, out);
+   combat_overlay(state, view, out);
 }
 
 fw_match_render_ops_t match_render(void)

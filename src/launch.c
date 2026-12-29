@@ -14,6 +14,7 @@ void launch_help(void)
         "Run without arguments to open the main menu.\n"
         "\n"
         "Play\n"
+        "  --name TEXT           Player name (1 to 32 Unicode code points)\n"
         "  --solo                Start a single-player game\n"
         "  --host                Host a multiplayer room and play\n"
         "  --dedicated           Host a server without a window or local player\n"
@@ -94,6 +95,8 @@ bool parse_launch(Launch *out, int argc, char **argv)
          o.hostViewer = true;
          o.playback = argv[++j];
       }
+      else if (!strcmp(a, "--name") && j + 1 < argc)
+         o.rawName = argv[++j];
       else if (!strcmp(a, "--host-crash"))
          o.hostViewer = o.recover = true;
       else if (!strcmp(a, "--review") && j + 1 < argc)
@@ -197,6 +200,21 @@ bool parse_launch(Launch *out, int argc, char **argv)
       fprintf(stderr, "Select one launch mode. Automated sessions require headless direct or local directory "
                       "connections. --relay requires --join.\n");
       return false;
+   }
+   bool server = o.host && o.headless && !o.autoPlay && !o.playtest;
+   bool required = !server && (o.host || o.connect || o.code);
+   if (!server && !o.review && !o.hostViewer && (required || o.rawName))
+   {
+      const char *text = o.rawName ? o.rawName : "";
+      fw_player_name_t checked = fw_player_name_validate(text, strlen(text));
+      o.promptName = (required || o.solo) && checked.error && (required || checked.error != FW_NAME_EMPTY);
+      if (o.promptName && o.headless)
+      {
+         fprintf(stderr, "%s Supply --name TEXT (1 to 32 Unicode code points).\n", fw_player_name_error(checked.error));
+         return false;
+      }
+      if (!checked.error)
+         fw_name_set(&o.selected, text, strlen(text));
    }
    *out = o;
    return true;

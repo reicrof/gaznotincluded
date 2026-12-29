@@ -876,8 +876,15 @@ bool lodge_decode(App *g, fw_alloc_t *storage, const void *bytes, size_t size)
    return ok;
 }
 
-// Local layouts require a new session. Only the authoring panel needs
-// the on-disk path, for a later explicit save with conflict detection.
+// Custom presentation decodes the same layout as restart. No live bodies,
+// player state or network snapshots are needed to render the draft.
+const void *decode_map_preview(fw_alloc_t *storage, const void *glb, size_t size)
+{
+   App *preview = fw_alloc_push_struct(storage, App);
+   return lodge_decode(preview, storage, glb, size) ? preview : NULL;
+}
+
+// Packaged games and non-authoritative sessions use the gameplay data loader.
 bool load_lodge(fw_game_t *game, const void *bytes, size_t size)
 {
    App *g = game->state;
@@ -986,6 +993,27 @@ bool lighting_save_map(Lighting *l)
       l->status = "Map saved. Run zig build package to ship.";
    }
    return saved;
+}
+
+// Reuse only selection identities. Node order can change on a document reload.
+void preview_owners(App *g, const App *live)
+{
+   for (unsigned i = 1; i <= g->map->count; ++i)
+   {
+      fw_authored_id_t uid = g->map->nodes[i].uid;
+      const LodgeNode *n = i <= live->map->count ? live->map->nodes + i : NULL;
+      g->level->fixed[i] = n && n->uid.high == uid.high && n->uid.low == uid.low ?
+         live->level->fixed[i] : fw_entity_find_authored(live->reg, (fw_placement_id_t){1}, uid);
+   }
+   for (int i = 0; i < PROPS; ++i)
+      g->level->furn[i].id = fw_entity_find_authored(live->reg, (fw_placement_id_t){1}, g->map->propIds[i]);
+   for (int i = 0; i < CONTROL_COUNT; ++i)
+      g->sim->control[i] = fw_entity_find_authored(live->reg, (fw_placement_id_t){1}, g->map->controlIds[i]);
+   for (int i = 0; i < LAMP_COUNT; ++i)
+      g->sim->grid.lamps[i] = fw_entity_find_authored(live->reg, (fw_placement_id_t){1}, g->lighting.rig.lampIds[i]);
+   for (int i = 0; i < FIXTURES; ++i)
+      g->level->fixtures[i] = g->level->fixed[g->map->fixtureNodes[i]];
+   g->sim->atv = live->sim->atv;
 }
 
 void build_lodge(App *g, int count)

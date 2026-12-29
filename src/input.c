@@ -74,8 +74,51 @@ void clear_controls(App *g, bool cancel)
       g->input.local.buy = g->input.local.slot = 0;
    }
 }
+static bool player_preferences(char path[1024])
+{
+   return fw_game_preferences_path("Grenville", "GazNotIncluded", "player-name.txt", path, 1024);
+}
+
+void save_player_name(App *g)
+{
+   const char *text = fw_name_text(&g->input.chosen);
+   if (g->nameSaved || !*text || g->watching || g->opts.review || g->opts.hostViewer || dedicated(g))
+      return;
+   char path[1024];
+   g->nameSaved = true;
+   if (!player_preferences(path) || !fw_game_preferences_write(path, text))
+      fprintf(stderr, "Could not save the player name.\n");
+}
+
+void name_focus(App *g, bool code)
+{
+   g->codeFocus = code;
+   if (!fw_game_text_input(g->game, code ? NULL : &g->nameDraft))
+      message(g, "Could not start keyboard input");
+}
+
+void name_entry(App *g, bool retry)
+{
+   char path[1024], saved[FW_NAME_BYTES] = {0};
+   const char *text = retry ? fw_name_text(&g->input.chosen) : g->opts.rawName;
+   fw_name_t prior;
+   if (!text && player_preferences(path) && fw_game_preferences_read(path, saved, sizeof saved) &&
+       fw_name_set(&prior, saved, strlen(saved)))
+      text = fw_name_text(&prior);
+   if (g->opts.code && g->opts.code != g->code && strlen(g->opts.code) <= FW_NET_ROOM_MAX)
+      strcpy(g->code, g->opts.code);
+   g->nameRefused = retry;
+   g->rejectedName = g->input.chosen;
+   g->nameSaved = false;
+   fw_text_edit_set(&g->nameDraft, text ? text : "");
+   go(g, JOIN);
+   name_focus(g, false);
+}
+
 void go(App *g, int menu)
 {
+   if (g->input.menu == JOIN && menu != JOIN)
+      fw_game_text_input(g->game, NULL);
    if (menu == HOME && (g->opts.host || g->opts.joinMenu || g->opts.code || g->opts.connect) && !g->opts.headless)
    {
       fw_game_exit(g->game, OPEN_HOME);
@@ -199,7 +242,7 @@ void event(fw_game_t *game, const fw_game_event_t *e)
    {
       if (e->type == FW_GAME_POINTER_DOWN && e->button == 1)
          g->input.click = true;
-      if (down && k == FW_KEY_RETURN)
+      if (down && (k == FW_KEY_RETURN || k == FW_KEY_KP_ENTER))
       {
          ui_sound(g, S_OK);
          g->input.enter = true;
@@ -216,7 +259,10 @@ void event(fw_game_t *game, const fw_game_event_t *e)
          g->input.local.actions |= STOP;
       if (down && g->input.menu == PAUSE && k == FW_KEY_RETURN)
          go(g, GAME);
-      if (down && g->input.menu == JOIN)
+      if (down && g->input.menu == JOIN && k == FW_KEY_TAB &&
+          (g->opts.joinMenu || g->opts.code) && !g->opts.connect)
+         name_focus(g, !g->codeFocus);
+      if (down && g->input.menu == JOIN && g->codeFocus)
       {
          int n = strlen(g->code);
          if (n && k == FW_KEY_BACKSPACE)

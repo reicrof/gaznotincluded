@@ -1,0 +1,30 @@
+[Unit]
+Description=Grenville playtest login
+Before=caddy.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/grenville-auth/auth.py
+DynamicUser=yes
+Group=caddy
+RuntimeDirectory=grenville-auth
+RuntimeDirectoryMode=0750
+LoadCredential=password.hash:/etc/grenville-auth/password.hash
+Restart=on-failure
+RestartSec=3s
+MemoryMax=150M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=-/etc/caddy -/var/lib/caddy -/etc/room-directory -/srv/grenville-download
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

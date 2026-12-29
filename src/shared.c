@@ -1,7 +1,4 @@
 #include "grenville.h"
-#include <fieldwork/features.h>
-#if FW_HAS_COLLABORATION
-#include <fieldwork/collaboration.h>
 #include <inttypes.h>
 
 // The temporary App has no display, audio device or network connection.
@@ -16,18 +13,26 @@ typedef struct
 static bool prepare(const fw_game_t *game, fw_game_map_t *map)
 {
    const App *live = game->state;
-   size_t size;
-   const void *bytes = fw_editor_map_data(game, &size);
+   map->drawing.placement = (fw_placement_id_t){1};
    LodgeCandidate *candidate = map->host = fw_alloc_push_struct(map->storage, LodgeCandidate);
    App *next = &candidate->staged;
-   if (!bytes || !lodge_decode(next, map->storage, bytes, size))
+   if (!lodge_decode(next, map->storage, map->glb, map->glb_size))
    {
-      fprintf(stderr, "Shared map rejected: invalid Grenville layout or lighting\n");
+      fprintf(stderr, "Map rejected: invalid Grenville layout or lighting\n");
       return false;
    }
    next->guest = live->guest;
+   next->opts = live->opts;
+   if (!live->opts.shared && !live->guest)
+   {
+      snprintf(next->lighting.source, sizeof next->lighting.source, "%s", live->lighting.source);
+      snprintf(next->lighting.path, sizeof next->lighting.path, "%s", live->lighting.path);
+   }
    if (!init_level(next, map->level, map->entities))
       return false;
+   // Activation replaces the whole input adapter even on initial load,
+   // before the connection is opened. Keep the accepted display value.
+   next->input.chosen = live->input.chosen;
    Simulation *s = map->data = next->sim;
    const Simulation *old = live->sim;
    if (!old)
@@ -35,7 +40,7 @@ static bool prepare(const fw_game_t *game, fw_game_map_t *map)
    candidate->restart = true;
    next->input.players = live->input.players;
    next->input.me = live->input.me;
-   s->now = old->now;
+   s->now = live->opts.shared || live->guest ? old->now : 0;
    next->input.toggle = live->liveToggle;
    next->input.sens = live->liveSens;
    next->input.local = (Cmd){.waves = live->input.local.waves, .role = live->input.local.role, .avatar = live->input.local.avatar};
@@ -85,7 +90,9 @@ static void activate(fw_game_t *game, const fw_game_map_t *map)
            restarted ? "activated" : "loaded", g->mapRevision, g->sim->m.run, g->sim->now);
    if (!restarted)
       return;
-   lighting_init(&g->lighting, NULL);
+   char path[sizeof g->lighting.path];
+   memcpy(path, g->lighting.path, sizeof path);
+   lighting_init(&g->lighting, path);
    g->mp = (Multiplayer){.seq = g->mp.seq, .requestId = g->mp.requestId, .lastFrame = g->mp.lastFrame,
                           .lastRole = -1, .lastAvatar = -1};
    g->connected = false;
@@ -122,5 +129,5 @@ static void release(fw_game_map_t *map)
    g->level = NULL;
 }
 
-const fw_game_map_ops_t lodge_maps = {.prepare = prepare, .activate = activate, .release = release};
-#endif
+const fw_game_map_ops_t lodge_maps = {
+    .prepare = prepare, .activate = activate, .release = release, .retain_glb = true};

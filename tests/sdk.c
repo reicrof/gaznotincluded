@@ -36,6 +36,9 @@ int main(void)
    fw_net_lerp_rotation(orientation, orientation, orientation, .5f);
    if (fw_net_animation_seconds(&clock, 1) != .5f || !fw_net_prediction_window(0, 1, 2, 2).valid)
       return 1;
+   fw_name_t name;
+   if (!fw_name_set(&name, "山田🔥", sizeof("山田🔥") - 1) || !fw_name_valid(&name))
+      return 1;
    fw_players_t players;
    fw_match_flow_t flow = {0};
    if (!fw_players_init(&players, 1, FW_PLAYERS_HOST) ||

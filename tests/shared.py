@@ -75,7 +75,7 @@ def check(work, stack, room):
             time.sleep(.3)
     else:
         subprocess.run([native, "init", access, path, str(edit_port), cert, key,
-                        "host:host", "player:guest", "agent:builder"], check=True)
+                        "host:host", "player:guest", "player:visitor", "agent:builder"], check=True)
 
     nodes = json.loads(original[20:20 + struct.unpack_from("<I", original, 12)[0]])["nodes"]
     reward_id = next(n["extras"]["fieldwork"]["id"] for n in nodes if n["name"] == "Eye reward")
@@ -96,7 +96,7 @@ def check(work, stack, room):
         if not room:
             env["FW_F12_SERVER" if server else "FW_SHARED_F12"] = str(access / (role + ".f12"))
         folder = work if server and room else bin_dir
-        args = [folder / "grenville", "--dedicated"] if server else [bin_dir / "editor_test"]
+        args = [folder / "grenville", "--dedicated"] if server else [bin_dir / "editor_test", "--name", role + "🔥"]
         if server and room:
             args.append("--editor")
         if listed:
@@ -224,6 +224,16 @@ def check(work, stack, room):
         graph(f"reward r7 clear - redo {peer} r4")
         print("PASS live node focus, private edit, accepted change, protected undo and redo", flush=True)
         phase("f", "host", "ask")
+        tap("u", "guest")
+        time.sleep(.3)
+        assert "F12 play" not in log("server")
+        phase("u", "host", "play")
+        spawn("resumed")
+        wait(lambda: "PLAY 0" in log("resumed"), "join after unsaved resume")
+        assert "lamp 1.25" in log("resumed") and path.read_bytes() == original
+        leave("resumed")
+        phase("f", "host", "edit")
+        phase("f", "host", "ask")
         tap("s", "guest")
         time.sleep(.4)
         assert "F12 prepare" not in log("server") and path.read_bytes() == original
@@ -316,16 +326,43 @@ def check(work, stack, room):
         advance("edit", "f")
         advance("ask", choice)
 
+    def enter():
+        starts = {role: len(log(role)) for role in clients}
+        advance("play", "f")
+        phase("edit")
+        for role in clients:
+            wait(lambda: "EDITING" in log(role)[starts[role]:], role + " reopened F12")
+
     phase("play")
     frames = {role: 0 for role in clients}
     for run, choice in enumerate(("p", "p", "s"), 1):
-        advance("play", "f")
-        phase("edit")
+        enter()
         if run == 1:
             author.call("edit", moved(author.data, "Hall north light", 1.25))
             finish("c")
             phase("edit")
+            wait(lambda: "VIEW 1 run 1" in log("guest"), "guest in Map")
+            # The authority can return from the confirmation before the
+            # guest receives the new phase. The active button is idempotent.
+            for _ in range(6):
+                tap("v", "guest")
+                time.sleep(.35)
+                if "VIEW 2 run 1" in log("guest"):
+                    break
+            assert "VIEW 2 run 1" in log("guest")
+            assert "VIEW 2 run 1" not in log("host")
+            finish("u")
+            phase("play")
+            for role in clients:
+                wait(lambda: "VIEW 0 run 1" in log(role), role + " resumed the original match")
+                wait(lambda: "RESUMED 1 " in log(role), role + " resumed original run")
+                assert "Grenville activated" not in log(role)
             assert path.read_bytes() == original
+            enter()
+            size = struct.unpack_from("<I", author.data, 12)[0]
+            nodes = json.loads(author.data[20:20 + size])["nodes"]
+            lamp = next(n for n in nodes if n["name"] == "Hall north light")
+            assert lamp["translation"][0] == 1.25
         if run == 2:
             # This GLB is well formed, but a body outside the routing grid
             # must fail preparation without replacing the running world.
@@ -335,6 +372,21 @@ def check(work, stack, room):
             assert path.read_bytes() == original
             for role in ("server", *clients):
                 assert log(role).count("Grenville activated") == 1
+            # A new game must boot the published map even if the current
+            # editor draft cannot start a match. It should still see F12.
+            spawn("visitor")
+            wait(lambda: "EDITING" in log("visitor"), "join during an invalid draft")
+            published = re.search(r"Grenville activated map ([0-9a-f]+)", log("server"))[1]
+            assert "Grenville loaded map " + published in log("visitor")
+            # A participant leaving at confirmation invalidates the vote.
+            # Wait for the server to return to edit before the next change.
+            advance("edit", "f")
+            phase("ask")
+            visitor = running.pop("visitor")
+            tap("q", "visitor")
+            assert visitor.wait(timeout=15) == 0
+            phase("edit")
+            assert "Lost visitor" in log("server")
             author.call("undo")
         table = 2.6 - run * .5
         author.call("edit", moved(author.data, "Table 02", table))
@@ -353,12 +405,12 @@ def check(work, stack, room):
             hashes.add(match[3])
         assert len(hashes) == 1 and next(iter(hashes)) in log("server")
         assert path.read_bytes() == (author.data if choice == "s" else original)
-    print("PASS shared F12, cancel, invalid map rollback, repeated play without saving, save and play, connected clients")
+    print("PASS shared F12, cancel, Live resume, reopen after restart, invalid map rollback, "
+          "repeated play without saving, save and play, connected clients")
 
     # Reject a guest's mismatched map after activation, then retry in the same
     # room. A failed load cannot publish gameplay or reuse the previous votes.
-    advance("play", "f")
-    phase("edit")
+    enter()
     tap("x", "guest")
     finish("p")
     phase("play")
@@ -374,8 +426,7 @@ def check(work, stack, room):
     print("PASS stalled guest at normal and F12 starts, map mismatch and retry")
 
     # A disconnect after the first acknowledgement must release the room.
-    advance("play", "f")
-    phase("edit")
+    enter()
     tap("h", "guest")
     finish("p")
     phase("play")

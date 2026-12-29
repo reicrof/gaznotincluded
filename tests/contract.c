@@ -1,7 +1,7 @@
 // No game callbacks, renderer, original process or network required.
 #define FW_VERIFY_WORLD 1
 #include "grenville.h"
-#include "fieldwork_world.h"
+#include "name_compat.h"
 #include <fieldwork/replay_contract.h>
 #include <fieldwork/game_time.h>
 #include <fieldwork/random.h>
@@ -85,7 +85,7 @@ static void retained(unsigned players, unsigned ticks)
 {
    fw_match_store_t *store = fw_match_store_open(players == 1 ? "solo" : "team", 512ull << 20);
    CHECK(store);
-   fw_match_version_t version = {1, 9, 1, FW_SHARED_SCHEMA};
+   fw_match_version_t version = {1, 14, 1, FW_SHARED_SCHEMA};
    uint64_t id = fw_match_begin(store, version, 1, 60);
    CHECK(id);
    uint8_t data[FW_SHARED_BYTES];
@@ -93,6 +93,14 @@ static void retained(unsigned players, unsigned ticks)
    Simulation state = {0}, decoded;
    uint64_t capture = 0, start = now_ns();
    state.m.count = players;
+   static const char *const labels[MAXP] = {
+      "山田🔥", "André👩🏽‍🚀", "ليلى", "किरण", "Ольга", "A", "Zoë", "Café", "🎮", "Maximilian the Extraordinary"};
+   fw_players_t registry;
+   CHECK(fw_players_init(&registry, players, FW_PLAYERS_HOST));
+   CHECK(fw_player_set_name(&registry, 0, labels[0]));
+   for (unsigned i = 1; i < players; ++i)
+      CHECK(fw_players_add_bot(&registry, labels[i]));
+   fw_players_publish(&registry, &state.roster, &state.lastPlayer);
    for (tick = 1; tick <= ticks; tick++)
    {
       while (fw_match_metrics(store).queued > 48)
@@ -111,7 +119,7 @@ static void retained(unsigned players, unsigned ticks)
       uint64_t begin = now_ns();
       CHECK(fw_shared_encode(&state, data, sizeof data));
       CHECK(fw_match_capture(store, (fw_match_frame_t){.tick = tick, .poses = poses, .pose_count = players,
-                                                     .world = data, .world_bytes = sizeof data}));
+                                                     .players = &state.roster, .world = data, .world_bytes = sizeof data}));
       capture += now_ns() - begin;
    }
    fw_match_finish(store);
@@ -133,6 +141,15 @@ static void retained(unsigned players, unsigned ticks)
       unsigned at = 1 + (tick * 317u) % ticks;
       const fw_match_frame_t *f = fw_match_seek(reader, at);
       CHECK(f && f->tick == at && fw_shared_validate(f->world, f->world_bytes, &decoded));
+      CHECK(f->players && fw_roster_valid(f->players) && fw_roster_valid(&decoded.roster));
+      for (unsigned i = 0; i < players; ++i)
+      {
+         const fw_player_t *public = fw_player_at(f->players, i);
+         const fw_player_t *embedded = fw_player_at(&decoded.roster, i);
+         CHECK(public && embedded && public->id == state.roster.slots[i].id && public->id == embedded->id);
+         CHECK(!strcmp(fw_name_text(&public->name), labels[i]) &&
+               !memcmp(&public->name, &embedded->name, sizeof public->name));
+      }
       const Player *p = &decoded.m.player[players - 1];
       CHECK(decoded.now == at && p->gear[3].ammo == 30 - at % 30 && p->shield == (at % 60) / 60.f);
       samples++;
@@ -145,6 +162,39 @@ static void retained(unsigned players, unsigned ticks)
    fw_match_close(reader);
 }
 
+// The public roster and the roster embedded in the generated world travel
+// separately. Both must retain the same name and ID across non-linear seeks.
+static void legacy_names(void)
+{
+   const char *path = getenv("GRENVILLE_REPLAY_FIXTURE");
+   CHECK(path && *path);
+   const fw_match_version_t version = {0x4752454e, 10, UINT64_C(0x8f029b6c27de1914), UINT64_C(0x162b365052b801b5)};
+   fw_match_reader_t *reader = fw_match_open(path, version, NULL);
+   CHECK(reader && fw_match_info(reader)->first == 1 && fw_match_info(reader)->last == 55);
+   const unsigned order[] = {1, 55, 17, 2, 55};
+   Simulation decoded = {0};
+   for (unsigned i = 0; i < COUNT(order); ++i)
+   {
+      tick = order[i];
+      const fw_match_frame_t *frame = fw_match_seek(reader, tick);
+      CHECK(frame && frame->tick == tick && frame->players && frame->world && frame->world_bytes >= OLD_WORLD_BYTES);
+      uint8_t scratch[FW_SHARED_BYTES];
+      CHECK(!decode_recorded_world(&decoded, frame->world, OLD_WORLD_BYTES - 1, version.schema, scratch));
+      CHECK(!decode_recorded_world(&decoded, frame->world, OLD_WORLD_BYTES + 1, version.schema, scratch));
+      uint8_t broken[OLD_WORLD_BYTES];
+      memcpy(broken, frame->world, sizeof broken);
+      memset(broken + 8 + 20, 'A', 40); // No terminator in the original field.
+      CHECK(!decode_recorded_world(&decoded, broken, sizeof broken, version.schema, scratch));
+      CHECK(decode_recorded_world(&decoded, frame->world, OLD_WORLD_BYTES, version.schema, scratch));
+      const fw_player_t *host = fw_player_host(frame->players);
+      const fw_player_t *recorded = fw_player_host(&decoded.roster);
+      CHECK(host && host->id == 1 && !strcmp(host->name.utf8, "01 Scout"));
+      CHECK(recorded && recorded->id == host->id && !strcmp(recorded->name.utf8, host->name.utf8));
+   }
+   fw_match_close(reader);
+   puts("PASS release 10 solo replay and embedded player names across seeks");
+}
+
 int main(void)
 {
    const char *value = getenv("FW_CONTRACT_TICKS");
@@ -152,6 +202,7 @@ int main(void)
    long ticks = strtol(value ? value : "321", &end, 10);
    CHECK(!*end && ticks >= 2 && ticks <= 36000);
    ownership();
+   legacy_names();
    retained(1, ticks);
    retained(MAXP, ticks);
    return 0;

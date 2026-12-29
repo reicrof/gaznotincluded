@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#08131f">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="referrer" content="same-origin">
+  <title>Grenville — Windows Playtest | Fieldwork</title>
+  <meta name="description" content="Download the Grenville playtest for Windows. Defend a snowbound lodge against waves of robots, solo or with friends.">
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="page.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="m10 13.9a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.8m2.3 4a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.8"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+  </svg>
+  <div class="scene" aria-hidden="true">
+    <img src="nightfall.webp" alt="" fetchpriority="high">
+  </div>
+  <header>
+    <div class="brand"><img src="mark.svg" alt="" width="46" height="31">Fieldwork</div>
+    <nav aria-label="Playtest">
+      <button type="button" class="guide" data-open="guide" aria-haspopup="dialog">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 4.5v15Q8 18 12 21q4-3 10-1.5v-15Q16 3 12 6v15"/></svg>
+        How to play
+      </button>
+      <button type="button" class="outline copy" data-copy="url" aria-label="Copy page link">
+        <svg class="icon" aria-hidden="true"><use href="#link"/></svg>
+        <span aria-live="polite">Copy link</span>
+      </button>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <p class="eyebrow">Private playtest</p>
+      <h1><img src="title.svg" width="480" height="104" alt="Grenville"></h1>
+      <p class="pitch">Restore power to the lodge and fight off waves of robots, solo or with friends.</p>
+      <div class="action">
+        <a class="download" href="Grenville-windows-x86_64-b3eb9966.zip" download>
+          <svg class="windows" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 1h10v10H1zm12 0h10v10H13zM1 13h10v10H1zm12 0h10v10H13z"/></svg>
+          Download for Windows
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+        </a>
+        <p class="meta">64-bit <span>·</span> ZIP <span>·</span> 27.4 MB</p>
+      </div>
+    </div>
+
+    <section class="shots" aria-labelledby="shots-title">
+      <h2 id="shots-title">In-game screenshots</h2>
+      <div class="strip">
+        <a href="lodge.webp" aria-haspopup="dialog">
+          <img src="lodge.webp" alt="The lodge entrance" width="1280" height="720">
+          <svg class="icon" aria-hidden="true"><use href="#expand"/></svg>
+        </a>
+        <a href="robots.webp" aria-haspopup="dialog">
+          <img src="robots.webp" alt="Robots in the main hall" width="1280" height="720">
+          <svg class="icon" aria-hidden="true"><use href="#expand"/></svg>
+        </a>
+        <a href="forest.webp" aria-haspopup="dialog">
+          <img src="forest.webp" alt="The forest at night" width="1920" height="1080">
+          <svg class="icon" aria-hidden="true"><use href="#expand"/></svg>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <form method="post" action="/logout"><button type="submit">Sign out</button></form>
+    <button type="button" data-open="details" aria-haspopup="dialog" aria-label="File details for build b3eb9966">
+      Build b3eb9966
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
+    </button>
+  </footer>
+
+  <dialog id="guide" aria-labelledby="guide-title">
+    <form method="dialog"><button class="dismiss" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button></form>
+    <p class="eyebrow">Grenville</p>
+    <h2 id="guide-title">How to play</h2>
+    <ol>
+      <li><h3>Extract the ZIP</h3><p>In Windows, right-click the download and choose <strong>Extract All</strong>. Keep all the files and folders together.</p></li>
+      <li><h3>Launch Grenville</h3><p>Open the extracted folder and double-click <strong>Grenville.exe</strong>. You need 64-bit Windows and a Vulkan-compatible graphics driver.</p></li>
+      <li><h3>Start a run</h3><p>Choose <strong>Play solo</strong> or <strong>Host a room</strong>. Send the room code to friends on the same build. They can select <strong>Join with code</strong> and then <strong>Ready</strong>.</p></li>
+    </ol>
+    <p class="hint">First objective <span>Use <kbd>E</kbd> to reset the breaker by the far door, then restart the generator in the shed.</span></p>
+  </dialog>
+
+  <dialog id="details" aria-labelledby="details-title">
+    <form method="dialog"><button class="dismiss" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button></form>
+    <p class="eyebrow">Build b3eb9966</p>
+    <h2 id="details-title">File details</h2>
+    <p>Grenville for Windows x64 · 28,731,754 bytes</p>
+    <h3>SHA-256 checksum</h3>
+    <code id="digest">3808ff6af0b3e314c44f307f60045b5dcfbc01cd6f3798004ebeb68f452ef502</code>
+    <button class="outline copy" type="button" data-copy="digest">
+      <svg class="icon" aria-hidden="true"><use href="#link"/></svg>
+      <span aria-live="polite">Copy checksum</span>
+    </button>
+  </dialog>
+
+  <dialog id="gallery" aria-label="In-game screenshots">
+    <form method="dialog"><button class="dismiss" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button></form>
+    <img id="preview" alt="">
+    <div class="pager">
+      <button type="button" aria-label="Previous screenshot"><svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
+      <p aria-live="polite"></p>
+      <button type="button" aria-label="Next screenshot"><svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
+    </div>
+  </dialog>
+</body>
+</html>

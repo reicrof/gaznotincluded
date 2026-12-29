@@ -1091,7 +1091,9 @@ static void eye_checks(App *g)
    CHECK((m->upgrades & EYE_CAPTURED) && d->gear.type == EAGLE && d->vel.y == .65f);
    CHECK(!d->armed && d->owner == 255 && len(sub(d->pos, at)) < .001f);
    CHECK(fw_interaction_read(g->reg, owner, 0)->fired);
-   CHECK(g->sim->nextCue == cues + 1 && g->sim->cues[cues % CUE_HISTORY].effect.sound == S_BUY);
+   // Live cues use reflected effects; the offscreen editor fixture checks
+   // the sound IDs and exact emission counts. Legacy history stays empty.
+   CHECK(g->sim->nextCue == cues);
    for (int i = 0; i < 2 * FW_TICK_RATE; i++)
       projectiles(g);
    CHECK(d->pos.y > .29f && d->pos.y < .43f);
@@ -1151,7 +1153,7 @@ static void inventory_checks(App *g)
    CHECK(m->power == POWER_GENERATOR && !g->sim->grid.powered);
    power = fw_flow_channel(g->reg, owner, POWER_CHANNEL);
    CHECK(power->last_route == g->map->graphs[CONTROL_BREAKER]->route && power->by.value == g->sim->pawn[0].value);
-   CHECK(g->sim->nextCue == before + 1 && g->sim->cues[before % CUE_HISTORY].effect.sound == S_BREAKER);
+   CHECK(g->sim->nextCue == before);
    interact(g, 0);
    interact(g, 1);
    CHECK(m->power == POWER_RESTORED && m->balance == 2 && g->sim->grid.powered);
@@ -1163,8 +1165,7 @@ static void inventory_checks(App *g)
    CHECK(fw_flow_event_path(g->reg, owner, POWER_CHANNEL, g->map->graphs[CONTROL_GENERATOR]->route, &by) &&
          by.value == g->sim->pawn[1].value);
    interact(g, 1);
-   CHECK(mate->action != ACT_GEN && m->balance == 2 && g->sim->nextCue == before + 2);
-   CHECK(g->sim->cues[(before + 1) % CUE_HISTORY].effect.sound == S_GENERATOR);
+   CHECK(mate->action != ACT_GEN && m->balance == 2 && g->sim->nextCue == before);
    c[1].actions = 0;
    p->pos = v(3.45, .9, -1);
    aim(p, g->map->controls[CONTROL_STORE]);

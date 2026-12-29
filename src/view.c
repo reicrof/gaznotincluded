@@ -224,6 +224,16 @@ static void beam(Stage *s, V a, V b, float r, V color)
        .tilt = -asinf(clamp(delta.y / length, -1, 1))};
 }
 
+static bool fixture_light(const App *g, int role, fw_light_t *out)
+{
+   if (g->reg)
+      return fw_light_output(g->reg, g->level->fixtures[role], out);
+   const fw_light_settings_t *fixture = &g->map->fixtures[role];
+   *out = fixture->light;
+   out->intensity *= fixture->gain;
+   return fixture->enabled;
+}
+
 // A powered searchlight under each porch crossbeam. The motor and its
 // lens follow match time so spectators see the same sweep as the host.
 static void searchlights(Stage *s, const App *g, bool lit, float flicker)
@@ -233,7 +243,7 @@ static void searchlights(Stage *s, const App *g, bool lit, float flicker)
    {
       Id id = g->level->fixtures[NORTH_SEARCH + j];
       fw_light_t light;
-      bool on = fw_light_output(g->reg, id, &light) && lit;
+      bool on = fixture_light(g, NORTH_SEARCH + j, &light) && lit;
       float angle = .82f * sinf(t * .36f + j * 2.4f);
       V aim = rotate(unit(light.direction), j ? -angle : angle);
       V pivot = light.position;
@@ -261,7 +271,7 @@ static void particles(Stage *s, const App *g)
    for (int i = HEARTH_GLOW; i <= CAMP_GLOW; ++i)
    {
       fw_light_t light;
-      if (!fw_light_output(g->reg, g->level->fixtures[i], &light))
+      if (!fixture_light(g, i, &light))
          continue;
       light.intensity *= flux / 2.34f;
       if (i == HEARTH_GLOW)
@@ -359,10 +369,10 @@ static void golden_eye(Models *models, Stage *s, const fw_scene_context_t *ctx, 
        .color = {1, .64f, .24f}, .intensity = 3.1f, .radius = 3.6f};
 }
 
-void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+static void draw_lodge(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
    const App *g = ctx->state;
-   bool timeline = g->rewindEnabled && g->lighting.open && g->level->world;
+   bool timeline = ctx->editor_mode == FW_EDITOR_LIVE && g->level->world;
    const Match *m = &g->sim->m;
    fw_alloc_t *f = ctx->frame;
    const Lodge *l = &g->level->lodge;
@@ -430,7 +440,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       models.owner = g->level->fixed[l->meshNode[i]];
       Pose3 pose = basis(l->xyz[i], l->scale[i], l->angle[i]);
       bool sways = id <= 16;
-      if (sways)
+      if (sways && ctx->editor_mode != FW_EDITOR_MAP)
          pose.y.x += .071f * sinf(g->sim->time * 1.3f + i);
       submit_mesh(&models, id, pose, !sways);
    }
@@ -481,7 +491,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    {
       int role = m->power == POWER_GENERATOR ? GENERATOR_BEACON : BREAKER_BEACON;
       fw_light_t light;
-      if (fw_light_output(g->reg, g->level->fixtures[role], &light))
+      if (fixture_light(g, role, &light))
       {
          light.intensity *= 1 + (.23f / .29f) * sinf(g->sim->time * 4);
          s->lamp[s->l++] = light;
@@ -534,12 +544,18 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
                 .volumetric = true,
                 .cast_shadows = true};
          }
-         bool localView = !timeline && !g->thirdPerson && i == g->input.me;
-         if (localView)
+         Id owner = g->sim->pawn[i];
+         if (timeline && p->hp && !p->seat)
+            actor.pos = fw_entity_position(g->reg, owner);
+         // The free camera starts at eye height. Reveal the pawn as soon
+         // as the camera clears the head, including on a replicated client.
+         bool inside = ctx->editor_mode == FW_EDITOR_LIVE ?
+            len(sub(ctx->view->camera.eye, eye(&actor))) < .5f :
+            !g->thirdPerson && i == g->input.me;
+         if (inside)
             continue;
-         models.owner = g->sim->pawn[i];
-         V pos = timeline && p->hp && !p->seat ? fw_entity_position(g->reg, models.owner) : p->pos;
-         survivor(&models, i, add(pos, up(-.90)), p->yaw, 1.8, p, p->avatar);
+         models.owner = owner;
+         survivor(&models, i, add(p->pos, up(-.90)), p->yaw, 1.8, p, p->avatar);
       }
       for (int i = 0; i < ENEMIES; i++)
       {
@@ -716,4 +732,47 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    scene->parts = grouped(&models);
    scene->lights = s->lamp;
    scene->light_count = s->l;
+}
+
+void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+{
+   const App *g = ctx->state;
+   if (ctx->editor_mode == FW_EDITOR_LIVE && g->lighting.open)
+   {
+      App *view = fw_alloc_push_struct(ctx->frame, App);
+      *view = *g;
+      view->lighting.open = false;
+      fw_scene_context_t live = *ctx;
+      live.state = view;
+      draw_lodge(&live, scene);
+      return;
+   }
+   draw_lodge(ctx, scene);
+}
+
+// The map view has no match, physics world, replicated poses or effects.
+// Reuse asset handles and the authored layout builder used by a new round.
+void draw_map(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+{
+   const App *live = ctx->state, *draft = ctx->editor_data;
+   const App *source = draft ? draft : live;
+   App *view = fw_alloc_push_struct(ctx->frame, App);
+   view->level = fw_alloc_push_struct(ctx->frame, Level);
+   view->sim = &view->level->sim;
+   view->map = source->map;
+   view->mapRevision = source->mapRevision;
+   view->lighting = live->lighting;
+   view->lighting.rig = source->lighting.rig;
+   if (!view->lighting.open || !memcmp(&view->lighting.draft, &view->lighting.saved, sizeof view->lighting.draft))
+      view->lighting.draft = draft && !view->lighting.overrideActive ? draft->lighting.map : view->lighting.saved;
+   view->lighting.open = true;
+   view->sim->grid.powered = true;
+   view->mist = live->mist;
+   view->exteriorVolumes = live->exteriorVolumes;
+   memcpy(view->model, live->model, sizeof view->model);
+   build_lodge(view, 1);
+   preview_owners(view, live);
+   fw_scene_context_t authored = *ctx;
+   authored.state = view;
+   draw_lodge(&authored, scene);
 }

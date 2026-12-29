@@ -23,7 +23,14 @@ cp -R assets "$game/"
 # A development prefix may contain stale shaders for another backend.
 mkdir -p "$game/shaders"
 cp "$sdk"/bin/shaders/*."$suffix" "$bin/shaders/ground_mist.frag.$suffix" "$game/shaders/"
-cp -R "$sdk"/bin/assets/{ui,audio} "$game/assets/"
+cp -R "$sdk/bin/assets/audio" "$game/assets/"
+# Older development SDKs may have left source fonts in this prefix.
+mkdir -p "$game/assets/ui/names"
+cp "$sdk"/bin/assets/ui/{type.r8,FONT-LICENSE} "$game/assets/ui/"
+cp "$sdk"/bin/assets/ui/names/{names.fwn,LICENSE-*.txt} "$game/assets/ui/names/"
+if [[ -f "$sdk/bin/assets/ui/names/cjk.fwn" ]]; then
+    cp "$sdk/bin/assets/ui/names/cjk.fwn" "$game/assets/ui/names/"
+fi
 cp -R "$sdk/licenses" "$game/"
 tar --exclude=Grenville/assets/motion.glb -C "$stage" -czf "$stage/$archive" Grenville
 cp -R "$game" dist/
