@@ -2,7 +2,7 @@
 
 bool media(App *g)
 {
-   const fw_part_library_t *lib = fw_renderer_load_parts(g->game->renderer, "assets/grenville.glb");
+   const fw_part_library_t *lib = fw_renderer_load_pickable_parts(g->game->renderer, "assets/grenville.glb");
    const fw_part_library_t *equipment = fw_renderer_load_parts(g->game->renderer, "assets/equipment.glb");
    const fw_part_library_t *sights = fw_renderer_load_parts(g->game->renderer, "assets/sights.glb");
    const fw_part_library_t *eye = fw_renderer_load_parts(g->game->renderer, "assets/IMN1.glb");
@@ -110,9 +110,9 @@ fw_camera_t camera(const fw_game_t *game, float alpha)
        .vertical_fov = view_fov(g)};
 }
 
-void mesh(Models *m, int id, Pose3 pose)
+static void submit_mesh(Models *m, int id, Pose3 pose, bool fixed)
 {
-   if (!m || (unsigned)id >= COUNT(m->count) || !m->g->model[id] || m->n >= m->capacity)
+   if (!m || (unsigned)id >= MODEL_SLOTS || !m->g->model[id] || m->n >= m->capacity)
       return;
    if (m->owner.value)
    {
@@ -120,21 +120,30 @@ void mesh(Models *m, int id, Pose3 pose)
          m->owners = fw_alloc_push_struct_array(m->frame, Id, m->capacity);
       m->owners[m->n] = m->owner;
    }
-   m->count[id]++;
-   m->id[m->n] = id;
+   // An asset can occur both in the building and on a moving prop.
+   int group = 2 * id + fixed;
+   m->count[group]++;
+   m->id[m->n] = group;
    m->poses[m->n++] = pose;
 }
+
+void mesh(Models *m, int id, Pose3 pose)
+{
+   submit_mesh(m, id, pose, false);
+}
+
 fw_parts_t grouped(Models *m)
 {
    int n = 0, k = 0;
    Pose3 *poses = fw_alloc_push_struct_array(m->frame, Pose3, m->n);
    Id *owners = m->owners ? fw_alloc_push_struct_array(m->frame, Id, m->n) : NULL;
-   m->batch = fw_alloc_push_struct_array(m->frame, fw_part_batch_t, MODEL_SLOTS);
+   m->batch = fw_alloc_push_struct_array(m->frame, fw_part_batch_t, COUNT(m->count));
    for (int i = 0; i < COUNT(m->count); i++)
       if (m->count[i])
       {
          m->offset[i] = n;
-         m->batch[k++] = (fw_part_batch_t){.part = m->g->model[i], .poses = poses + n,
+         m->batch[k++] = (fw_part_batch_t){.part = m->g->model[i / 2], .poses = poses + n,
+                                           .geometry = (i & 1) ? fw_geometry_static() : fw_geometry_movable(),
                                            .entities = owners ? owners + n : NULL, .count = m->count[i]};
          n += m->count[i];
       }
@@ -297,8 +306,8 @@ static const float *preview_pose(const fw_map_asset_t *map, fw_authored_id_t id)
    return NULL;
 }
 
-// Broad, angled emitters leave moving bands of light on the polished gold.
-// They travel with the marker in the editor and stay lit through a blackout.
+// Spin in local space using the replay clock. The plinth lights stay fixed
+// so highlights travel across the face when the player stands still.
 static void golden_eye(Models *models, Stage *s, const fw_scene_context_t *ctx)
 {
    const App *g = models->g;
@@ -306,10 +315,21 @@ static void golden_eye(Models *models, Stage *s, const fw_scene_context_t *ctx)
    const float *t = preview_pose(ctx->editor_map, g->map->controlIds[CONTROL_EYE]);
    if (t)
       p = (Pose3){v(t[12], t[13], t[14]), v(t[0], t[1], t[2]), v(t[4], t[5], t[6]), v(t[8], t[9], t[10]), {0}};
+   // A downlight stays over the plinth after the prize falls.
+   s->lamp[s->l++] = (fw_light_t){
+       .type = FW_LIGHT_RECT, .position = fw_part_point(p, v(.11f, -.45f, .16f)),
+       .half_right = mul(p.x, .31f), .half_up = mul(p.z, .095f),
+       .color = {1, .83f, .53f}, .intensity = 2.5f, .radius = 1.7f};
    if (g->sim->m.upgrades & EYE_CAPTURED)
       return;
    models->owner = g->sim->control[CONTROL_EYE];
-   mesh(models, GOLD_EYE, p);
+   const unsigned period = 8 * FW_TICK_RATE;
+   float angle = (g->sim->now % period + ctx->alpha) * (2 * PI / period);
+   float c = cosf(angle), sn = sinf(angle);
+   Pose3 eye = p;
+   eye.x = sub(mul(p.x, c), mul(p.z, sn));
+   eye.z = add(mul(p.x, sn), mul(p.z, c));
+   mesh(models, GOLD_EYE, eye);
    models->owner = (Id){0};
    s->lamp[s->l++] = (fw_light_t){
        .type = FW_LIGHT_RECT, .position = fw_part_point(p, v(-.12f, .13f, .36f)),
@@ -319,27 +339,6 @@ static void golden_eye(Models *models, Stage *s, const fw_scene_context_t *ctx)
        .type = FW_LIGHT_RECT, .position = fw_part_point(p, v(.36f, -.035f, .28f)),
        .half_right = mul(add(p.x, mul(p.y, .32f)), -.11f), .half_up = mul(sub(p.y, mul(p.x, .32f)), .38f),
        .color = {1, .64f, .24f}, .intensity = 3.1f, .radius = 3.6f};
-}
-
-// Short-range softboxes keep both the top rail and the back of the
-// slide legible in first person, including during a power cut.
-static void eagle_lights(Stage *s, const fw_view_t *view)
-{
-   if (s->l + 3 > MAX_LIGHTS)
-      return;
-   V eye = view->camera.eye, x = view->right, y = view->up, f = view->forward;
-   s->lamp[s->l++] = (fw_light_t){
-       .type = FW_LIGHT_RECT, .position = add(eye, add(mul(f, .61f), add(mul(x, -.31f), mul(y, .042f)))),
-       .half_right = mul(f, .38f), .half_up = mul(y, .087f),
-       .color = {1, .78f, .41f}, .intensity = 4.3f, .radius = .78f};
-   s->lamp[s->l++] = (fw_light_t){
-       .type = FW_LIGHT_RECT, .position = add(eye, add(mul(f, .78f), mul(y, .013f))),
-       .half_right = mul(x, .37f), .half_up = mul(y, .112f),
-       .color = {1, .68f, .28f}, .intensity = 3.5f, .radius = .8f};
-   s->lamp[s->l++] = (fw_light_t){
-       .type = FW_LIGHT_RECT, .position = add(eye, add(mul(f, .08f), add(mul(x, .099f), mul(y, .023f)))),
-       .half_right = mul(x, -.31f), .half_up = mul(y, .106f),
-       .color = {1, .61f, .22f}, .intensity = 2.3f, .radius = .69f};
 }
 
 void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
@@ -358,7 +357,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    Stage *s = &stage;
    bool lit = lighting_powered(g);
    fw_environment_t *env = fw_alloc_push_struct(f, fw_environment_t);
-   lighting_environment(g, env);
+   fw_environment_t *steady = fw_alloc_push_struct(f, fw_environment_t);
+   lighting_environment(g, env, steady);
    scene->environment = env;
    scene->sun_resolution = 2048;
    scene->local_shadow_resolution = 256;
@@ -394,9 +394,10 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       int id = l->mesh[i];
       models.owner = g->level->fixed[l->meshNode[i]];
       Pose3 pose = basis(l->xyz[i], l->scale[i], l->angle[i]);
-      if (id <= 16)
+      bool sways = id <= 16;
+      if (sways)
          pose.y.x += .071f * sinf(g->sim->time * 1.3f + i);
-      mesh(&models, id, pose);
+      submit_mesh(&models, id, pose, !sways);
    }
    for (int i = 0; i < PROPS; i++)
    {
@@ -431,7 +432,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    float flicker = 1;
    if (lit && !g->lighting.open && m->phase && m->ticks >= 252 && m->ticks < 300)
       flicker = .22f + .78f * noise(m->ticks / 5);
-   fw_light_t sources[LAMP_COUNT];
+   fw_light_t *sources = fw_alloc_push_struct_array(f, fw_light_t, LAMP_COUNT);
    for (int i = 0; i < LAMP_COUNT; i++)
    {
       sources[i] = lighting_source(g, i);
@@ -499,13 +500,6 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
                 .cast_shadows = true};
          }
          bool localView = !timeline && !g->thirdPerson && i == g->input.me;
-         if (p->hp && !p->hold && p->seat != 1 && held(&actor)->type == EAGLE)
-         {
-            if (localView)
-               eagle_lights(s, ctx->view);
-            else
-               lamp(s, add(eye(&actor), mul(look(&actor), .67f)), v(1, .64f, .22f), .72f, .94f);
-         }
          if (localView)
             continue;
          models.owner = g->sim->pawn[i];
@@ -640,11 +634,6 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          int first = s->n;
          if (is_weapon(id))
          {
-            if (id == EAGLE && s->l < MAX_LIGHTS)
-               s->lamp[s->l++] = (fw_light_t){
-                   .type = FW_LIGHT_RECT, .position = add(pos, v(-.21f, .46f, -.23f)),
-                   .half_right = {.43f, 0, -.24f}, .half_up = {.072f, 0, .129f},
-                   .color = {1, .68f, .26f}, .intensity = 4.5f, .radius = 1.45f};
             // Rest weapons on their side, centred on the shared pickup point.
             float length = id == AXE ? .76f : item[id].length;
             Pose3 gun = basis(add(pos, up(id == EAGLE ? -.063f : -.038f)), size3(length), i * 2.4f + .84f);
@@ -676,9 +665,18 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    }
    b[0] = fw_rigid_boxes(art, l->n);
    b[0].entities = owners;
-   b[0].flags |= FW_RIGID_STATIC;
+   b[0].geometry = fw_geometry_static();
    b[1] = fw_rigid_boxes(s->box, s->n);
    b[1].entities = s->owners;
+   scene->probes = g->map->probes;
+   scene->probe_count = g->map->probeCount;
+   if (ctx->editor_map)
+      scene->probes = fw_map_probes(ctx->editor_map, &scene->probe_count);
+   scene->probe_space = g->mapRevision;
+   scene->defer_probe_capture = g->lighting.open && g->lighting.drag;
+   fw_probe_lighting_t *capture = fw_alloc_push_struct(f, fw_probe_lighting_t);
+   *capture = (fw_probe_lighting_t){.environment = steady, .lights = sources, .light_count = LAMP_COUNT};
+   scene->probe_lighting = capture;
    scene->parts = grouped(&models);
    scene->lights = s->lamp;
    scene->light_count = s->l;

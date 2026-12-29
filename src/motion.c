@@ -105,7 +105,12 @@ static Aim weapon(Models *m, Pose3 p, int id, float scale, Reload r, float kick,
    Stock fit = stock[id];
    float length = (id == AXE ? .745f : item[id].length) * scale;
    float reload = r.time, exchange = r.exchange;
-   float bolt = kick * kick + r.rack * ramp(reload, .76f, .827f) * (1 - ramp(reload, .84f, .885f));
+   float pull = r.rack * ramp(reload, .76f, .827f);
+   // The Eagle locks open on the last shot. The hand only pulls it the
+   // remaining distance before release. A tactical reload stays closed.
+   if (id == EAGLE && r.cycle)
+      pull = .9f + .1f * pull;
+   float bolt = fmaxf(kick * kick, pull * (1 - ramp(reload, .84f, .885f)));
    if (id == AXE)
       p = tilt(p, .99 + .39 * lift - sweep * 1.13);
    Pose3 obj = uniform(p, length);

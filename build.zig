@@ -36,6 +36,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "lib/libfieldwork_tls.a",
         "lib/libSDL3.a",
         "include/fieldwork/game.h",
+        "include/fieldwork/geometry_policy.h",
         "include/fieldwork/animator.h",
         "include/fieldwork/ragdoll.h",
         "include/fieldwork/editor_ragdoll.h",
@@ -201,6 +202,7 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: [4]Path, test
     for (game) |obj| m.addObjectFile(obj);
     if (testing) {
         m.addObjectFile(object(b, engine, optimize, "editor", &.{"tests/editor.c"}, true));
+        m.addObjectFile(object(b, engine, optimize, "probes", &.{"tests/probes.c"}, true));
         m.addObjectFile(object(b, engine, optimize, "gtao", &.{"tests/gtao.c"}, true));
         m.addObjectFile(object(b, engine, optimize, "shared", &.{"tests/shared.c"}, true));
         m.addObjectFile(object(b, engine, optimize, "replay", &.{"tests/replay.c"}, true));
@@ -340,6 +342,14 @@ pub fn build(b: *Build) void {
     const verified = gameCode(b, engine, optimize, true);
     const driver = executable(b, engine, optimize, verified, true);
     const installed_driver = b.addInstallArtifact(driver, .{});
+    const probes = b.addSystemCommand(&.{ "python3", "-B", "tests/probes.py" });
+    probes.step.dependOn(install);
+    probes.step.dependOn(&installed_driver.step);
+    probes.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
+    // The preview runs as a live session. Fieldwork enables live F12 in Debug.
+    probes.setEnvironmentVariable("GREN_PROBE_INSPECTOR", if (optimize == .Debug) "1" else "0");
+    if (b.args) |args| probes.addArgs(args);
+    b.step("test-probes", "Verify probe reuse and render matched gold previews").dependOn(&probes.step);
     const bench = b.addSystemCommand(&.{ "python3", "-B", "tests/gtao.py" });
     bench.step.dependOn(install);
     bench.step.dependOn(&installed_driver.step);

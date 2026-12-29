@@ -20,6 +20,12 @@ int main(void)
    fw_game_t *volatile game = NULL;
    if (fw_map_source_hash(NULL))
       return 1;
+   fw_instance_t wall = {0};
+   fw_rigid_batch_t boxes = fw_rigid_boxes(&wall, 1);
+   boxes.geometry = fw_geometry_static();
+   fw_scene_draw_t room = {.rigid = &boxes, .rigid_count = 1};
+   if (!(fw_scene_geometry(&room, FW_GEOMETRY_RIGID, 0).enabled & FW_GEOMETRY_CAPTURE))
+      return 1;
    fw_match_version_t version = {1, 1, 1, 1};
    fw_net_animation_t clock = {0};
    fw_net_animation_tick(&clock, .5f, 1, false);
@@ -51,6 +57,7 @@ int main(void)
 #endif
    if (game)
       return fw_game_add_gameplay_revision(game, 1) && fw_renderer_set_gtao(game->renderer, .6f, .85f) &&
+             fw_renderer_probe_info(game->renderer, 0, &(fw_probe_info_t){0}) &&
              fw_animator_sample(fw_animators(game->entities, NULL, 0), (fw_entity_id_t){0}, (fw_animator_t){0}, NULL).binding &&
              fw_animator_pose(NULL, 1, NULL, NULL) && fw_ragdoll_activate(NULL, NULL, NULL, 0, 0, NULL) &&
              fw_entity_set_name(game->entities, (fw_entity_id_t){0}, "Chair") &&

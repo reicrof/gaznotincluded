@@ -1,6 +1,6 @@
 # One scene geometry contract for Fieldwork
 
-**Status** — Proposed engine design and implementation sequence. Grenville is the first client. New API names and acceptance tests in this plan are proposals. No engine or gameplay behavior has changed.
+**Status** — Implemented in Fieldwork and integrated into Grenville. The design and rollout below record the original baseline and acceptance criteria. Implementation notes and measured results follow at the end.
 
 ## Decision
 
@@ -36,7 +36,7 @@ Use this design rule in review. A new geometry source supplies its data, bounds,
 Keep the four typed arrays as the only submission storage. Each batch or map placement gets a trailing `geometry` member of the same type. A static wall takes one declaration regardless of its source. Changing the mesh requires changing only its typed payload.
 
 ```c
-// Proposed C11 API. All arrays here live in the level or frame arena.
+// C11 SDK example. All arrays here live in the level or frame arena.
 fw_rigid_batch_t *boxes = fw_scene_rigid_batches(scene, ctx->frame, 2);
 boxes[0] = fw_rigid_boxes(walls, wall_count);
 boxes[0].geometry = fw_geometry_static();
@@ -218,3 +218,63 @@ zig build -j4 -Dfieldwork-sdk=../Fieldwork/zig-out/engine test-replay-contract
 **Rollback.** If the visual or performance gate fails, leave the Grenville marker disabled and preserve current gold and direct lighting. The engine feature switch isolates probe sampling and capture. Revert a failing consumer migration independently while keeping the common resolver and its tests. Never ship a Grenville-only capture path.
 
 **Done means** an SDK user can build a mixed room, add a probe in F12, understand why an object appears in each pass, and change that object's representation without reimplementing lighting, selection or surface rules. The engine example and Grenville must demonstrate this using the same API.
+
+## Implementation notes and measurements
+
+Fieldwork now resolves a `fw_geometry_policy_t` for each submitted range. The range index points back into the existing typed arrays. A view keeps the resolved operations and capabilities, and the CPU query `fw_scene_geometry` exposes the same decision outside the renderer. The SDK includes a mixed room example in `draw.h`. The migration guide in `docs/rendering.md` covers legacy flags through ABI 75 and schedules their removal for ABI 76.
+
+Grenville reads two markers from `maps/grenville.glb`. **Northwest gold reflection** is centered at `(-27.65, 1.93, -26.35)` m with half-extents `(3.5, 2.5, 3.5)` m and a 0.65 m fade. **Lodge interior reflection** is centered at `(0, 2.65, 0)` m with half-extents `(20, 3.1, 17)` m and a 1.5 m fade. The roof attenuates the outdoor environment separately from the local lights. The Eagle has no attached light sources. The submitted space has zero map placements. One fixed box batch and six fixed GLB part batches supply the scenery. The eye and both weapon views sample the ordinary PBR reflection path. Moving vegetation, actors and the prize itself stay out of the cube. A replacement level changes `probe_space`.
+
+Open F12 and press F8 for the geometry inspector. Use `[` and `]` to browse ranges, `P` to switch slots, `C` to preview contributors and `T` to read back the faces on demand. To reproduce the comparison with a matching Debug SDK, run the following in Grenville.
+
+```sh
+FW_TEST_OFFSCREEN=1 zig build -j4 -Dfieldwork-sdk=../Fieldwork/zig-out/engine test-probes -- --capture build/probes --benchmark
+```
+
+The capture driver saves nine pairs at matched poses, the six northwest cube faces and the inspector. It stages the prize states so each run uses the same camera path. The normal game tests exercise the capture and pickup rules.
+
+In the two-probe Vulkan run, the percentage of sampled pixels that changed in the comparison region was 66.9% head-on, 39.0% oblique, 99.1% for the drop, 47.7% held, 74.9% reloading, 68.6% in the fade region, 0% outside, 59.8% indoors and 17.2% indoors without power. The check samples every fourth pixel in each direction and counts summed absolute RGB differences above 15. The regions include some surrounding scenery. A separate check on the slide requires brightness to fall by at least half entering the lodge and again on loss of power.
+
+### Capture work
+
+The 256 px and 128 px filtered HDR cubes occupy 4,194,288 and 1,048,560 bytes including mipmaps, just under 5 MiB combined. The northwest source and depth targets require another 4,456,432 bytes during capture. Old and new textures can coexist during replacement. These counts exclude driver overhead, in-flight resources and staging. The northwest refresh issued 25 draws across six faces and uploaded 108,748 bytes of instances. Mipmap generation and roughness filtering add GPU work.
+
+With the normal cache, both slots refresh on frame 0, blackout at frame 630 and restoration at frame 632. Switching between the two unpowered stages preserves the lighting. All 600 measured warm frames require zero capture faces, draws and instance uploads, including camera movement, flicker, wind, the drop, pickup and reload. Forcing the revision to change produces 634 refreshes per slot in 634 frames. The separate image comparison triggers its blackout on frame 240.
+
+### Earlier one-probe Linux baseline
+
+Linux, GeForce RTX 3060 Ti, offscreen Vulkan, 1280 × 720, Debug, worker physics. The baseline used Fieldwork `07b3279` and Grenville `082b474` with the same camera driver. The comparison builds applied the geometry changes while keeping the animation and replay code at that baseline. We ran the four modes in forward order and then in reverse, with 30 warmup frames per run. The table pools 1,200 frames per mode with readback disabled. Values are median / p95 in milliseconds.
+
+| Mode | Frame with GPU synchronization | Main-thread CPU | Wait for GPU idle |
+| --- | ---: | ---: | ---: |
+| Original, no probe | 6.582 / 10.231 | 3.479 / 4.653 | 2.573 / 4.019 |
+| Unified, no probe | 6.436 / 9.459 | 3.444 / 4.620 | 2.591 / 3.559 |
+| Unified, cached probe | 6.615 / 9.731 | 3.576 / 4.609 | 2.613 / 4.231 |
+| Unified, forced refresh | 11.077 / 18.473 | 6.892 / 8.527 | 3.629 / 5.945 |
+
+All four modes issued exactly 52,835 non-shadow draws per 600 measured frames, median 95. Shadow draws fell from 21,655 to 21,391 with fixed depth reuse. The synchronized median increased by 0.18 ms from disabled to cached. A forced refresh every frame added 4.46 ms over the cached median.
+
+Temporary instrumentation used the thread CPU clock and waited for GPU idle after each presentation. The wait measures outstanding work, including scheduling and driver costs. It excludes GPU work that overlapped the CPU. The standard `--benchmark` switch leaves the queue running and reports presentation intervals. One integrated ABI 75 run measured 4.59 / 6.19 ms disabled, 4.72 / 6.50 ms cached and 8.72 / 12.25 ms forced. Concurrent builds and tests affected wall times, especially p95. These runs establish draw counts and the cost of repeated refreshes on this machine. They do not isolate shader compilation or device timestamps, measure process-wide peak memory, or simulate GPU allocation failure.
+
+### Two probes on the MacBook Neo
+
+Apple A18 Pro, AC power, offscreen Metal, ReleaseFast, worker physics. Both the SDK and game used the same optimization level. Each size ran in order disabled, cached, forced, then in reverse. Each row pools 1,200 presentation intervals after 30 warmup frames per run. The path visits the eye, the drop, the first-person gun, the reload and the boundary of the outdoor volume. Cabin and blackout images use the separate capture pass. All modes issued a median 101 non-shadow draws plus 37 shadow draws.
+
+| Size | Mode | Median ms | p95 ms | p99 ms | Frames over 16.67 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1280 × 720 | Disabled | 9.751 | 13.037 | 18.604 | 25 |
+| 1280 × 720 | Cached | 9.952 | 13.283 | 21.015 | 26 |
+| 1280 × 720 | Forced | 24.788 | 29.890 | 34.789 | 1177 |
+| 1920 × 1080 | Disabled | 15.021 | 16.629 | 17.832 | 57 |
+| 1920 × 1080 | Cached | 15.345 | 16.744 | 18.390 | 64 |
+| 1920 × 1080 | Forced | 25.695 | 30.237 | 36.598 | 1200 |
+
+Cached sampling added 0.201 ms and 0.324 ms to the respective medians. 720p leaves more headroom for a 60 Hz target. The forced mode deliberately recaptures all 12 faces every frame to measure sustained refresh work. A real power transition causes a single refresh. The benchmark excludes display synchronization and image readback.
+
+Reproduce with a ReleaseFast SDK. Run once per height.
+
+```sh
+for height in 720 1080; do
+  FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast -Dfieldwork-sdk=../Fieldwork/zig-out/engine test-probes -- --height "$height" --benchmark --runs 2
+done
+```

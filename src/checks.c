@@ -516,7 +516,7 @@ static bool grid_matches(App *g, bool on)
    const PowerGrid *grid = &g->sim->grid;
    const LightSettings *map = &g->lighting.map;
    fw_environment_t sky = {0};
-   lighting_environment(g, &sky);
+   lighting_environment(g, &sky, NULL);
    if (grid->powered != on || sky.ambient.x != (on ? .132f : .018f) * map->ambient[on] ||
        sky.fog_color.z != map->fog[on].z * (on ? 1 : .53f))
       return false;

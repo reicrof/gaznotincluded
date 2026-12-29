@@ -136,7 +136,7 @@ fw_light_t lighting_source(const App *g, int index)
    return source;
 }
 
-void lighting_environment(const App *g, fw_environment_t *env)
+void lighting_environment(const App *g, fw_environment_t *env, fw_environment_t *steady)
 {
    const LightSettings *settings = lighting_current(g);
    if (g->lighting.open || g->lighting.overrideActive)
@@ -153,6 +153,20 @@ void lighting_environment(const App *g, fw_environment_t *env)
       if (fw_environment_get(g->reg, id, &values))
          fw_environment_apply(env, &values.effective, ZERO);
       fw_light_output(g->reg, id, &env->sun);
+   }
+   // The lodge roof shelters the floor out to the porch thresholds. Fade
+   // outdoor radiance at the walls while preserving local lamp highlights.
+   env->interior.center = v(0, 3, 0);
+   env->interior.half_extents = v(20, 3.5f, 17);
+   env->interior.fade = 1.5f;
+   env->interior.outdoor_scale = .46f;
+   // Sample the same grid preset without wind and flicker for the probe faces.
+   if (steady)
+   {
+      *steady = *env;
+      steady->weather_seconds = 0;
+      steady->sun.intensity *= .39f;
+      steady->fog_end = 12 + 39 / fmaxf(1, settings->density);
    }
    float t = g->sim->time, wind = gust(t);
    env->weather_seconds = t;

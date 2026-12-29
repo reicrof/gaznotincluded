@@ -230,7 +230,7 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
              .poses = &poses[n],
              .entities = &ids[n],
              .count = 1,
-             .flags = FW_RIGID_PICK,
+             .geometry = {.enable = FW_GEOMETRY_PICK, .disable = FW_GEOMETRY_VISIBLE},
              .surface_tag = i};
          n++;
       }
@@ -247,7 +247,7 @@ Hit cast(App *g, V o, V d, float range, int targets, int ignore)
              .poses = &poses[n],
              .entities = &ids[n],
              .count = 1,
-             .flags = FW_RIGID_PICK,
+             .geometry = {.enable = FW_GEOMETRY_PICK, .disable = FW_GEOMETRY_VISIBLE},
              .surface_tag = i};
          n++;
       }

@@ -9,7 +9,7 @@ typedef struct
    fw_part_batch_t *batch;
    Pose3 *poses;
    Id owner, *owners;
-   int count[MODEL_SLOTS], offset[MODEL_SLOTS], id[2200];
+   int count[2 * MODEL_SLOTS], offset[2 * MODEL_SLOTS], id[2200];
    int n, capacity;
    const App *g;
    float alpha;

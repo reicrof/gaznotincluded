@@ -80,6 +80,10 @@ static void check_owners(const App *g, const fw_scene_draw_t *scene)
    }
    int scenery = 0;
    bool captured = (s->m.upgrades & EYE_CAPTURED) != 0;
+   REQUIRE(scene->probe_count == 2 && scene->probe_lighting && !scene->map_count);
+   REQUIRE(scene->probes[0].resolution == 256 && scene->probes[1].resolution == 128);
+   REQUIRE(scene->probe_lighting->light_count == LAMP_COUNT);
+   REQUIRE(len(sub(scene->probes[0].center, g->map->controls[CONTROL_EYE])) < .01f);
    unsigned eyes = 0, frames = 0, magazines = 0, slides = 0;
    bool props[PROPS] = {0}, players[MAXP] = {0}, robots[ENEMIES] = {0};
    bool atv = false, gun = false, core = false, drone = false;
@@ -118,10 +122,13 @@ static void check_owners(const App *g, const fw_scene_draw_t *scene)
          {
             REQUIRE(id.value && id.value == s->control[CONTROL_EYE].value);
             REQUIRE(len(sub(batch->poses[j].origin, g->map->controls[CONTROL_EYE])) < .001f);
+            REQUIRE(fabsf(len(batch->poses[j].x) - 1.5f) < .001f);
+            REQUIRE(!(fw_scene_geometry(scene, FW_GEOMETRY_PART, i - 1).enabled & FW_GEOMETRY_CAPTURE));
             ++eyes;
          }
          if (batch && id.value && id.value == s->pool.drops[2].value)
          {
+            REQUIRE(!batch || !(fw_scene_geometry(scene, FW_GEOMETRY_PART, i - 1).enabled & FW_GEOMETRY_CAPTURE));
             frames += batch->part == g->model[GOLD_EAGLE];
             magazines += batch->part == g->model[GOLD_MAGAZINE];
             slides += batch->part == g->model[GOLD_SLIDE];
@@ -214,7 +221,7 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    if (g->opts.characters && g->preview.active)
    {
       fw_editor_ragdoll_terrain_t terrain = g->preview.physics && g->studio ? g->studio->terrain : FW_EDITOR_RAGDOLL_FLAT;
-      REQUIRE(scene->rigid_count == 1 && scene->rigid->flags == FW_RIGID_DRAW);
+      REQUIRE(scene->rigid_count == 1 && (fw_scene_geometry(scene, FW_GEOMETRY_RIGID, 0).enabled & FW_GEOMETRY_VISIBLE));
       const fw_instance_t *floor = scene->rigid->poses;
       bool flat = terrain == FW_EDITOR_RAGDOLL_FLAT;
       REQUIRE(fabsf(floor->center.y + .5f * floor->size.y - (flat ? 0 : -.5f)) < .0001f);
@@ -279,7 +286,9 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
                                 (lighting_powered(g) || !settings->lamps[i].grid)));
       REQUIRE(g->mist && banks == 6 && lamps == (lighting_powered(g) ? 2 : 0));
       REQUIRE(!scene->map_count);
-      REQUIRE(scene->rigid && (scene->rigid[0].flags & FW_RIGID_STATIC));
+      fw_geometry_info_t lodge = fw_scene_geometry(scene, FW_GEOMETRY_RIGID, 0);
+      REQUIRE(lodge.mobility == FW_GEOMETRY_STATIC && (lodge.enabled & FW_GEOMETRY_CAPTURE));
+      REQUIRE(!(fw_scene_geometry(scene, FW_GEOMETRY_RIGID, 1).enabled & FW_GEOMETRY_CAPTURE));
    }
    if (g->opts.characters && panel.open && ++tick % 2 == 0)
       preview_editor(g->game, ctx->view);
@@ -1577,6 +1586,7 @@ bool test_window_capture(fw_game_window_t *window, bool enabled)
    return !enabled && fw_window_capture(window, false);
 }
 
+int check_probes(fw_game_display_t *, const fw_game_config_t *, const fw_game_module_t *, const void *);
 int bench_gtao(fw_game_display_t *, const fw_game_config_t *, const fw_game_module_t *, const void *);
 void shared_test_setup(fw_game_module_t *module);
 void replay_test_setup(fw_game_module_t *module, const char *scenario);
@@ -1585,6 +1595,8 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
    mode = getenv("GREN_EDITOR_TEST");
    const char *replay = getenv("GREN_REPLAY_TEST");
    REQUIRE(getenv("XDG_DATA_HOME") && getenv("FW_TEST_OFFSCREEN"));
+   if (getenv("GREN_PROBES"))
+      return check_probes(display, config, module, launch);
    if (getenv("GREN_GTAO_BENCH"))
       return bench_gtao(display, config, module, launch);
    if (getenv("GREN_SHARED_TEST"))

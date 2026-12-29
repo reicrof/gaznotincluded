@@ -41,7 +41,7 @@ The Blender script generates intermediate art. Always send its output to a stagi
 | `maps/grenville.glb` | Named Fieldwork entities for the lodge surfaces, colliders, scenery, movable props, controls, spawn points, lights and environment. The art converter leaves this file alone. |
 | `assets/grenville.glb` | 59 named rigid parts, including the twelve shop firearms, the axe, moving weapon parts, three pines, scenery, lodge props, the ATV, pickups and four drone components. |
 | `assets/IMN1.glb` | Bevelled, extruded version of `PlayerLogos/IMN1.png` with a thicker IMN pulse, dark inner walls and three 24K gold finishes. The mesh is one unit wide. |
-| `assets/desert_eagle.glb` | Adapted from [Rafael’s Rigged Deagle Gun](https://poly.pizza/m/VfYq08LCGm) (CC0 1.0). Reworked slide, barrel, grip panels and magazine, with the same gold finishes as the eye. |
+| `assets/desert_eagle.glb` | Original Grenville model with a fixed barrel rib, exposed chamber, bevelled slide, black grip panels and the eye’s gold finishes. The [reload compilation](https://www.youtube.com/watch?v=d96arQkDohE&t=14s) supplied visual references for the profile and action. |
 | `assets/actor00.glb` through `actor09.glb` | Ten survivor meshes from Polygon Generic and Polygon Shops, head attachments, original skin weights and retargeted female or male animation clips. Their order matches the wardrobe. |
 | `assets/actor10.glb` | Ground robot mesh and the common 50-joint rig. The game adds attack poses, the visor, armor and weapons. The flying drone keeps its rigid rotors. |
 | `assets/arms.glb` | The first-person arm mesh from `Character_FPSHands_01` with separately articulated glove fingers, 62 joints, a winter coat and 31 clips. |

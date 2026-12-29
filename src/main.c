@@ -558,7 +558,9 @@ int main(int argc, char **argv)
                                 FW_PIPELINE_TONEMAP | FW_PIPELINE_BLOOM_DOWN | FW_PIPELINE_BLOOM_UP |
                                 FW_PIPELINE_PARTICLES | FW_PIPELINE_DECALS | FW_PIPELINE_DECAL_LIGHT |
                                 FW_PIPELINE_LOCAL_SHADOWS | FW_PIPELINE_VOLUME_UNIFORM | FW_PIPELINE_VOLUME_PLUME |
-                                FW_PIPELINE_VOLUME_SHAFT | FW_PIPELINE_VOLUME_UPSAMPLE | FW_PIPELINE_GTAO},
+                                FW_PIPELINE_VOLUME_SHAFT | FW_PIPELINE_VOLUME_UPSAMPLE | FW_PIPELINE_GTAO |
+                                FW_PIPELINE_PROBE_SCENE | FW_PIPELINE_PROBE_MAP | FW_PIPELINE_PROBE_PARTS |
+                                FW_PIPELINE_PROBE_SKINNED | FW_PIPELINE_PROBE_FILTER},
        .title = o.shared ? "Grenville - Shared Playtest" : "Gaz Not Included",
        .ui_artwork = {"assets/supply.r8", 1024, 896},
        .width = 1280,

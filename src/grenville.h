@@ -287,6 +287,8 @@ typedef struct
    V spawn[MAXP];
    fw_authored_id_t propIds[PROPS];
    fw_part_pose_t eyePose;
+   fw_reflection_probe_t probes[FW_MAX_REFLECTION_PROBES];
+   unsigned probeCount;
    V controls[CONTROL_COUNT];
    fw_authored_id_t controlIds[CONTROL_COUNT];
    fw_interaction_t actions[CONTROL_COUNT][FW_INTERACTION_SLOTS];
@@ -740,7 +742,7 @@ bool fire_round(App *g, Round value);
 bool grid_bind(App *g);
 void grid_sync(App *g);
 void grid_set_stage(App *g, int stage);
-void lighting_environment(const App *g, fw_environment_t *env);
+void lighting_environment(const App *g, fw_environment_t *env, fw_environment_t *steady);
 fw_light_t lighting_source(const App *g, int index);
 fw_light_t lighting_lamp(const App *g, int index, fw_light_t source, float flicker);
 void lighting_glass(fw_instance_t *glass, const fw_light_t *source, bool powered);

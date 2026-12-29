@@ -403,7 +403,7 @@ bool network(App *g)
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
    fw_net_config_t cfg = {
-       .protocol = 0x474e4912,
+       .protocol = 0x474e4913,
        .capacity = MAXP - 1,
        .roots = o->roots ? o->roots : "assets/network/directory.pem",
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
@@ -1416,7 +1416,7 @@ static bool check_wire(App *g)
          return false;                                                              \
       }                                                                             \
    } while (0)
-   Match m = {.run = 7, .ticks = 91, .phase = WAVE, .wave = 5, .waves = 5, .count = MAXP};
+   Match m = {.run = 7, .phase = PREP, .waves = 5, .count = MAXP};
    for (int i = 0; i < MAXP; i++)
    {
       Player *p = &m.player[i];
@@ -1433,6 +1433,15 @@ static bool check_wire(App *g)
       for (int k = 0; k < 5; k++)
          p->gear[k] = equip(k + 1);
    }
+   // Loading carries the wider participant masks before any enemies spawn.
+   fw_match_load_t load = {.map = g->mapRevision, .run = m.run,
+                           .required = (1u << MAXP) - 1, .loaded = 1, .remaining_ticks = FW_TICK_RATE};
+   fw_net_message_t msg = {.tick = 100};
+   size_t base = pack_frame(&m, 1, 0, false, NULL, msg.data);
+   VERIFY(base && pack_frame(&m, 1, 0, false, &load, msg.data) == base + FW_MATCH_LOAD_BYTES);
+   m.phase = WAVE;
+   m.ticks = 91;
+   m.wave = 5;
    for (int i = 0; i < ENEMIES; i++)
       m.enemy[i] = (Robot){.hp = 3, .kind = DRONE, .rest = 1.32f, .target = MAXP - 1, .pos = {36, .9, -36}};
    for (int i = 0; i < PROPS; i++)
@@ -1455,7 +1464,6 @@ static bool check_wire(App *g)
    m.player[4].gear[0] = (Gear){.type = BENELLI, .ammo = 2, .shells = 7};
    m.player[4].load = .007f;
    // Late join during an outage. The host supplies the original edge tick.
-   fw_net_message_t msg = {.tick = 100};
    m.shotPages = 255;
    m.power = POWER_BREAKER;
    m.powerTick = m.ticks + 1;

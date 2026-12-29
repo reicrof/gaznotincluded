@@ -537,6 +537,9 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
 {
    if (!map->nodes)
       map->nodes = fw_alloc_push_struct_array(fw_map_file_arena(file), LodgeNode, LODGE_NODES + 1);
+   const fw_reflection_probe_t *probes = fw_map_probes(fw_map_file_asset(file), &map->probeCount);
+   if (map->probeCount)
+      memcpy(map->probes, probes, sizeof(*probes) * map->probeCount);
    fw_map_node_t roots[GROUPS] = {0}, root;
    bool spawn[MAXP] = {0}, control[CONTROL_COUNT] = {0};
    for (int i = 0; i < LAMP_COUNT; ++i)

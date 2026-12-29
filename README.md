@@ -274,11 +274,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v14.bin` | F5 and F6 solo save slot |
-| `solo-v14.replay`, `host-v11.replay` | Last completed manual recordings |
+| `quicksave-v15.bin` | F5 and F6 solo save slot |
+| `solo-v15.replay`, `host-v12.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v14-*.fwm`, `host-v11-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
+| `solo-v15-*.fwm`, `host-v12-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The new paths leave previous saves and private recordings untouched. Older compatible visual matches can still be opened by path. An F12 map publication changes the map fingerprint. A visual match also needs a compatible game release, lodge and generated schema. The legacy reader handles match releases 1–8.
@@ -291,17 +291,40 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v11.replay
+./grenville --headless --host-replay /path/to/host-v12.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v14-000.fwm
-./grenville --review /path/to/host-v11-000.fwm
+./grenville --review /path/to/solo-v15-000.fwm
+./grenville --review /path/to/host-v12-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.
 
 The host resolves Use with the aim in the ordered command. A guest opens supplies only after receiving the host's reply for this run. Push and throw share a binding. If the ATV moves out of reach before the host receives a shove, that press is cancelled. Throwing requires a fresh press.
 
-Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4912`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
+Co-op still sends each guest a tailored snapshot every three ticks. All peers need protocol `0x474e4913`. Fieldwork assigns session player IDs and reliably shares the roster. Match cameras follow recorded player IDs and favorite stars identify the reviewer even while watching another player. Furniture, loot, areas and in-flight rounds travel on separate pages. A reconnect retains the original seat while a new occupant gets a fresh generation. Local quickload and playback stay disabled in a live room.
+
+## Gold reflections
+
+The 1.5 m gold eye turns once every eight seconds above the northwest plinth. Its rotation follows the simulation clock, including pauses and replay seeks. Capturing it drops the Desert Eagle and leaves a downlight at the plinth. The weapon gets its highlights from the scene wherever you take it. The roof reduces daylight and sky reflections in the cabin, while the lamps still glint on the slide.
+
+The map has two independent reflection markers. Select them in F12 to adjust the volumes.
+
+| Marker | Half-extents in metres | Fade | Face size |
+| --- | --- | --- | --- |
+| Northwest gold reflection | 3.5 × 2.5 × 3.5 | 0.65 m | 256 px |
+| Lodge interior reflection | 20 × 3.1 × 17 | 1.5 m | 128 px |
+
+Move the northwest marker with the eye if you relocate the prize. The cubes capture the fixed scenery and sky. Moving actors, the prize, muzzle flashes and swaying trees stay out of the captures. Outside the boxes the weapon fades back to the environment. Both cubes use a steady version of the active power preset. An outage or restoration refreshes them once. Normal weather, camera motion and weapon animation reuse them.
+
+Compare `render reflections off` and `render reflections on` at the same camera position. In F12 press **F8** to inspect the geometry, **[** and **]** to browse ranges, **P** to change probes, **C** to preview fixed contributors and **T** to read the six faces. Readback can briefly pause rendering.
+
+Run the offscreen comparison using a matching Fieldwork SDK.
+
+```sh
+FW_TEST_OFFSCREEN=1 zig build -j4 -Dfieldwork-sdk=../Fieldwork/zig-out/engine test-probes -- --capture build/probes --benchmark
+```
+
+This saves nine paired 720p views and the northwest cube faces. Debug builds also check and save the F12 inspector, which requires live development shortcuts. The test checks rotation, empty reload travel and the change in slide brightness between outdoors, the cabin and a power cut. The benchmark separately samples 600 warm frames per mode with readback disabled. Add `--height 1080 --runs 2` to time two 1080p runs in opposite order. Without arguments, `test-probes` checks normal cache reuse and power transitions. See the [scene geometry implementation notes](FIELDWORK_SCENE_GEOMETRY_PLAN.md#implementation-notes-and-measurements).
 
 ## Ambient occlusion
 
@@ -335,7 +358,7 @@ FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast bench-gtao -- --height 
 
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 74 with the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 75 with scene geometry, the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
 
 With an extracted SDK, run `zig build -j4 -Dfieldwork-sdk=/path/to/engine`. The game, its shaders, the analyzer and `package` use the installed SDK. Shared F12 tests need the separate server tools.
 
