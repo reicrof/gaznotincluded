@@ -68,7 +68,7 @@ bool recording_config(Launch *o, fw_game_config_t *c)
          return false;
       strcpy(o->history, o->base);
    }
-   else if (!fw_game_preferences_path("Grenville", "GazNotIncluded", local ? "solo-v17" : "host-v14",
+   else if (!fw_game_preferences_path("Grenville", "GazNotIncluded", local ? "solo-v18" : "host-v15",
                                       o->history, sizeof o->history - 90))
       return false;
    if (o->host || o->review)
@@ -91,13 +91,13 @@ bool recording_config(Launch *o, fw_game_config_t *c)
    }
    if (local)
    {
-      if (!fw_game_preferences_path("Grenville", "GazNotIncluded", "quicksave-v17.bin", o->slot, sizeof o->slot))
+      if (!fw_game_preferences_path("Grenville", "GazNotIncluded", "quicksave-v18.bin", o->slot, sizeof o->slot))
          return false;
-      c->checkpoint = (fw_game_checkpoint_t){.tag = "grenville-solo-v17", .app = "GazNotIncluded", .path = o->slot};
+      c->checkpoint = (fw_game_checkpoint_t){.tag = "grenville-solo-v18", .app = "GazNotIncluded", .path = o->slot};
    }
    c->recording = (fw_game_recording_t){
        .source = local ? FW_RECORD_LOCAL : o->host ? FW_RECORD_AUTHORITY : FW_RECORD_VIEWER,
-       .tag = !o->managed ? NULL : local ? "grenville-solo-v17" : "grenville-host-v14", .path = o->history,
+       .tag = !o->managed ? NULL : local ? "grenville-solo-v18" : "grenville-host-v15", .path = o->history,
        .memory_limit = 128u << 20, .history_seconds = 300, .checkpoint_seconds = 30, .reports = 5,
        .automatic = !o->noHistory && (o->host || (local && option("history.txt", true))),
        .allow_input = gameplay_input};

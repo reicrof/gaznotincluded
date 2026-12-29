@@ -98,7 +98,6 @@ static void activate(fw_game_t *game, const fw_game_map_t *map)
    g->connected = false;
    g->menuInput = g->startWhenReady = false;
    g->ttl = g->sim->teleports = 0;
-   reset_cues(g);
    if (g->guest)
       go(g, ROOM);
    else

@@ -204,13 +204,13 @@ void ground_contacts(App *g)
    }
 }
 
-void ground_spray(App *g, unsigned age)
+void ground_spray(App *g)
 {
    const Simulation *s = g->sim;
-   if (!playing(g) || age > FW_TICKS_MS(1600) || age > s->m.ticks || !g->level->lodge.coverNode)
+   if (!playing(g) || !g->level->lodge.coverNode)
       return;
    const fw_surface_history_t *h = &g->level->tracks.marks;
-   unsigned tick = s->m.ticks - age;
+   unsigned tick = s->m.ticks;
    unsigned seen = g->guest ? g->mp.spraySerial : 0;
    const fw_surface_patch_t *p = &g->level->lodge.cover;
    for (unsigned i = 0; i < FW_SURFACE_MARKS && i < h->serial; i++)
@@ -244,7 +244,7 @@ void ground_spray(App *g, unsigned age)
             break;
          case TREAD:
          case BODY_DRAG:
-            // Keep the tire stream sparse and reproducible on seek.
+            // Keep the tire stream sparse.
             if (m->brush == TREAD && (serial - 1 + m->tick) % 3)
                continue;
             kind = FW_SURFACE_SPRAY_TRAIL;
@@ -264,7 +264,7 @@ void ground_spray(App *g, unsigned age)
       V travel = (m->ax != m->bx || m->az != m->bz) ? v(m->bx - m->ax, 0, m->bz - m->az)
                                                    : forward(m->yaw * (2 * PI / 256));
       V at = add(p->center, v(m->bx / 128.f, 0, m->bz / 128.f));
-      fw_surface_spray(g->reviewLevel ? g->reviewLevel : g->game->level, p, at, (fw_surface_spray_t){
+      fw_surface_spray(g->game->level, p, at, (fw_surface_spray_t){
           .kind = kind, .seed = m->tick * 7891u + serial, .travel = travel,
           .fleck = p->preset == FW_SURFACE_SNOW ? 8 : 5, .cloud = 5, .cloud_count = 2});
    }

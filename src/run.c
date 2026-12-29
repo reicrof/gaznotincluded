@@ -173,7 +173,7 @@ bool build_round(App *g, fw_alloc_t *level)
 static void publish_round(App *g)
 {
    Match *m = &g->sim->m;
-   reset_cues(g);
+   memset(g->sim->cameras, 0, sizeof g->sim->cameras);
    fw_game_match_begin(g->game, match_version(g));
    mark_objective(g);
    for (int i = 0; i < MAXP; ++i)

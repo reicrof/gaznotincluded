@@ -19,9 +19,9 @@ static void visual(App *g, uint32_t id, V at, fw_effect_params_t params)
 {
    if (!g->game)
       return;
-   // Old recordings and isolated asset tests have pools but no live tick.
-   if (g->reviewLevel || !g->game->engine)
-      fw_effect_burst(g->reviewLevel ? g->reviewLevel : g->game->level, fw_generated_effects, id, at, params);
+   // Standalone asset fixtures have pools but no live game runtime.
+   if (!g->game->engine)
+      fw_effect_burst(g->game->level, fw_generated_effects, id, at, params);
    else
       fw_effect_emit_ex(g->game, id, at, params);
 }
@@ -183,7 +183,7 @@ void visuals_tick(App *g)
    g->sim->seenDeposits = m->deposits;
    g->sim->seenRun = g->sim->m.run;
    hands_tick(g, same);
-   ambient_tick(g, 0);
+   ambient_tick(g);
 }
 
 // Static lodge sources share one stateless sampler on live ticks and seeks.
@@ -229,18 +229,13 @@ fw_effect_catalog_t gren_effects(void)
    return catalog;
 }
 
-// Emit one fixed tick. On a seek, only include sources already active
-// at that tick, so a fresh smoke grenade never starts fully developed.
-void ambient_tick(App *g, unsigned age)
+// Emit once per fixed tick. Fieldwork retains admitted bursts after their
+// gameplay source expires and restores them directly during review.
+void ambient_tick(App *g)
 {
-   ground_spray(g, age);
+   ground_spray(g);
    const Match *m = &g->sim->m;
-   bool powered = g->sim->grid.powered;
-   if (age && (age > m->ticks || m->ticks - age < OUTAGE_TICK))
-      powered = true;
-   else if (age && m->ticks - age < m->powerTick)
-      powered = !powered;
-   if (powered && g->sim->now % 12 == 0)
+   if (g->sim->grid.powered && g->sim->now % 12 == 0)
       for (int j = -1; j <= 1; j++)
       {
          emit_at(g, FX_GREN_DUST, v(0, 2.88, j * 8.8), (fw_effect_params_t){0});
@@ -248,15 +243,9 @@ void ambient_tick(App *g, unsigned age)
    for (int i = 0; i < FIELDS; i++)
    {
       const Field *f = m->area + i;
-      const FieldTail *tail = g->sim->tails + i;
       V at = f->pos;
       int type = f->type;
-      if (age && tail->type && age > m->ticks - tail->ended)
-      {
-         at = tail->pos;
-         type = tail->type;
-      }
-      else if (!type || (age && age >= roundf(((type == FIRE ? 8 : 10) - f->time) * FW_TICK_RATE)))
+      if (!type)
          continue;
       if (type == FIRE && (g->sim->now + i + 2) % 3 == 0)
       {
@@ -269,5 +258,5 @@ void ambient_tick(App *g, unsigned age)
          emit_at(g, FX_GREN_SMOKE, add(at, up(.64)), (fw_effect_params_t){0});
    }
    if (g->game)
-      fw_effect_ambient_tick(g->reviewLevel ? g->reviewLevel : g->game->level, gren_effects(), g->sim->now);
+      fw_effect_ambient_tick(g->game->level, gren_effects(), g->sim->now);
 }

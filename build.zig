@@ -425,8 +425,6 @@ pub fn build(b: *Build) void {
     smoke.addFileArg(engine.world.report);
     smoke.addArgs(&.{ "--report", b.getInstallPath(.prefix, "world-test.json"), "--case", "world" });
     smoke.addArtifactArg(contract_exe);
-    const replay_fixture = b.pathFromRoot("tests/fixtures/solo-v10.fwm");
-    smoke.setEnvironmentVariable("GRENVILLE_REPLAY_FIXTURE", replay_fixture);
     b.step("test-world", "Check relocation, schema and retained history").dependOn(&smoke.step);
     const contract = b.addSystemCommand(&.{ "python3", "-B" });
     contract.addFileArg(engine.sdk.path(b, "tools/replay_contract.py"));
@@ -438,7 +436,6 @@ pub fn build(b: *Build) void {
     }
     contract.addArgs(&.{ "--report", b.getInstallPath(.prefix, "replay-contract.json"), "--case", "world" });
     contract.addArtifactArg(contract_exe);
-    contract.setEnvironmentVariable("GRENVILLE_REPLAY_FIXTURE", replay_fixture);
     contract.addArgs(&.{ "--case", "solo" });
     contract.addFileArg(b.path("tests/replay.py"));
     contract.addArgs(&.{ "--case", "hosted" });

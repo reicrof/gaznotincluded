@@ -318,17 +318,8 @@ static bool effect_checks(fw_alloc_t *frame)
    fw_match_sample_t sample = {0};
    gren_match_sample(&game, &sample);
    Simulation recorded;
-   unsigned found = 0;
-   if (sample.world_bytes > FW_SHARED_BYTES && fw_shared_decode(&recorded, sample.world, FW_SHARED_BYTES))
-      for (unsigned i = 0; i < recorded.nextCue; ++i)
-      {
-         const Effect *e = &recorded.cues[i].effect;
-         if ((unsigned)e->kind == found && e->a.x == at.x && e->b.y == 1)
-            ++found;
-      }
-   reset_cues(host);
-   bool ok = found == FX_COUNT && !host->sim->nextCue;
-   return ok;
+   return sample.world_bytes > FW_SHARED_BYTES && fw_shared_decode(&recorded, sample.world, FW_SHARED_BYTES) &&
+          recorded.nextFx == FX_COUNT - 1 && !memcmp(recorded.fx, host->sim->fx, sizeof recorded.fx);
 }
 
 // Walk the gameplay clock, including the non-integral 60 Hz durations.
@@ -336,25 +327,11 @@ static bool effect_checks(fw_alloc_t *frame)
 static void sound_checks(App *g)
 {
    fw_alloc_t *frame = g->game->frame;
-   // Check the host's recorded contacts without requiring an audio device.
+   // Check the generated world without requiring an audio device.
    App *host = test_app(frame);
    CHECK(host);
-   Gait *stride = host->sim->gait;
-   self(host)->in = self(host)->hp = 1;
-   static const int land[] = {S_LAND_WOOD, S_LAND_WOOD_B, S_LAND_SNOW, S_LAND_SNOW_B};
-   for (int i = 0; i < COUNT(land); i++)
-   {
-      self(host)->pos = v(0, 1, i < 2 ? 0 : 26);
-      *stride = (Gait){.landing = .24f, .weight = 1, .stride = PI};
-      movement_sound(host, host);
-      CHECK(host->sim->nextCue == (unsigned)i + 1 && host->sim->cues[i].effect.sound == land[i]);
-      stride->stride = 0;
-      stride->landing -= DT;
-      movement_sound(host, host);
-      CHECK(host->sim->nextCue == (unsigned)i + 1);
-   }
-   // Fill every actor, item and fall slot, then wrap the sound ring.
-   // All active falls and the newest cues must reach the decoded record.
+   // Fill every actor, item and fall slot. The current generated world
+   // must retain them without any parallel game-side sound history.
    Match *m = &host->sim->m;
    for (int i = 0; i < MAXP; ++i)
       m->player[i].in = 1;
@@ -366,14 +343,11 @@ static void sound_checks(App *g)
       m->area[i].type = 1;
    for (int i = 0; i < FALLS; ++i)
       host->sim->falls[i] = (RobotFall){.serial = i + 2, .slot = ENEMIES - 1, .kind = DRONE - 1};
-   for (int i = 0; i < CUE_HISTORY; ++i)
-      record_sound(host, S_M1911, v(i, 0, 0));
    fw_match_sample_t sample = {0};
    gren_match_sample(&(fw_game_t){.state = host}, &sample);
    Simulation *decoded = fw_alloc_push_struct(g->game->frame, Simulation);
    CHECK(sample.world_bytes > FW_SHARED_BYTES && fw_shared_decode(decoded, sample.world, FW_SHARED_BYTES));
    CHECK(sample.count == MAXP);
-   CHECK(decoded->cues[(decoded->nextCue - 1) % CUE_HISTORY].effect.a.x == CUE_HISTORY - 1);
    for (int i = 0; i < FALLS; ++i)
       CHECK(decoded->falls[i].serial == (unsigned)i + 2);
    bool used[SOUNDS] = {0};
@@ -1078,22 +1052,18 @@ static void eye_checks(App *g)
    CHECK(!buy(g, p, EAGLE));
    m->debug = original.debug;
    g->sim->cmd[0] = (Cmd){.actions = USE};
-   unsigned cues = g->sim->nextCue;
    // A full loot pool must leave the eye available for the next press.
    for (int j = 0; j < DROPS; j++)
       m->loot[j].gear = equip(CORE);
    interact(g, 0);
    CHECK(!(m->upgrades & EYE_CAPTURED) && p->action == ACT_CAPTURE);
-   CHECK(!fw_interaction_read(g->reg, owner, 0)->fired && g->sim->nextCue == cues);
+   CHECK(!fw_interaction_read(g->reg, owner, 0)->fired);
    memcpy(m->loot, original.loot, sizeof m->loot);
    interact(g, 0);
    Drop *d = m->loot;
    CHECK((m->upgrades & EYE_CAPTURED) && d->gear.type == EAGLE && d->vel.y == .65f);
    CHECK(!d->armed && d->owner == 255 && len(sub(d->pos, at)) < .001f);
    CHECK(fw_interaction_read(g->reg, owner, 0)->fired);
-   // Live cues use reflected effects; the offscreen editor fixture checks
-   // the sound IDs and exact emission counts. Legacy history stays empty.
-   CHECK(g->sim->nextCue == cues);
    for (int i = 0; i < 2 * FW_TICK_RATE; i++)
       projectiles(g);
    CHECK(d->pos.y > .29f && d->pos.y < .43f);
@@ -1146,14 +1116,12 @@ static void inventory_checks(App *g)
    mate->pos = v(3, .9, -21.5);
    aim(mate, g->map->controls[CONTROL_GENERATOR]);
    c[1].actions = USE;
-   unsigned before = g->sim->nextCue;
    interact(g, 1);
-   CHECK(mate->action != ACT_GEN && m->power == POWER_BREAKER && !m->balance && g->sim->nextCue == before);
+   CHECK(mate->action != ACT_GEN && m->power == POWER_BREAKER && !m->balance);
    interact(g, 0);
    CHECK(m->power == POWER_GENERATOR && !g->sim->grid.powered);
    power = fw_flow_channel(g->reg, owner, POWER_CHANNEL);
    CHECK(power->last_route == g->map->graphs[CONTROL_BREAKER]->route && power->by.value == g->sim->pawn[0].value);
-   CHECK(g->sim->nextCue == before);
    interact(g, 0);
    interact(g, 1);
    CHECK(m->power == POWER_RESTORED && m->balance == 2 && g->sim->grid.powered);
@@ -1165,7 +1133,7 @@ static void inventory_checks(App *g)
    CHECK(fw_flow_event_path(g->reg, owner, POWER_CHANNEL, g->map->graphs[CONTROL_GENERATOR]->route, &by) &&
          by.value == g->sim->pawn[1].value);
    interact(g, 1);
-   CHECK(mate->action != ACT_GEN && m->balance == 2 && g->sim->nextCue == before);
+   CHECK(mate->action != ACT_GEN && m->balance == 2);
    c[1].actions = 0;
    p->pos = v(3.45, .9, -1);
    aim(p, g->map->controls[CONTROL_STORE]);

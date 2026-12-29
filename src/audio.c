@@ -157,6 +157,14 @@ void mix_scene(App *g, App *scene, fw_camera_t c)
    landscape_sound(g, scene, c.eye);
 }
 
+bool record_sound(App *g, int sound, V at)
+{
+   if (g->guest || g->reviewLevel || !g->game || !g->game->engine)
+      return false;
+   uint32_t id = one_shot_id(sound);
+   return id && fw_sound_emit(g->game, id, at);
+}
+
 void sound(App *g)
 {
    mix_scene(g, g, camera(g->game, 1));

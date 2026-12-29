@@ -959,6 +959,28 @@ static void collectible_update(fw_game_t *game, bool paused)
       REQUIRE(lastSound == one_shot_id(S_HEAL));
       puts("Independent F12 collectibles, one-shot dispatch, authored power reward and cues passed");
    }
+   // A headless producer must admit landing sounds to Fieldwork without
+   // retaining a second sound history in Simulation.
+   App *host = test_app(game->frame);
+   REQUIRE(host);
+   host->game = game;
+   host->opts.headless = true;
+   Gait *stride = host->sim->gait;
+   self(host)->in = self(host)->hp = 1;
+   static const int land[] = {S_LAND_WOOD, S_LAND_WOOD_B, S_LAND_SNOW, S_LAND_SNOW_B};
+   cues = emittedSounds;
+   for (int i = 0; i < COUNT(land); ++i)
+   {
+      self(host)->pos = v(0, 1, i < 2 ? 0 : 26);
+      *stride = (Gait){.landing = .24f, .weight = 1, .stride = PI};
+      movement_sound(host, host);
+      REQUIRE(emittedSounds == cues + (unsigned)i + 1 && lastSound == one_shot_id(land[i]));
+      stride->stride = 0;
+      stride->landing -= DT;
+      movement_sound(host, host);
+      REQUIRE(emittedSounds == cues + (unsigned)i + 1);
+   }
+   puts("Headless landing sounds use the reflected Fieldwork stream");
    fw_game_exit(game, 0);
 }
 

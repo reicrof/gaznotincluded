@@ -465,7 +465,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    else if (stage == 8)
    {
       REQUIRE(viewer.paused && viewer.frame->tick == shot && viewer.frame->effect_bytes > FW_MATCH_EFFECT_HEADER);
-      REQUIRE(viewer.effects && !scene->sim->nextCue);
+      REQUIRE(viewer.effects);
       REQUIRE(fw_particles_count_at(viewer.effects, scene->sim->effectTick, scene->sim->fx[0].b) == 9);
       REQUIRE(fw_decals_count(viewer.effects) >= 2);
       REQUIRE(shotSound == sound_id(scene->sim->fx[0].sound) && !fw_game_effect_playback(game, shotSound));
@@ -490,7 +490,7 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
 }
 
 // Play consecutive rounds on the same display, with and without a listener.
-static void compare_effects(App *g, fw_match_view_t view);
+static void compare_world(App *g, fw_match_view_t view);
 
 static void match_results(App *g)
 {
@@ -548,7 +548,7 @@ static void match_results(App *g)
       REQUIRE(match->id != previous);
       previous = match->id;
       if (solo && m->run == 1)
-         compare_effects(g, vwr);
+         compare_world(g, vwr);
       REQUIRE(fw_game_match_add_favorite(game, match->first));
       if (m->run == 3)
          key(game, FW_KEY_TAB, true);
@@ -730,102 +730,7 @@ static fw_replay_observation_t submissions(App *app, fw_alloc_t *level, const fw
    return sample;
 }
 
-// Minimal pose-era frames for the same viewer entry point as a real file.
-// Release 4 adds per-camera hands and body records to the older pose layout.
-static void legacy_frames(App *g, fw_match_view_t view)
-{
-   // File offsets from the pose-era releases, independent of today's pools.
-   enum { bike = 51, drops = 96, fields = 224, hands = 248, body = 258,
-          falls = 272, cues = 41232, impacts_base = 42256 };
-   fw_match_pose_t poses[6] = {
-       {.id = CREW, .flags = FW_MATCH_PLAYER, .attributes = {3, PISTOL}},
-       {.id = bike, .generation = 1, .score = 121, .attributes = {0, 121, WAVE | 1u << 16}},
-       {.id = hands, .pitch = .125f}, {.id = body, .eye_height = 3}};
-   fw_match_info_t info = *view.info;
-   fw_match_frame_t sample = {.tick = 121, .poses = poses};
-   view.info = &info;
-   view.frame = &sample;
-   view.mode = FW_MATCH_EYES;
-   view.target = CREW;
-   view.marker_count = 0;
-   view.paused = true;
-   info.version.schema = 1;
-   for (int release = 1; release <= 4; release++)
-   {
-      info.id++;
-      info.version.release = release;
-      sample.pose_count = release < 4 ? 2 : 4;
-      fw_match_scene_t scene = {0};
-      REQUIRE(match_render().prepare(g->game, &view, &scene));
-      App *viewer = g->matchScene;
-      REQUIRE(viewer->sim->m.ticks == 121 && self(viewer)->in && held(self(viewer))->type == PISTOL);
-      REQUIRE(release < 4 || viewer->sim->view.drawTime == .125f);
-   }
-   info.id++;
-   info.version.release = 7;
-   sample.pose_count = 6;
-   poses[4] = (fw_match_pose_t){.id = drops, .position = {1, 2, 3}, .score = PISTOL};
-   poses[5] = (fw_match_pose_t){.id = fields, .yaw = 5, .score = 120, .attributes = {0, FIRE, SMOKE}};
-   fw_match_scene_t packed = {0};
-   REQUIRE(match_render().prepare(g->game, &view, &packed));
-   REQUIRE(g->matchScene->sim->m.loot[0].gear.type == PISTOL && g->matchScene->sim->m.loot[0].pos.z == 3);
-   REQUIRE(g->matchScene->sim->m.area[0].type == FIRE && g->matchScene->sim->tails[0].type == SMOKE &&
-           g->matchScene->sim->tails[0].pos.x == 5);
-   info.id++;
-   info.version.release = 8;
-   sample.pose_count = 5;
-   poses[4] = (fw_match_pose_t){.id = impacts_base,
-       .generation = 3, .score = 120, .attributes = {FALL_BLAST}, .eye_height = 2};
-   fw_match_scene_t impacts = {0};
-   REQUIRE(match_render().prepare(g->game, &view, &impacts));
-   const FallImpact *impact = g->matchScene->sim->impacts;
-   REQUIRE(impact->serial == 3 && impact->kind == FALL_BLAST && impact->tick == 120 && impact->radius == 2);
-   // A corrupt late row must not replace the last valid scene, change the
-   // power grid, or discard its camera and fall history.
-   uint64_t previous = g->matchScene->reviewId;
-   bool powered = g->matchScene->sim->grid.powered;
-   info.id++;
-   poses[1].score = 122;
-   poses[1].attributes[2] = WAVE | POWER_BREAKER << 4 | 7u << 16;
-   poses[4].eye_height = 1000;
-   REQUIRE(!match_render().prepare(g->game, &view, &impacts));
-   REQUIRE(g->matchScene->reviewId == previous && g->matchScene->sim->m.ticks == 121 &&
-           g->matchScene->sim->m.count == 1 && g->matchScene->level->lodge.doors == 2 &&
-           g->matchScene->sim->grid.powered == powered && impact->serial == 3);
-   poses[1].score = 121;
-   poses[1].attributes[2] = WAVE | 1u << 16;
-   info.id++;
-   poses[1].attributes[1] = 0;
-   info.version.release = 3;
-   sample.pose_count = 3;
-   poses[2] = (fw_match_pose_t){.id = hands, .generation = 1, .score = 121, .attributes = {S_BUY}};
-   fw_match_scene_t audio = {0};
-   REQUIRE(match_render().prepare(g->game, &view, &audio));
-   for (unsigned release = 3; release <= 6; ++release)
-   {
-      unsigned slots = release == 4 ? 64 : 128;
-      unsigned id = release == 3 ? hands : falls + 2 * (slots * 40 - 1);
-      info.id++;
-      info.version.release = release;
-      poses[2] = (fw_match_pose_t){.id = id, .generation = 2, .score = 120, .position = {1, 1, 1}};
-      poses[3] = (fw_match_pose_t){.id = id + 1, .generation = 2, .position = {1, 1, 1}};
-      sample.pose_count = 4;
-      if (release == 3)
-         poses[sample.pose_count++] = (fw_match_pose_t){.id = id + 2, .generation = 2};
-      if (release == 6)
-         poses[sample.pose_count++] = (fw_match_pose_t){.id = cues,
-             .generation = 1, .score = 121, .attributes = {S_BUY}};
-      fw_match_scene_t scene = {0};
-      REQUIRE(match_render().prepare(g->game, &view, &scene));
-      RobotFall f = g->matchScene->sim->falls[release == 3 ? 0 : slots - 1];
-      REQUIRE(f.serial == 2 && f.tick == 120 && (release == 3 || f.slot == 39));
-   }
-   puts("OBSERVE legacy viewer releases 1 through 8 including both layouts of releases 3 and 4");
-}
-
-// Compare a live effects level with a fresh read-only projection. Include
-// silent cues and an older decal that must survive a seek without bursting.
-static void compare_effects(App *g, fw_match_view_t view)
+static void compare_world(App *g, fw_match_view_t view)
 {
    fw_match_view_t original = view;
    unsigned particles = fw_particles_count(g->game->level), marks = fw_decals_count(g->game->level);
@@ -838,7 +743,6 @@ static void compare_effects(App *g, fw_match_view_t view)
    live->level = fw_world_new(host.level, Level);
    REQUIRE(live->level);
    Simulation *s = live->sim = &live->level->sim;
-   REQUIRE(create_effects(host.level, s));
    s->m = (Match){.phase = WAVE, .count = 1, .wave = 1};
    s->m.player[0] = (Player){.in = 1, .hp = 1.5f, .generation = 1, .flash = .5f, .hitDir = 1.3f,
        .charge = .6f, .throwTime = .27f, .cool = 1, .gear = {{.type = AXE}}};
@@ -872,7 +776,6 @@ static void compare_effects(App *g, fw_match_view_t view)
       if (n == 220)
       {
          record_fall(live, 0, s->m.enemy[0].pos, v(1, 0, 0));
-         live->sim->tails[1] = (FieldTail){s->m.area[1].pos, SMOKE, n};
          s->m.area[1] = (Field){0};
       }
       if (n == 229)
@@ -893,7 +796,7 @@ static void compare_effects(App *g, fw_match_view_t view)
             effect(live, (Effect){at, kind >= FX_BULLET ? up(1) : end, kind, sounds[kind], 0});
       }
       age_effects(s);
-      ambient_tick(live, 0);
+      ambient_tick(live);
       tick_falls(live);
       check_sharing(&host, pair, pair + 1);
    }
@@ -915,24 +818,28 @@ static void compare_effects(App *g, fw_match_view_t view)
    view.frame = &f;
    view.mode = FW_MATCH_EYES;
    view.target = CREW;
-   REQUIRE(view.info->version.release == 14);
+   REQUIRE(view.info->version.release == match_version(g).release);
    REQUIRE(!match_render().prepare(g->game, &view, &out)); // Missing engine effects.
-   // Existing release 10 files use the same world and a legacy sound list.
-   fw_match_info_t oldInfo = *view.info;
-   oldInfo.version.release = 10;
-   fw_match_view_t oldView = view;
-   oldView.info = &oldInfo;
-   REQUIRE(match_render().prepare(g->game, &oldView, &out));
-   REQUIRE(out.sound_count && out.sounds[0].id == sound_id(S_BUY));
-   // Exercise the last contact-based visual importer with the same live
-   // definitions. Current frames are checked against engine pools below.
-   oldInfo.version.release = 11;
-   view.info = &oldInfo;
+   // The managed viewer owns effects. This fixture compares game-owned
+   // render inputs; actual captured pools and audio are checked on seeks.
+   f.effects = original.frame->effects;
+   f.effect_bytes = original.frame->effect_bytes;
+   fw_match_info_t incompatible = *view.info;
+   fw_match_view_t rejected = view;
+   rejected.info = &incompatible;
+   for (unsigned release = 1; release < match_version(g).release; ++release)
+   {
+      incompatible.version.release = release;
+      REQUIRE(!match_render().prepare(g->game, &rejected, &out));
+   }
+   incompatible = *view.info;
+   incompatible.version.schema ^= 1;
+   REQUIRE(!match_render().prepare(g->game, &rejected, &out));
    out = (fw_match_scene_t){0};
    for (int pass = 0; pass < 2; ++pass)
    {
       REQUIRE(match_render().prepare(g->game, &view, &out));
-      REQUIRE(out.state == scene && scene->recordedMotion && !out.sound_count);
+      REQUIRE(out.state == scene && !out.sound_count);
       REQUIRE(s->pawn[1].value && s->botId[0].value && !scene->sim->pawn[1].value && !scene->sim->botId[0].value);
       fw_debris_shape_t before[LIMBS], after[LIMBS];
       REQUIRE(fw_ragdoll_shapes(live->fallen.scene, live->fallen.id[0], before, LIMBS) == LIMBS);
@@ -949,18 +856,11 @@ static void compare_effects(App *g, fw_match_view_t view)
       float pressed = fw_surface_compression(&originalLayer, v(4,-.1f,25));
       REQUIRE(pressed > .6f && scene->level->tracks.marks.serial == 4);
       REQUIRE(fw_surface_compression(&layer, v(4,-.1f,25)) == pressed);
-      REQUIRE(fw_particles_count(host.level) > 1000);
-      REQUIRE(fw_particles_count(scene->reviewLevel) == fw_particles_count(host.level));
-      REQUIRE(fw_decals_count(host.level) == 6 && fw_decals_count(scene->reviewLevel) == 6);
+      REQUIRE(!fw_particles_count(scene->reviewLevel) && !fw_decals_count(scene->reviewLevel));
       for (int kind = 1; kind < FX_COUNT; ++kind)
          REQUIRE(active_effects(live, kind) == active_effects(scene, kind));
-      REQUIRE(scene->sim->nextFx == FX_COUNT - 1);
-      for (int i = 0; i < scene->sim->nextFx; ++i)
-      {
-         Effect a = s->fx[i+1], b = scene->sim->fx[i];
-         REQUIRE(a.kind == b.kind && a.sound == b.sound && fabsf(a.time - b.time) < .0001f);
-         REQUIRE(len(sub(a.a, b.a)) < .001f && len(sub(a.b, b.b)) < .001f);
-      }
+      REQUIRE(scene->sim->nextFx == s->nextFx);
+      REQUIRE(!memcmp(scene->sim->fx, s->fx, sizeof s->fx));
       const Robot *r = scene->sim->m.enemy;
       REQUIRE(r->timer == .35f && r->rest == .2f && r->flash == .08f && r->kind == LASER);
       REQUIRE(scene->sim->gait[0].hurt > .29f && scene->sim->gait[0].stride == 2);
@@ -981,19 +881,16 @@ static void compare_effects(App *g, fw_match_view_t view)
          fprintf(stderr, "Live vs cold seek, tick %u player 1 alpha 1: %s\n", s->now, difference);
       REQUIRE(!difference);
    }
-   // Rebuild this exact tick with the sole changed to its companion scuff.
-   // Other effects, including snowfall and impacts, remain identical.
-   unsigned all = fw_particles_count(scene->reviewLevel);
+   // Editing a recorded contact changes the restored journal without
+   // synthesizing a second particle stream in the game-owned viewer level.
    uint8_t *brush = sample.world + FW_SHARED_BYTES + offsetof(fw_surface_history_t, marks) +
                     offsetof(fw_surface_mark_t, brush);
    REQUIRE(*brush == SOLE);
    *brush = SCUFF;
    REQUIRE(match_render().prepare(g->game, &view, &out));
-   unsigned quiet = fw_particles_count(scene->reviewLevel);
-   REQUIRE(all > quiet && all - quiet < 20);
+   REQUIRE(scene->level->tracks.marks.marks[0].brush == SCUFF && !fw_particles_count(scene->reviewLevel));
    *brush = SOLE;
    REQUIRE(match_render().prepare(g->game, &view, &out));
-   REQUIRE(fw_particles_count(scene->reviewLevel) == all);
 
    view.target = CREW + 1;
    REQUIRE(match_render().prepare(g->game, &view, &out));
@@ -1009,7 +906,7 @@ static void compare_effects(App *g, fw_match_view_t view)
       bool lit = pass % 2;
       s->m.power = lit ? POWER_MAINS : POWER_BREAKER;
       s->m.powerTick = lit ? 0 : OUTAGE_TICK;
-      f.tick = s->m.ticks = s->now = lit ? 240 : OUTAGE_TICK + 1;
+      f.tick = s->effectTick = s->m.ticks = s->now = lit ? 240 : OUTAGE_TICK + 1;
       s->time = s->now * DT;
       sample = (fw_match_sample_t){0};
       gren_match_sample(&host, &sample);
@@ -1020,7 +917,7 @@ static void compare_effects(App *g, fw_match_view_t view)
    }
    // Silent contacts must also be present when a dedicated host has no renderer.
    live->opts.headless = true;
-   for (unsigned i = 0; i < CUE_HISTORY + 5; ++i)
+   for (unsigned i = 0; i < COUNT(s->fx) + 5; ++i)
       effect(live, (Effect){at, end, FX_TRACER, -1, 0});
    sample = (fw_match_sample_t){0};
    gren_match_sample(&host, &sample);
@@ -1028,16 +925,8 @@ static void compare_effects(App *g, fw_match_view_t view)
    f.pose_count = sample.count;
    REQUIRE(match_render().prepare(g->game, &view, &out));
    REQUIRE(active_effects(scene, FX_TRACER) == COUNT(s->fx));
-   // Release 9 is the exact generated prefix. It cannot inherit marks from
-   // a later recording, and it must reject unrecognized trailing data.
-   fw_match_info_t prior = *view.info;
-   prior.version.release = 9;
-   fw_match_view_t old = view;
-   old.info = &prior;
-   REQUIRE(!match_render().prepare(g->game, &old, &out));
+   // Current frames always include a validated contact journal.
    f.world_bytes = FW_SHARED_BYTES;
-   REQUIRE(match_render().prepare(g->game, &old, &out));
-   REQUIRE(scene->level->tracks.marks.serial == 0);
    REQUIRE(!match_render().prepare(g->game, &view, &out));
 
    // Exercise a wrapped journal alongside the complete generated world.
@@ -1060,16 +949,15 @@ static void compare_effects(App *g, fw_match_view_t view)
    REQUIRE(!match_render().prepare(g->game, &view, &out));
    REQUIRE(!memcmp(&scene->level->tracks.marks, tracks, sizeof *tracks));
    *brush = SOLE;
-   puts("OBSERVE footstep spray, silent scuffs, release 9, full contact journal and rejected update");
+   puts("OBSERVE full contact journal, current-only frames and rejected updates");
    s->impacts[0] = (FallImpact){.serial = 1, .kind = FALL_BLAST, .radius = 1000};
    REQUIRE(fw_shared_encode(s, sample.world, sizeof sample.world));
    REQUIRE(!match_render().prepare(g->game, &view, &out));
    s->impacts[0] = (FallImpact){0};
-   s->cues[0].effect.kind = FX_COUNT;
+   s->fx[0].kind = FX_COUNT;
    REQUIRE(fw_shared_encode(s, sample.world, sizeof sample.world));
    REQUIRE(!match_render().prepare(g->game, &view, &out));
    REQUIRE(active_effects(scene, FX_TRACER) == COUNT(s->fx));
-   legacy_frames(g, view);
    REQUIRE(match_render().prepare(g->game, &original, &out));
    REQUIRE(fw_particles_count(g->game->level) == particles && fw_decals_count(g->game->level) == marks);
    puts("OBSERVE live and cold render submissions, 240 paired session variations, inventory, shield and headless cues");
@@ -1084,7 +972,7 @@ static void compare_effects(App *g, fw_match_view_t view)
 static unsigned muzzle_particles(App *g, fw_match_view_t view)
 {
    const Simulation *s = g->matchScene->sim;
-   REQUIRE(view.effects && !s->nextCue && !g->matchScene->legacyVisuals);
+   REQUIRE(view.effects);
    for (unsigned i = 0; i < view.marker_count; ++i)
    {
       const fw_match_marker_t *m = view.markers + i;
@@ -1286,7 +1174,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(scene->sim->m.count == 1 && scene->sim->m.player[1].in);
          REQUIRE(vwr.frame->effect_bytes >= FW_MATCH_EFFECT_HEADER + FW_MATCH_CUE_HEADER);
          REQUIRE(vwr.mode == FW_MATCH_EYES && fw_match_player_slot(vwr.frame, vwr.target) == 1);
-         REQUIRE(vwr.effects && fw_particles_count(vwr.effects) > 0 && !scene->legacyPools);
+         REQUIRE(vwr.effects && fw_particles_count(vwr.effects) > 0);
          puts("Dedicated replay follows the only participant");
          fw_game_exit(game, 0);
          return;
@@ -1395,7 +1283,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(vwr.mode == FW_MATCH_FREE && particles == 9 && flashes == 1);
          REQUIRE(fw_game_effect_playback(game, shotId) == shotVoice);
          REQUIRE(len(sub(scene->sim->fx[0].a, scene->sim->fx[0].b)) < .001f);
-         compare_effects(g, vwr);
+         compare_world(g, vwr);
          puts("Matched all live effect kinds, ambient particles, decals, robot attacks and camera feedback");
          REQUIRE(fw_game_match_seek(game, match->last));
       }

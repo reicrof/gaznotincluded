@@ -1,7 +1,7 @@
 // No game callbacks, renderer, original process or network required.
 #define FW_VERIFY_WORLD 1
 #include "grenville.h"
-#include "name_compat.h"
+#include "fieldwork_world.h"
 #include <fieldwork/replay_contract.h>
 #include <fieldwork/game_time.h>
 #include <fieldwork/random.h>
@@ -162,39 +162,6 @@ static void retained(unsigned players, unsigned ticks)
    fw_match_close(reader);
 }
 
-// The public roster and the roster embedded in the generated world travel
-// separately. Both must retain the same name and ID across non-linear seeks.
-static void legacy_names(void)
-{
-   const char *path = getenv("GRENVILLE_REPLAY_FIXTURE");
-   CHECK(path && *path);
-   const fw_match_version_t version = {0x4752454e, 10, UINT64_C(0x8f029b6c27de1914), UINT64_C(0x162b365052b801b5)};
-   fw_match_reader_t *reader = fw_match_open(path, version, NULL);
-   CHECK(reader && fw_match_info(reader)->first == 1 && fw_match_info(reader)->last == 55);
-   const unsigned order[] = {1, 55, 17, 2, 55};
-   Simulation decoded = {0};
-   for (unsigned i = 0; i < COUNT(order); ++i)
-   {
-      tick = order[i];
-      const fw_match_frame_t *frame = fw_match_seek(reader, tick);
-      CHECK(frame && frame->tick == tick && frame->players && frame->world && frame->world_bytes >= OLD_WORLD_BYTES);
-      uint8_t scratch[FW_SHARED_BYTES];
-      CHECK(!decode_recorded_world(&decoded, frame->world, OLD_WORLD_BYTES - 1, version.schema, scratch));
-      CHECK(!decode_recorded_world(&decoded, frame->world, OLD_WORLD_BYTES + 1, version.schema, scratch));
-      uint8_t broken[OLD_WORLD_BYTES];
-      memcpy(broken, frame->world, sizeof broken);
-      memset(broken + 8 + 20, 'A', 40); // No terminator in the original field.
-      CHECK(!decode_recorded_world(&decoded, broken, sizeof broken, version.schema, scratch));
-      CHECK(decode_recorded_world(&decoded, frame->world, OLD_WORLD_BYTES, version.schema, scratch));
-      const fw_player_t *host = fw_player_host(frame->players);
-      const fw_player_t *recorded = fw_player_host(&decoded.roster);
-      CHECK(host && host->id == 1 && !strcmp(host->name.utf8, "01 Scout"));
-      CHECK(recorded && recorded->id == host->id && !strcmp(recorded->name.utf8, host->name.utf8));
-   }
-   fw_match_close(reader);
-   puts("PASS release 10 solo replay and embedded player names across seeks");
-}
-
 int main(void)
 {
    const char *value = getenv("FW_CONTRACT_TICKS");
@@ -202,7 +169,6 @@ int main(void)
    long ticks = strtol(value ? value : "321", &end, 10);
    CHECK(!*end && ticks >= 2 && ticks <= 36000);
    ownership();
-   legacy_names();
    retained(1, ticks);
    retained(MAXP, ticks);
    return 0;

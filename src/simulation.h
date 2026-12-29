@@ -16,8 +16,7 @@ enum
    PROPS = 44,
    DROPS = 128,
    BULLETS = 256,
-   FIELDS = 24,
-   CUE_HISTORY = 1024
+   FIELDS = 24
 };
 enum { CONTROL_BUTTON, CONTROL_STORE, CONTROL_BREAKER, CONTROL_GENERATOR, CONTROL_EYE, CONTROL_COUNT };
 enum
@@ -211,19 +210,6 @@ typedef struct
 } SpawnPool;
 _Static_assert(BULLETS % 64 == 0, "Whole projectile bitmap words");
 
-typedef struct
-{
-   Effect effect;
-   unsigned tick;
-} RecordedCue;
-
-typedef struct
-{
-   V pos;
-   int type;
-   unsigned ended;
-} FieldTail;
-
 // Ordinary gameplay values reflected for match review. Assets and the
 // local solver are rebuilt or bound separately by each owner.
 typedef struct
@@ -263,8 +249,5 @@ typedef struct
    Id botId[ENEMIES];
    int oldphase;
    float yaw, pitch, time, ads;
-   RecordedCue cues[CUE_HISTORY];
-   unsigned nextCue;
-   FieldTail tails[FIELDS];
    CameraMotion cameras[MAXP];
 } Simulation;

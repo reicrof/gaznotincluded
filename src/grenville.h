@@ -674,7 +674,6 @@ typedef struct App
    fw_alloc_tmp_t acousticScope, matchScope;
    fw_physics_t *acousticWorld;
    fw_audio_playback_t wind, bed, hearth, generator;
-   bool recordedMotion;
    uint64_t reviewId, reviewGridTick;
    ReviewAudio reviewAudio;
    fw_audio_playback_t motor[MOTOR_LAYERS], flames[FIELDS];
@@ -687,7 +686,6 @@ typedef struct App
    MenuInput pendingMenu;
    uint64_t mapRevision;
    struct App *matchScene;  // Presentation only, outside the saved world.
-   bool legacyPools, legacyVisuals;
    fw_alloc_t *reviewLevel;  // Owned by the match scene, never the live level.
    bool thirdPerson;
    Multiplayer mp;
@@ -965,8 +963,6 @@ void landscape_sound(App *g, App *scene, V listener);
 void movement_sound(App *g, App *scene);
 void stop_scene_loops(App *g);
 void stop_scene_sound(App *g);
-void reset_cues(App *g);
-bool record_effect(App *g, Effect e);
 bool record_sound(App *g, int id, V at);
 void review_audio(App *g, const fw_match_view_t *viewer);
 int phase_sound(int phase);
@@ -1014,7 +1010,7 @@ fw_surface_layer_t ground_layer(const Level *level);
 void ground_draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene);
 void ground_contacts(App *g);
 void ground_impact(App *g, Effect e);
-void ground_spray(App *g, unsigned age);
+void ground_spray(App *g);
 void wheel_track(App *g, int wheel, const V *point, float yaw, float slip);
 float ground_speed(const Level *level, V pos);
 void client_tick(App *g, Cmd c);
@@ -1030,8 +1026,7 @@ void gaits_tick(App *g);
 void visuals_tick(App *g);
 void age_effects(Simulation *s);
 bool create_effects(fw_alloc_t *level, Simulation *s);
-void ambient_tick(App *g, unsigned age);
-V present_effect(App *g, Effect e, unsigned elapsed);
+void ambient_tick(App *g);
 void combat_overlay(App *g, const fw_view_t *view, fw_frame_overlay_t *out);
 void burst_fx(App *g, Effect e);
 void surface_mark(App *g, Effect e);

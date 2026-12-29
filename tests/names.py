@@ -16,7 +16,6 @@ options = parser.parse_args()
 build = Path(os.environ.get("GRENVILLE_BIN", "zig-out/bin")).resolve()
 game = build / "grenville"
 driver = build / "editor_test"
-fixture = Path(__file__).resolve().parent / "fixtures/solo-v10.fwm"
 
 with tempfile.TemporaryDirectory(prefix="gren-names-") as tmp:
     root = Path(tmp)
@@ -29,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix="gren-names-") as tmp:
     profile = root / "local"
     saved = preferences(profile) / "player-name.txt"
 
-    def run(*args, case=None, home=profile, error=False, expect=None, incompatible=False):
+    def run(*args, case=None, home=profile, error=False, expect=None):
         env = environment(home)
         if case:
             env["GREN_REPLAY_TEST"] = "names-" + case
@@ -42,9 +41,7 @@ with tempfile.TemporaryDirectory(prefix="gren-names-") as tmp:
             command.append("--headless")
         result = subprocess.run(command + list(args), env=env, cwd=build, timeout=90,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        assert result.returncode == (1 if incompatible else 2 if error else 0), (case, result.returncode, result.stdout[-1400:])
-        if incompatible:
-            assert "Cannot review match" in result.stdout
+        assert result.returncode == (2 if error else 0), (case, result.returncode, result.stdout[-1400:])
         if error:
             assert "--name" in result.stdout
         print("PASS", case or args[0], flush=True)
@@ -71,14 +68,10 @@ with tempfile.TemporaryDirectory(prefix="gren-names-") as tmp:
     run("--solo", "--name", "  ", "--ticks", "55")
     assert saved.read_text() == "山田🔥"
     run("--join", "ABCD", case="code", home=root / "empty")
-    # The checked-in legacy recording predates the authored graph map.
-    # test-world verifies its names; playback must keep requiring its map.
-    run("--review", fixture, incompatible=True)
-    assert saved.read_text() == "山田🔥"
     label = "🔥" * 32
     run("--solo", "--name", " " + label + " ", "--ticks", "55")
     assert saved.read_text() == label
-    match = max(saved.parent.glob("solo-v17-*.fwm"), key=lambda p: p.stat().st_mtime_ns)
+    match = max(saved.parent.glob("solo-v18-*.fwm"), key=lambda p: p.stat().st_mtime_ns)
     saved.write_text("Changed preference")
     run("--review", match, case="review", expect=label)
     assert saved.read_text() == "Changed preference"
@@ -110,7 +103,7 @@ with tempfile.TemporaryDirectory(prefix="gren-names-") as tmp:
         if server.poll() is None:
             server.terminate()
         server.wait(timeout=10)
-    print("PASS name entry, restart, cancellation, solo skip, incompatible map rejection, current review, host and duplicate retry")
+    print("PASS name entry, restart, cancellation, solo skip, current review, host and duplicate retry")
 
     directory = Path(os.environ.get("ROOM_DIRECTORY", Path(__file__).resolve().parents[2] /
                                     "RoomDirectory/target/release/room-directory"))

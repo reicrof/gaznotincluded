@@ -321,8 +321,6 @@ void projectiles(App *g)
          continue;
       if ((f->time -= DT) <= 0)
       {
-         // The last smoke and embers outlive their gameplay field.
-         g->sim->tails[i] = (FieldTail){f->pos, f->type, g->sim->m.ticks};
          set_area(g, i, (Field){0});
          continue;
       }

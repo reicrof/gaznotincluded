@@ -42,9 +42,9 @@ bool media(App *g)
       fprintf(stderr, "Audio unavailable or incomplete: %s\n", fw_audio_error());
    return true;
 }
-// Both live play and review dispatch the original contact, before the
-// surface normal is consumed or a muzzle is moved to the first-person gun.
-V present_effect(App *g, Effect e, unsigned elapsed)
+// Dispatch the original contact before consuming its surface normal or
+// moving a muzzle to the first-person gun.
+static V present_effect(App *g, Effect e)
 {
    if (e.kind >= FX_BULLET && e.kind <= FX_SMOKE)
    {
@@ -54,7 +54,6 @@ V present_effect(App *g, Effect e, unsigned elapsed)
    }
    e.time = e.kind == FX_DEPOSIT ? .38f : e.kind == FX_BLAST ? .65f : e.kind == FX_SPARK ? .21f :
             e.kind == FX_LASER ? .12f : MUZZLE_LIGHT_TIME;
-   e.time -= elapsed * DT;
    // Keep births at the shot origin for every camera. Only the draw
    // submission projects local flashes onto the animated barrel.
    burst_fx(g, e);
@@ -72,8 +71,8 @@ V present_effect(App *g, Effect e, unsigned elapsed)
 void effect(App *g, Effect e)
 {
    ground_impact(g, e);
-   bool mixed = record_effect(g, e);
-   V at = present_effect(g, e, 0);
+   bool mixed = record_sound(g, e.sound, e.a);
+   V at = present_effect(g, e);
    if (!mixed && !g->reviewAudio.active)
       world_sound(g, e.sound, at);
 }

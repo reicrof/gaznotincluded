@@ -25,8 +25,8 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     lodge = root / "maps/grenville.glb"
     shutil.copy2(Path(__file__).resolve().parents[1] / "maps/grenville.glb", lodge)
     shutil.copy2(Path(__file__).resolve().parents[1] / "maps/grenville.rooms", lodge.with_suffix(".rooms"))
-    slot = preferences(root) / "quicksave-v17.bin"
-    disk = slot.with_name("solo-v17.replay")
+    slot = preferences(root) / "quicksave-v18.bin"
+    disk = slot.with_name("solo-v18.replay")
 
     def run(mode, solo=True):
         env = dict(environment(root), FW_REPLAY_MIB="256" if mode == "crash" else "0", GREN_REPLAY_TEST=mode)
@@ -48,14 +48,14 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     slot.with_name("history.txt").write_text("off")
     run("opted-out", solo=False)
     slot.with_name("history.txt").unlink()
-    assert slot.with_name("solo-v17.clip.replay").stat().st_size
+    assert slot.with_name("solo-v18.clip.replay").stat().st_size
     run("solo-results", solo=False)
-    assert len(list(slot.parent.glob("solo-v17-*.fwm"))) == 3
+    assert len(list(slot.parent.glob("solo-v18-*.fwm"))) == 3
     run("solo-results")
     run("solo-verify", solo=False)
-    assert len(list(slot.parent.glob("solo-v17-*.fwm"))) == 6
+    assert len(list(slot.parent.glob("solo-v18-*.fwm"))) == 6
     run("solo-rewind")
-    assert len(list(slot.parent.glob("solo-v17-*.fwm"))) == 9
+    assert len(list(slot.parent.glob("solo-v18-*.fwm"))) == 9
     run("switch", solo=False)
     run("bindings", solo=False)
     run("rewind")
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     run("reject")
     lodge.write_bytes(layout)
     run("crash", solo=False)
-    crash, = slot.parent.glob("solo-v17.crash.*")
+    crash, = slot.parent.glob("solo-v18.crash.*")
     assert crash.stat().st_size and disk.read_bytes() == saved
     run("recover", solo=False)
     assert disk.read_bytes() == saved

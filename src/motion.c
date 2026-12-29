@@ -490,7 +490,7 @@ V display_muzzle(App *g, V origin)
    // A local flash precedes hands_tick. Preview that tick on a copy so the
    // flash and the gun receive the same impulse exactly once.
    WeaponMotion motion = g->sim->view.weaponMotion;
-   if (!g->recordedMotion)
+   if (!g->reviewLevel)
       inertia_tick(g, g->input.me, &motion, g->sim->view.shown == id && g->sim->view.hands.slot == p->sel, .15f);
    Pose3 gun = carry(g, frame(eye(p), x, cross(x, d), d), id, motion.offset, 1, 0, (Reload){0}, 0);
    float length = gun_length(id);
@@ -622,17 +622,6 @@ void viewmodel(App *g, const fw_view_t *view, float alpha, fw_frame_overlay_t *o
    V motion = fw_lerp(s->previous, s->offset, alpha);
    if (kick == 1)
       motion = s->offset;
-   if (g->reviewLevel && !g->recordedMotion && kick > 0)
-   {
-      // Older matches store the kick timer, not the hand spring. Sample the
-      // same impulse as display_muzzle, even on a seek into the recoil.
-      WeaponMotion shot = {0};
-      inertia_tick(g, g->input.me, &shot, false, p->kick);
-      int age = (int)roundf((.15f - p->kick) * FW_TICK_RATE);
-      for (int i = 0; i < age; ++i)
-         spring(&shot, weapon_frequency(id));
-      motion = shot.offset;
-   }
    Pose3 gun = carry(g, cameraFrame, id, motion, kick, sweep, reload, p->throwTime);
    Aim targets;
    if (is_weapon(id) && !release)
