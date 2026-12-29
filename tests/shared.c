@@ -99,6 +99,11 @@ static void poll_key(fw_game_t *game)
       hold_load = !hold_load;
    else if (key == 'x')
       wrong_map = !wrong_map;
+   else if (key == 'v')
+   {
+      if (!fw_game_click(game, 162, 17))
+         fw_game_exit(game, 2);
+   }
    else if (key == 'm')
    {
       // The live lamp has the same display name. Restrict the hierarchy
@@ -117,8 +122,24 @@ static void poll_key(fw_game_t *game)
          fw_game_exit(game, 2);
    }
    else if (!fw_game_tap_key(game, key == 'p' ? FW_KEY_P : key == 's' ? FW_KEY_S :
+                              key == 'u' ? FW_KEY_R :
                               key == 'c' ? FW_KEY_ESCAPE : key == 'r' ? FW_KEY_RETURN : FW_KEY_F12))
       fw_game_exit(game, 2);
+}
+
+static void test_view(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
+{
+   const App *g = ctx->state;
+   static fw_editor_mode_t previous;
+   if (ctx->editor_mode != previous)
+   {
+      previous = ctx->editor_mode;
+      printf("VIEW %d run %u map %016" PRIx64 "\n", previous, g->sim->m.run, g->mapRevision);
+   }
+   if (ctx->editor_mode == FW_EDITOR_MAP)
+      draw_map(ctx, scene);
+   else
+      draw(ctx, scene);
 }
 
 static void editing(fw_game_t *game, bool restarted)
@@ -179,6 +200,7 @@ void shared_test_setup(fw_game_module_t *module)
    module->fixed_update = check_motion;
    module->init = init;
    module->presented = playing_frame;
+   module->build_scene = module->editor_build_map = test_view;
 }
 
 #else

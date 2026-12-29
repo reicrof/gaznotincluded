@@ -134,7 +134,10 @@ static void command(fw_game_t *game, const char *line)
 // offscreen render pass, including a step beyond the last captured tick.
 static void timeline_scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
 {
-   draw(ctx, scene);
+   if (ctx->editor_mode == FW_EDITOR_MAP)
+      draw_map(ctx, scene);
+   else
+      draw(ctx, scene);
    const App *g = ctx->state;
    if (!g->lighting.open)
       return;
@@ -1746,7 +1749,7 @@ void replay_test_setup(fw_game_module_t *module, const char *scenario)
       module->external_event = fixture_event;
    if (!strcmp(mode, "rewind"))
    {
-      module->build_scene = timeline_scene;
+      module->build_scene = module->editor_build_map = timeline_scene;
       publish_game = module->physics_completed;
       module->physics_completed = capture_blast;
    }

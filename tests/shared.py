@@ -75,7 +75,7 @@ def check(work, stack, room):
             time.sleep(.3)
     else:
         subprocess.run([native, "init", access, path, str(edit_port), cert, key,
-                        "host:host", "player:guest", "agent:builder"], check=True)
+                        "host:host", "player:guest", "player:visitor", "agent:builder"], check=True)
 
     def spawn(role):
         server = role == "server"
@@ -175,6 +175,16 @@ def check(work, stack, room):
         tap("n", "guest")
         wait(lambda: "DRAFT UPDATED" in log("guest"), "accepted guest lamp edit")
         phase("f", "host", "ask")
+        tap("u", "guest")
+        time.sleep(.3)
+        assert "F12 play" not in log("server")
+        phase("u", "host", "play")
+        spawn("resumed")
+        wait(lambda: "PLAY 0" in log("resumed"), "join after unsaved resume")
+        assert "lamp 1.25" in log("resumed") and path.read_bytes() == original
+        leave("resumed")
+        phase("f", "host", "edit")
+        phase("f", "host", "ask")
         tap("s", "guest")
         time.sleep(.4)
         assert "F12 prepare" not in log("server") and path.read_bytes() == original
@@ -262,7 +272,28 @@ def check(work, stack, room):
             author.call("edit", moved(author.data, "Hall north light", 1.25))
             finish("c")
             phase("edit")
+            wait(lambda: "VIEW 1 run 1" in log("guest"), "guest in Map")
+            # The authority can return from the confirmation before the
+            # guest receives the new phase. The active button is idempotent.
+            for _ in range(6):
+                tap("v", "guest")
+                time.sleep(.35)
+                if "VIEW 2 run 1" in log("guest"):
+                    break
+            assert "VIEW 2 run 1" in log("guest")
+            assert "VIEW 2 run 1" not in log("host")
+            finish("u")
+            phase("play")
+            for role in clients:
+                wait(lambda: "VIEW 0 run 1" in log(role), role + " resumed the original match")
+                assert "Grenville activated" not in log(role)
             assert path.read_bytes() == original
+            advance("play", "f")
+            phase("edit")
+            size = struct.unpack_from("<I", author.data, 12)[0]
+            nodes = json.loads(author.data[20:20 + size])["nodes"]
+            lamp = next(n for n in nodes if n["name"] == "Hall north light")
+            assert lamp["translation"][0] == 1.25
         if run == 2:
             # This GLB is well formed, but a body outside the routing grid
             # must fail preparation without replacing the running world.
@@ -272,6 +303,21 @@ def check(work, stack, room):
             assert path.read_bytes() == original
             for role in ("server", *clients):
                 assert log(role).count("Grenville activated") == 1
+            # A new game must boot the published map even if the current
+            # editor draft cannot start a match. It should still see F12.
+            spawn("visitor")
+            wait(lambda: "EDITING" in log("visitor"), "join during an invalid draft")
+            published = re.search(r"Grenville activated map ([0-9a-f]+)", log("server"))[1]
+            assert "Grenville loaded map " + published in log("visitor")
+            # A participant leaving at confirmation invalidates the vote.
+            # Wait for the server to return to edit before the next change.
+            advance("edit", "f")
+            phase("ask")
+            visitor = running.pop("visitor")
+            tap("q", "visitor")
+            assert visitor.wait(timeout=15) == 0
+            phase("edit")
+            assert "Lost visitor" in log("server")
             author.call("undo")
         table = 2.6 - run * .5
         author.call("edit", moved(author.data, "Table 02", table))

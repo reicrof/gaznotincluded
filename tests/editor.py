@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
 12.7 2 -7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Northeast room
 12.7 2 7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Southeast room
 """)
-    # Click a rotating model with a coincident probe and a swaying instance
+    # Click the eye with a coincident probe and a stationary instance
     # of a shared mesh. Both clicks must follow their renamed owner's ID.
     for name in ("IMN1 golden eye", "Pine tree 01"):
         target = nodes[name]
@@ -203,6 +203,8 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         probe, = [n for n in picked["nodes"] if n["name"] == "Renamed Northwest gold reflection"]
         assert all(abs(a - b) < .0001 for a, b in zip(position(probe), position(nodes["Northwest gold reflection"])))
     source.write_bytes(original)
+    run("map-live", profile=root / "map-live")
+    assert source.read_bytes() == original
     run("tags", profile=panel)
     run("volumes", profile=panel)
     run("scenery-edit", profile=panel)

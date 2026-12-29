@@ -52,6 +52,14 @@ static void preferences(App *g, bool save)
       }
    }
 }
+// Only development builds with an editable source can restart a private
+// draft. Packaged gameplay and ordinary room clients retain their loaders.
+static bool local_map(const Launch *o)
+{
+   return !o->shared && !o->host && !o->code && !o->connect && !o->joinMenu && !o->characters &&
+          !o->headless && !o->review && !strncmp(lodge_file(), "map-source/", 11);
+}
+
 static bool init(fw_game_t *game)
 {
    App *g = game->state;
@@ -62,11 +70,16 @@ static bool init(fw_game_t *game)
       return false;
    if (g->opts.shared || g->opts.joinMenu || g->opts.code || g->opts.connect)
       fw_game_set_editor_maintenance(game, maintain_session);
-   if (g->opts.shared)
+#endif
+   bool local = local_map(&g->opts);
+   if (g->opts.shared || local)
    {
-      if (!fw_game_load_map(game, lodge_file()))
+      if (local && !fw_game_asset_path(lodge_file(), g->lighting.source, sizeof g->lighting.source))
+         return false;
+      if (!fw_game_load_map(game, local ? g->lighting.source : lodge_file()))
          return false;
    }
+#if FW_HAS_COLLABORATION
    else if (!g->map)
    {
       // A joining client can replace the local lodge with a server draft.
@@ -82,11 +95,11 @@ static bool init(fw_game_t *game)
          return false;
    }
 #endif
-   if (!g->opts.shared && !init_level(g, game->level, game->entities))
+   if (!local && !g->opts.shared && !init_level(g, game->level, game->entities))
       return false;
    if (!load_survivor_rig(g))
       return false;
-   if (!g->opts.shared && !g->opts.headless && !g->opts.characters && g->lighting.source[0])
+   if (!local && !g->opts.shared && !g->opts.headless && !g->opts.characters && g->lighting.source[0])
       fw_game_editor_scene(game, NULL, 0, g->lighting.source);
    g->input.local = (Cmd){.waves = 5, .role = SUPPORT};
    g->input.sens = .0024;
@@ -469,12 +482,10 @@ typedef struct
 static void configure_lodge(Session *session)
 {
    Launch *o = &session->launch;
-   bool maps = o->shared || (FW_HAS_COLLABORATION && (o->joinMenu || o->code || o->connect));
+   bool maps = local_map(o) || o->shared || (FW_HAS_COLLABORATION && (o->joinMenu || o->code || o->connect));
    session->config.gameplay_file = maps ? NULL : lodge_file();
-#if FW_HAS_COLLABORATION
    session->module.maps = maps ? &lodge_maps : NULL;
    session->module.manual_map_entities = maps;
-#endif
 }
 
 // A Fieldwork session is either live or local for its entire lifetime.
@@ -601,6 +612,8 @@ int main(int argc, char **argv)
        .physics_completed = published,
        .camera = camera,
        .build_scene = draw,
+       .editor_build_map = o.characters ? NULL : draw_map,
+       .editor_decode_map = o.characters ? NULL : decode_map_preview,
        .overlay = overlay,
        .editor_panel = o.characters || o.shared ? NULL : lighting_panel,
        .editor_tool = o.characters ? character_tool : NULL,

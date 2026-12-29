@@ -366,6 +366,14 @@ static bool timeline_bounds(const fw_game_t *game, Id id, fw_box_geometry_t *out
          center = ((const Quad *)ref.object)->pos;
          size = v(1.5f, 1.4f, 2.5f);
          break;
+      case ENTITY_FURNITURE:
+      {
+         const App *g = game->state;
+         const Furniture *prop = ref.object;
+         center = display_prop(g, (int)(prop - g->level->furn), 1).pos;
+         size = prop->size;
+         break;
+      }
       case ENTITY_LOOT: center = ((const Drop *)ref.object)->pos; break;
       case ENTITY_SHOT: center = ((const Round *)ref.object)->pos; break;
       case ENTITY_AREA: center = ((const Field *)ref.object)->pos; break;
@@ -375,4 +383,5 @@ static bool timeline_bounds(const fw_game_t *game, Id id, fw_box_geometry_t *out
    return true;
 }
 
-const fw_game_timeline_ops_t lodge_timeline = {.name = timeline_name, .bounds = timeline_bounds, .tag = hierarchy_tag};
+const fw_game_timeline_ops_t lodge_timeline = {
+    .name = timeline_name, .bounds = timeline_bounds, .tag = hierarchy_tag, .live_bounds = timeline_bounds};

@@ -52,7 +52,7 @@ Start a dedicated server with editing enabled, then join using the code it print
 
 The first player to join controls **F12** and saving. Join first if you want that role, then share the code with people you trust. The dedicated server runs the game, keeps the draft and writes its own `grenville.glb` when the controller saves. In a development build the path can point into the source checkout. Use a disposable copy for experiments.
 
-Press **F12** to pause everyone and open the editor. Everyone can fly around and edit independently. The controller can save with **Ctrl+S** or press **F12** again and choose **P** to play the unsaved draft, **S** to save and play, or **Esc** to keep editing. Playing the draft starts a new round. Shared playtests disable match recording, rewind and personal lighting overrides. Use plain `--dedicated` for a regular game with recordings.
+Press **F12** to pause everyone and open the editor. Everyone can choose Map or Live independently. Map edits are shared. Live inspection is read-only. The controller can save with **Ctrl+S** or press **F12** again and choose **R** to resume the current game, **P** to play the unsaved draft, **S** to save and play, or **Esc** to keep editing. Playing the draft starts a new round. Shared playtests disable match recording, rewind and personal lighting overrides. Use plain `--dedicated` for a regular game with recordings.
 
 If the controller quits, control passes to the earliest remaining connected player. A lost connection reserves the role during the 60-second reconnect window. If nobody remains, the next player takes control. Bots never get control. The draft stays on the server until it shuts down. A departure during confirmation or preparation returns everyone to editing so the new controller can review the draft.
 
@@ -89,13 +89,22 @@ FW_SHARED_F12="$team/guest.f12" "$bin" --connect 127.0.0.1 --port 45241 --ca "$t
 ```
 
 1. Wait for both players to join. The host presses **F12** in the room or during a match. Both players can navigate and edit independently.
-2. Move a dining set or a hall light. The changes appear in both views. Press **F12** again on the host, then choose **P** to play the draft without saving, **S** to save the server copy and play, or **Esc** to keep editing.
+2. Move a dining set or a hall light. The changes appear in both players’ Map views. Live still shows the paused game. Press **F12** again on the host, then choose **R** to resume the paused game, **P** to play the draft without saving, **S** to save the server copy and play, or **Esc** to keep editing.
 3. A successful play starts a fresh round with the connected players. Returning to F12 brings back the draft. If Grenville rejects the layout, correct it or undo the edit and try again. Playtest sessions keep recording, rewind and personal lighting overrides off so that every participant uses the same authored revision.
 4. Close the clients, then run `kill "$server"` in that shell when you are done. Unsaved changes live only on the server.
 
 For LAN play, use a certificate covering the server address, pass the server address to the editor tool with `--bind` and `--host`, and set `--name` to the certificate name. Omit `--loopback` from the game server. Give each client its own participant file and the public CA certificate. Update line two of that file to the client-local CA path. Use the LAN address for `--connect` and the local CA path for `--ca`. Keep the server configuration and private key on the host.
 
 Use a Debug Fieldwork SDK for this test. Release builds disable F12 in live multiplayer sessions. Run `FW_TEST_OFFSCREEN=1 zig build -j4 -Dfieldwork=../Fieldwork -Doptimize=Debug test-shared` after building the tools to check the ready vote, stationary camera during a local and remote reload, cancellation, invalid placement recovery, unsaved restarts and a save on a disposable copy. The test uses two offscreen game clients and one headless server.
+
+## Edit the starting map or inspect a run
+
+In a source checkout, press **F12** during solo play. Choose **Map** or **Live** at the top, or press **Tab**. Each view has its own camera.
+
+* **Map** shows the starting lodge. Move a chair, edit a lamp or change an interaction. The golden eye is present even if someone collected it during the match.
+* **Live** shows the paused game. A chair pushed outdoors stays there. Inspect it or move it for this run. With rewind enabled, the timeline belongs to Live.
+
+Press **F12** to continue the same run. **Ctrl+S** saves a map edit to the source file without replacing that run. Choose **Restart draft** or press **Ctrl+Enter** to try the new layout. **R** restarts using the in-memory map, **S** saves and restarts, and **Esc** cancels. A restart replaces the current round. Unsaved edits remain in F12. Packaged games use personal marker layers when no editable GLB is available.
 
 ## Tune the lodge lighting
 
@@ -119,17 +128,17 @@ On macOS the source build and package share `~/Library/Application Support/Grenv
 
 ### Edit lodge interactions in F12
 
-Run `zig build solo` from a source checkout. Open **F12**, choose **Local layer / Edit GLB** in the upper left, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. It starts with **Input → Use / grab → Press**. Enable **Hit** on the same entry to let a shot start the wave too. Use **+** to give another trigger a different action. Find all hit targets with `trigger=hit`.
+Run `zig build solo` from a source checkout. Open **F12 → Map**, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. It starts with **Input → Use / grab → Press**. Enable **Hit** on the same entry to let a shot start the wave too. Use **+** to give another trigger a different action. Find all hit targets with `trigger=hit`.
 
-Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. The five lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies and Capture the eye require a host-confirmed Use and cannot run on hit, contact, proximity or a timer. The game attaches pickup, revive and the two ATV seats at runtime.
+Choose **Restart draft** to play the changes. The live match keeps its original settings. The five lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies and Capture the eye require a host-confirmed Use and cannot run on hit, contact, proximity or a timer. The game attaches pickup, revive and the two ATV seats at runtime.
 
 ### Map contents
 
 In **F12**, click a model linked to a map marker to select that marker in the inspector. If the inspector shows interactions, choose **Entity** to edit the transform. In solo from a source checkout, clicking the model opens **Edit GLB** automatically. Save or undo local edits first. Use **X-ray** to select a marker behind the model or **Live** to inspect the running object.
 
-In a source checkout, open **F12 → Local layer / Edit GLB → Markers**. Search for a name such as `Pine tree 01`, `Camp crate 01` or `Hall north light`. Use **Tags** to filter by **Tree**, **Bush**, **Crate**, **Lighting**, **Geometry** or **Collider**. The live hierarchy also shows individual names for movable props such as `Chair 01`.
+In a source checkout, open **F12 → Map → Markers**. Search for a name such as `Pine tree 01`, `Camp crate 01` or `Hall north light`. Use **Tags** to filter by **Tree**, **Bush**, **Crate**, **Lighting**, **Geometry** or **Collider**. The live hierarchy also shows individual names for movable props such as `Chair 01`.
 
-Select a marker to change its name or transform in the inspector. Under **Components**, use the Grenville component’s `body` setting to choose `none` (visual only), `sensor` (passable) or `solid` (blocks movement and navigation). Trees and camp crates start solid. Bushes, lanterns and light sources start as sensors. Many walls and floors share a separate collider across several visual pieces. Move that collider too when changing the layout. Save the GLB and restart Grenville to play the changes.
+Select a marker to change its name or transform in the inspector. Under **Components**, use the Grenville component’s `body` setting to choose `none` (visual only), `sensor` (passable) or `solid` (blocks movement and navigation). Trees and camp crates start solid. Bushes, lanterns and light sources start as sensors. Many walls and floors share a separate collider across several visual pieces. Move that collider too when changing the layout. Choose **Restart draft** to play the changes.
 
 The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenville catalog](src/lodge.c). Each group has an identity transform and a `grenville.group` role. The role determines how the game reads its children. Display names can change. Preserve the authored UUID when moving or renaming an object and give each duplicate a new UUID. Coordinates use metres with Y up.
 
