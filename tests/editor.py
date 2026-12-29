@@ -34,6 +34,10 @@ def components(node):
     return node["extras"]["fieldwork"]["components"]
 
 
+def position(node):
+    return node["translation"] if "translation" in node else node["matrix"][12:15]
+
+
 def modify(data, name, fn):
     doc, tail = decode(data)
     node, = [n for n in doc["nodes"] if n.get("name") == name]
@@ -112,8 +116,10 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     home = root / "profile"
     path = preferences(home) / "lighting.txt"
 
-    def run(mode, app=checkout, profile=home):
+    def run(mode, app=checkout, profile=home, pick_at=None):
         env = dict(environment(profile), GREN_EDITOR_TEST=mode, GREN_EDITOR_ROOT=str(root))
+        if pick_at is not None:
+            env["GREN_PICK_AT"] = " ".join(map(str, pick_at))
         args = {"characters": ["--characters"], "characters-reload": ["--characters"], "survivors": ["--preview", "9"],
                 "robots": ["--preview", "26"]}.get(mode, ["--solo"])
         subprocess.run([app / "editor_test", *args, "--threaded"],
@@ -172,9 +178,9 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         node["name"] = "Renamed " + node["name"]
         if "Lighting" in node["name"] or "Props" in node["name"]:
             node.get("children", []).reverse()
-    source.write_bytes(encode(reordered, chunk))
+    renamed = encode(reordered, chunk)
+    source.write_bytes(renamed)
     validate(source)
-    source.write_bytes(original)
     panel = root / "panel"
     # The editor operates on a private document, including its save path.
     rooms.write_text("""Fieldwork acoustics 1
@@ -184,6 +190,19 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
 12.7 2 -7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Northeast room
 12.7 2 7.5 10.6 5 15 5 0.25 0 0.46 0.45 0.36 0.34 |Southeast room
 """)
+    # Click a rotating model with a coincident probe and a swaying instance
+    # of a shared mesh. Both clicks must follow their renamed owner's ID.
+    for name in ("IMN1 golden eye", "Pine tree 01"):
+        target = nodes[name]
+        source.write_bytes(renamed)
+        run("marker-pick", profile=root / "picking", pick_at=position(target))
+        picked, _ = decode(source.read_bytes())
+        marker, = [n for n in picked["nodes"] if n["name"] == "Picked marker"]
+        assert marker["extras"]["fieldwork"]["id"] == target["extras"]["fieldwork"]["id"]
+        assert abs(position(marker)[0] - position(target)[0] - .125) < .0001
+        probe, = [n for n in picked["nodes"] if n["name"] == "Renamed Northwest gold reflection"]
+        assert all(abs(a - b) < .0001 for a, b in zip(position(probe), position(nodes["Northwest gold reflection"])))
+    source.write_bytes(original)
     run("tags", profile=panel)
     run("volumes", profile=panel)
     run("scenery-edit", profile=panel)

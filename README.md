@@ -125,6 +125,8 @@ Save the GLB and restart Grenville to play the changes. The live match keeps its
 
 ### Map contents
 
+In **F12**, click a model linked to a map marker to select that marker in the inspector. If the inspector shows interactions, choose **Entity** to edit the transform. In solo from a source checkout, clicking the model opens **Edit GLB** automatically. Save or undo local edits first. Use **X-ray** to select a marker behind the model or **Live** to inspect the running object.
+
 In a source checkout, open **F12 → Local layer / Edit GLB → Markers**. Search for a name such as `Pine tree 01`, `Camp crate 01` or `Hall north light`. Use **Tags** to filter by **Tree**, **Bush**, **Crate**, **Lighting**, **Geometry** or **Collider**. The live hierarchy also shows individual names for movable props such as `Chair 01`.
 
 Select a marker to change its name or transform in the inspector. Under **Components**, use the Grenville component’s `body` setting to choose `none` (visual only), `sensor` (passable) or `solid` (blocks movement and navigation). Trees and camp crates start solid. Bushes, lanterns and light sources start as sensors. Many walls and floors share a separate collider across several visual pieces. Move that collider too when changing the layout. Save the GLB and restart Grenville to play the changes.
@@ -358,7 +360,7 @@ FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast bench-gtao -- --height 
 
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 75 with scene geometry, the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 76 with scene geometry, the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
 
 With an extracted SDK, run `zig build -j4 -Dfieldwork-sdk=/path/to/engine`. The game, its shaders, the analyzer and `package` use the installed SDK. Shared F12 tests need the separate server tools.
 

@@ -14,6 +14,7 @@
       }                                                                 \
    } while (0)
 static const char *mode;
+static V pickTarget;
 static int step;
 static unsigned tick, actors, editorFrames;
 // Copy values only. The SDK lends the panel, canvas and camera during the callback.
@@ -34,6 +35,15 @@ static bool observe_panel(fw_game_t *game, fw_editor_panel_t *e)
       ++panel.draws;
    if (e->phase == FW_EDITOR_PANEL_OPEN && mode && !strcmp(mode, "volumes"))
       *e->camera = (fw_camera_t){.eye = {4, 6.5f, 33}, .yaw = -.29f, .pitch = -.26f, .vertical_fov = 1.06f};
+   if (e->phase == FW_EDITOR_PANEL_OPEN && mode && !strcmp(mode, "marker-pick"))
+   {
+      const char *target = getenv("GREN_PICK_AT");
+      REQUIRE(target && sscanf(target, "%f %f %f", &pickTarget.x, &pickTarget.y, &pickTarget.z) == 3);
+      // Blank markers spawn four metres down the center ray. Keep the model
+      // closer so the test also catches a marker picking through its surface.
+      *e->camera = (fw_camera_t){.eye = add(pickTarget, v(1.8f, 0, 1.8f)),
+                                 .yaw = -.25f * PI, .vertical_fov = .84f};
+   }
    if (e->ui && e->ui->scale > 0)
    {
       panel.width = e->ui->width;
@@ -1234,6 +1244,70 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          case 36:
             REQUIRE(!panel.open && !l->open);
             puts("F12 tags, filtered acoustic entities, inspector, preview, shared history and save passed");
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
+   if (!strcmp(mode, "marker-pick"))
+   {
+      float left = 288 - panel.width;
+      float center = 288 - .5f * panel.width;
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, left + 49, panel.height - 43); break; // Unsaved local marker
+         case 2:
+            REQUIRE(panel.selected && panel.dirty);
+            click(game, 269, 76); // Clear selection so the gizmo cannot claim the click
+            break;
+         case 3:
+            REQUIRE(!panel.selected && panel.dirty);
+            click(game, center, .5f * panel.height);
+            break;
+         case 4:
+            REQUIRE(!panel.selected && panel.dirty);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
+            break;
+         case 5:
+            REQUIRE(!panel.dirty);
+            click(game, center, .5f * panel.height);
+            break;
+         case 6:
+            REQUIRE(l->inspector && panel.selected && !panel.dirty);
+            click(game, 64, 130); // Entity tab if the interaction inspector is open
+            break;
+         case 7: click(game, 96, 156); break; // Position X
+         case 8:
+         {
+            char x[32];
+            snprintf(x, sizeof x, "%.5f", pickTarget.x + .125f);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = x}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         }
+         case 9:
+            REQUIRE(panel.dirty);
+            click(game, 269, 76); // Clear selection and try again in the open GLB
+            break;
+         case 10:
+            REQUIRE(!panel.selected && panel.dirty);
+            click(game, center, .5f * panel.height);
+            break;
+         case 11:
+            REQUIRE(panel.selected && panel.dirty);
+            click(game, 100, 102); // Name
+            break;
+         case 12:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Picked marker"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         case 13:
+            REQUIRE(panel.dirty);
+            click(game, 168, 17);
+            break;
+         case 14:
+            REQUIRE(!panel.dirty);
             fw_game_exit(game, 0);
             break;
       }
