@@ -805,18 +805,22 @@ static Character prepare_character(Models *equipment, Character actor, V feet, f
 }
 
 // The authority needs the same hand targets without submitting any meshes.
-Character survivor_character(const Simulation *s, Models *equipment, int index, V feet, float yaw, float height,
+Character survivor_character(const Level *level, Models *equipment, int index, V feet, float yaw, float height,
                              const Player *p, int avatar)
 {
-   Character c = {.index = index, .player = p, .animation = {.binding = avatar, .time = s->time, .loop = true}};
+   Character c = {.index = index, .player = p, .animation = {.binding = avatar, .time = level->sim.time, .loop = true}};
    if (p)
-      c.gait = s->gait[index];
+   {
+      c.gait = level->sim.gait[index];
+      if (p->hp && !p->seat)
+         c.lift = (1 - ground_speed(level, p->pos)) * .5f;
+   }
    return prepare_character(equipment, c, feet, yaw, height);
 }
 
 void survivor(Models *m, int index, V feet, float yaw, float height, const Player *p, int avatar)
 {
-   Character c = survivor_character(m->g->sim, m, index, feet, yaw, height, p, avatar);
+   Character c = survivor_character(m->g->level, m, index, feet, yaw, height, p, avatar);
    skin_character(m, &c, NULL);
 }
 

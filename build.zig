@@ -38,6 +38,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "include/fieldwork/game.h",
         "include/fieldwork/geometry_policy.h",
         "include/fieldwork/animator.h",
+        "include/fieldwork/surface_layer.h",
         "include/fieldwork/ragdoll.h",
         "include/fieldwork/editor_ragdoll.h",
         "include/fieldwork/interaction.h",
@@ -64,6 +65,9 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize) Engine {
         "include/SDL3/SDL.h",
         b.fmt("bin/shaders/scene.frag.{s}", .{shader_ext}),
         b.fmt("bin/shaders/shadow_fade.frag.{s}", .{shader_ext}),
+        b.fmt("bin/shaders/layer.vert.{s}", .{shader_ext}),
+        b.fmt("bin/shaders/layer.frag.{s}", .{shader_ext}),
+        b.fmt("bin/shaders/wet_layer.frag.{s}", .{shader_ext}),
         b.fmt("bin/shaders/gtao.frag.{s}", .{shader_ext}),
         b.fmt("bin/shaders/gtao_resolve.frag.{s}", .{shader_ext}),
         "bin/assets/audio",
@@ -206,6 +210,7 @@ fn executable(b: *Build, engine: Engine, optimize: Optimize, game: [4]Path, test
         m.addObjectFile(object(b, engine, optimize, "gtao", &.{"tests/gtao.c"}, true));
         m.addObjectFile(object(b, engine, optimize, "shared", &.{"tests/shared.c"}, true));
         m.addObjectFile(object(b, engine, optimize, "replay", &.{"tests/replay.c"}, true));
+        m.addObjectFile(object(b, engine, optimize, "ground", &.{"tests/ground.c"}, true));
     }
     return link(b, engine, m, name);
 }
@@ -356,7 +361,7 @@ pub fn build(b: *Build) void {
     bench.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
     if (b.args) |args| bench.addArgs(args);
     b.step("bench-gtao", "Measure Grenville offscreen with GTAO toggled or continuously enabled").dependOn(&bench.step);
-    for ([_][]const u8{ "editor", "replay" }) |suite| {
+    for ([_][]const u8{ "editor", "replay", "ground" }) |suite| {
         const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });
         test_cmd.step.dependOn(install);
         if (std.mem.eql(u8, suite, "replay")) test_cmd.step.dependOn(&audit.step);

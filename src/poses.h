@@ -64,6 +64,7 @@ typedef struct
    int index;
    Gait gait;
    fw_animator_t animation;
+   float lift;
    Pose3 *weapon;
    int weaponParts;
    fw_ik_target_t goals[4];  // Right hand, left hand, right foot, left foot.
@@ -74,7 +75,7 @@ typedef struct
    bool armed;
 } Character;
 bool draw_fall(Models *m, int i, float alpha, RobotPose *mounts);
-Character survivor_character(const Simulation *s, Models *equipment, int index, V feet, float yaw, float height,
+Character survivor_character(const Level *level, Models *equipment, int index, V feet, float yaw, float height,
                              const Player *p, int avatar);
 Character robot_character(int index, const Robot *robot, Gait gait, float time);
 const fw_ragdoll_rig_t *robot_rig(const App *g);

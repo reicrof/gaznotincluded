@@ -54,6 +54,8 @@ void shove(Quad *q, V direction)
 static void suspension(App *g, Quad *q)
 {
    float axle[2] = {0}, side[2] = {0}, sum = 0, high = -100;
+   V contact[4] = {0};
+   bool touches[4] = {0};
    int front[2] = {0}, across[2] = {0}, n = 0;
    for (int a = 0; a < 2; a++)
       for (int b = 0; b < 2; b++)
@@ -62,6 +64,9 @@ static void suspension(App *g, Quad *q)
          Hit h = cast(g, add(hub, up(.45f)), up(-1), 1.47f, 0, -1);
          if (!h.what)
             continue;
+         int k = a * 2 + b;
+         touches[k] = h.what == MAP && h.normal.y > .85f && hub.y - h.point.y < .77f;
+         contact[k] = h.point;
          axle[a] += h.point.y;
          side[b] += h.point.y;
          front[a]++;
@@ -92,6 +97,8 @@ static void suspension(App *g, Quad *q)
       pitch = atan2f(q->vy * q->speed, 16 + q->speed * q->speed);
       roll = 0;
    }
+   for (int k = 0; k < 4; k++)
+      wheel_track(g, k, grounded && touches[k] ? contact + k : NULL, q->yaw, q->slip);
    q->grounded = grounded;
    q->pos.y += q->vy * DT;
    if (n && q->pos.y < high + .31f)
@@ -177,6 +184,8 @@ void drive(App *g)
    if (q->grounded)
    {
       float power = (g->sim->m.upgrades & 1) ? 1.3f : 1;
+      // The suspension rests 60 cm above support, versus 90 cm for a pawn.
+      power *= ground_speed(g->level, add(q->pos, up(.30f)));
       q->speed = clamp(q->speed + c.move * DT * 12 * power, -7 * power, 12 * power);
       // Resolve momentum in the new wheel frame before applying lateral grip.
       float turn = c.strafe * DT * 1.85f * clamp(q->speed, -1, 1);

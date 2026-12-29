@@ -355,8 +355,34 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     path.write_text(saved)
     run("upgrade", package)
     assert path.read_text() == saved and shipped.read_bytes() == published
+    for material in ("none", "mud", "snow", "sand"):
+        shipped.write_bytes(modify(published, "Snowfield 01", lambda n:
+                                   components(n)["fieldwork.surface"].update(preset=material, thickness=.23, recovery=0)))
+        validate(shipped)
+    # A standalone F12 marker can replace the attached patch on a solid floor.
+    doc, tail = decode(published)
+    doc["scenes"][0]["nodes"].append(len(doc["nodes"]))
+    patch = {"name": "Trail", "translation": [24, -.1, 4], "extras": {"fieldwork": {
+        "version": 1, "id": "9f0bdd96-04b8-4f4d-a24b-0a09d7418292", "components": {
+            "fieldwork.surface": {"version": 1, "preset": "sand", "grain": .3}}}}}
+    doc["nodes"].append(patch)
+    shipped.write_bytes(encode(doc, tail))
+    validate(shipped, False)  # Two active receivers on the same layout.
+    deck = next(n for n in doc["nodes"] if n.get("name") == "Snowfield 01")
+    components(deck)["fieldwork.surface"]["preset"] = "none"
+    shipped.write_bytes(encode(doc, tail))
+    validate(shipped)
+    patch["translation"][1] = .4
+    shipped.write_bytes(encode(doc, tail))
+    validate(shipped, False)  # Unsupported.
     for name, component, fields in [
         ("Moonlight", "grenville.moon", {"intensity": "nan"}),
+        ("Snowfield 01", "fieldwork.surface", {"preset": "invalid"}),
+        ("Snowfield 01", "fieldwork.surface", {"grain": 1.1}),
+        ("Snowfield 01", "fieldwork.surface", {"wetness": -.5}),
+        ("Snowfield 01", "fieldwork.surface", {"thickness": .42}),
+        ("Snowfield 01", "fieldwork.surface", {"recovery": -4}),
+        ("Snowfield 01", "fieldwork.surface", {"width": 155}),
         ("Hall center light", "grenville.lamp", {"circuit": "bad"}),
         ("Hall center light", "fieldwork.light", {"cast_shadows": 3}),
         ("Hall center light", "grenville.lamp", {"pulse": -1}),

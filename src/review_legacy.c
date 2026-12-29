@@ -419,6 +419,7 @@ bool legacy_frame(App *g, const fw_match_view_t *viewer, fw_match_scene_t *scene
          if (m->player[i].in && (!hands[i] || !body[i]))
             return false;
 
+   g->level->tracks.marks.serial = 0; // Pose-era files have no surface journal.
    // All rows are consistent. Preserve the original authored defaults for
    // furniture without a pose when a new layout is loaded.
    if (rebuild)

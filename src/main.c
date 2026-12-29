@@ -582,6 +582,7 @@ int main(int argc, char **argv)
        .init = init,
        .load_data = o.shared ? NULL : load_lodge,
        .components = lodge_catalog(),
+       .editor_groups = "Surfaces",
        .interactions = {actions, COUNT(actions)},
        .contact = interaction_contact,
        .editor_validate_source = lighting_check_map,

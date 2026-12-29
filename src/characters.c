@@ -145,7 +145,7 @@ void release_survivor(App *g, int i, V from)
    Simulation *s = g->sim;
    const Player *p = s->m.player + i;
    fw_animators_t actors = fw_animators(g->reg, g->authorityAnimations, AVATARS);
-   Character c = survivor_character(s, NULL, i, sub(p->pos, up(.9f)), p->yaw, 1.8f, p, p->avatar);
+   Character c = survivor_character(g->level, NULL, i, sub(p->pos, up(.9f)), p->yaw, 1.8f, p, p->avatar);
    fw_animated_actor_t source = fw_animator_sample(actors, s->pawn[i], c.animation, &c);
    if (!source.binding)
       return;
@@ -234,6 +234,20 @@ static fw_pose_t *solve_character(const fw_animated_actor_t *actor, fw_model_ins
       fw_ik_target_t goal = c->goals[i];
       if (i < 2)
          goal.position = add(goal.position, offset);
+      else if (c->lift > 0 && !goal.weight)
+      {
+         // Lift the animated ankle only during the swing phase. The
+         // planted foot stays on the supporting collider under the layer.
+         float swing = fmaxf(0, sinf(c->gait.stride + (i == 3 ? PI : 0)));
+         V ankle, knee;
+         if (swing && fw_pose_point_world(pose, a->chain[i].tip, ZERO, &ankle) &&
+             fw_pose_point_world(pose, a->chain[i].middle, ZERO, &knee))
+         {
+            goal.position = add(ankle, up(c->lift * swing));
+            goal.pole = add(knee, forward(-c->animation.yaw));
+            goal.weight = c->gait.weight * (1 - c->gait.air);
+         }
+      }
       if (goal.weight > 0)
          fw_pose_solve_two_bone(pose, a->chain[i], goal);
    }

@@ -218,7 +218,11 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    REQUIRE(!fw_window_captured(g->game->window));
    draw(ctx, scene);
    if (step && !strcmp(mode, "entities"))
+   {
       check_owners(g, scene);
+      REQUIRE(scene->layer_count == 1 && scene->layers[0].thickness == .08f);
+      REQUIRE(scene->layers[0].history == &g->level->tracks.marks);
+   }
    actors = 0;
    for (unsigned i = 0; i < scene->model_batch_count; i++)
    {
@@ -1267,7 +1271,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 4:
             REQUIRE(!panel.selected && panel.dirty);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
+            click(game, left + 369, 17); // Toolbar Undo works with either platform shortcut.
             break;
          case 5:
             REQUIRE(!panel.dirty);
@@ -1673,6 +1677,15 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
       return check_probes(display, config, module, launch);
    if (getenv("GREN_GTAO_BENCH"))
       return bench_gtao(display, config, module, launch);
+   if (getenv("GREN_GROUND_TEST"))
+   {
+      void ground_test_setup(fw_game_module_t *);
+      fw_game_module_t test = *module;
+      fw_game_config_t options = *config;
+      options.offscreen = options.fixed_frame = true;
+      ground_test_setup(&test);
+      return fw_game_run_on_display(display, &options, &test, launch);
+   }
    if (getenv("GREN_SHARED_TEST"))
    {
       fw_game_module_t shared = *module;

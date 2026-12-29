@@ -288,7 +288,7 @@ static Player replay(App *g, fw_net_prediction_window_t window)
       const Sample *s = &pr->history[n % INPUT_HISTORY];
       if (s->sequence != n)
          break;
-      V speed = walk_velocity(&p, &s->cmd);
+      V speed = mul(walk_velocity(&p, &s->cmd), ground_speed(g->level, p.pos));
       p.jump = fmaxf(0, p.jump - DT);
       if ((s->cmd.actions & JUMP) && grounded && !p.jump)
       {

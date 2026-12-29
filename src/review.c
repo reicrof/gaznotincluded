@@ -1,8 +1,10 @@
 #include "review_internal.h"
 #include "fieldwork_world.h"
 
-enum { LAST_POSE_RELEASE = 8, WORLD_RELEASE = 9, BURST_TICKS = 2 * FW_TICK_RATE, AMBIENT_TICKS = 7 * FW_TICK_RATE };
-_Static_assert(FW_SHARED_BYTES <= (int)FW_MATCH_WORLD_BYTES, "Increase the match world bound");
+enum { LAST_POSE_RELEASE = 8, FIRST_WORLD_RELEASE = 9, TRACK_RELEASE = 10, WORLD_RELEASE = TRACK_RELEASE,
+       BURST_TICKS = 2 * FW_TICK_RATE, AMBIENT_TICKS = 7 * FW_TICK_RATE };
+_Static_assert(FW_SHARED_BYTES + sizeof(fw_surface_history_t) <= FW_MATCH_WORLD_BYTES,
+               "Public world and full contact journal must fit together");
 
 fw_match_version_t match_version(const App *g)
 {
@@ -64,6 +66,16 @@ void gren_match_sample(const fw_game_t *game, fw_match_sample_t *out)
    const Simulation *s = g->sim;
    if (!fw_shared_sample(game->level, s, out))
       return;
+   // Keep the generated world prefix stable. Only the public mark ring is
+   // shared, never physics handles or the interpolation state of each foot.
+   size_t size = fw_surface_write(&g->level->tracks.marks, out->world + FW_SHARED_BYTES,
+                                  sizeof out->world - FW_SHARED_BYTES);
+   if (!size)
+   {
+      out->failed = true;
+      return;
+   }
+   out->world_bytes += size;
    out->players = s->roster;
    for (unsigned i = 0; i < MAXP; i++)
    {
@@ -196,9 +208,19 @@ static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_
 {
    const fw_match_frame_t *frame = viewer->frame;
    Simulation *next = fw_alloc_push_struct(g->game->frame, Simulation);
-   if (!fw_shared_decode(next, frame->world, frame->world_bytes) || !valid_scene(g, next) ||
+   bool tracks = viewer->info->version.release >= TRACK_RELEASE;
+   if (!frame->world || frame->world_bytes < FW_SHARED_BYTES || (!tracks && frame->world_bytes != FW_SHARED_BYTES) ||
+       !fw_shared_decode(next, frame->world, FW_SHARED_BYTES) || !valid_scene(g, next) ||
        (frame->players && fw_roster_hash(frame->players, 0) != fw_roster_hash(&next->roster, 0)))
       return false;
+   // The decoder validates the entire suffix before replacing any marks.
+   // Reuse the viewer journal, even on a cold seek into another layout.
+   fw_surface_history_t *marks = &g->level->tracks.marks;
+   if (tracks && !fw_surface_read(marks, frame->world + FW_SHARED_BYTES,
+                                  frame->world_bytes - FW_SHARED_BYTES, PRINT_TYPES))
+      return false;
+   if (!tracks)
+      marks->serial = 0;
    Simulation *s = g->sim;
    int target = fw_match_player_slot(frame, viewer->target);
    bool outside = viewer->mode != FW_MATCH_EYES || (unsigned)target >= MAXP;
@@ -372,7 +394,7 @@ bool review_file(App *g)
       request = NULL;
    // Releases 1 through 8 used the original pose schema.
    fw_match_version_t version = match_version(g);
-   if (fw_game_match_review(g->game, request, version, NULL, 0))
+   if (fw_game_match_review(g->game, request, version, (uint64_t[]){FIRST_WORLD_RELEASE}, 1))
       return true;
    version.release = LAST_POSE_RELEASE;
    version.schema = 1;
@@ -421,10 +443,10 @@ static bool prepare_scene(const fw_game_t *game, const fw_match_view_t *viewer, 
    if (!out->entities || !viewer->frame || !viewer->info)
       return false;
    uint64_t release = viewer->info->version.release;
-   if (!release || (release > LAST_POSE_RELEASE && release != WORLD_RELEASE))
+   if (!release || release > WORLD_RELEASE)
       return false;
-   bool ready = release == WORLD_RELEASE ? display_world(g->matchScene, viewer, out)
-                                         : legacy_frame(g->matchScene, viewer, out);
+   bool ready = release >= FIRST_WORLD_RELEASE ? display_world(g->matchScene, viewer, out)
+                                                : legacy_frame(g->matchScene, viewer, out);
    if (!ready)
       return false;
    review_audio(g, viewer);

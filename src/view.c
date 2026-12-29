@@ -65,6 +65,7 @@ V present_effect(App *g, Effect e, unsigned elapsed)
 
 void effect(App *g, Effect e)
 {
+   ground_impact(g, e);
    record_effect(g, e);
    V at = present_effect(g, e, 0);
    if (!g->reviewAudio.active)
@@ -648,6 +649,7 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
          own_boxes(s, first, models.owner);
       }
    }
+   ground_draw(ctx, scene);
    atmosphere(ctx, scene);
    particles(s, g);
    fw_rigid_batch_t *b = fw_scene_rigid_batches(scene, f, 2);

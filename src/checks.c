@@ -319,7 +319,7 @@ static bool effect_checks(fw_alloc_t *frame)
    gren_match_sample(&game, &sample);
    Simulation recorded;
    unsigned found = 0;
-   if (fw_shared_decode(&recorded, sample.world, sample.world_bytes))
+   if (sample.world_bytes > FW_SHARED_BYTES && fw_shared_decode(&recorded, sample.world, FW_SHARED_BYTES))
       for (unsigned i = 0; i < recorded.nextCue; ++i)
       {
          const Effect *e = &recorded.cues[i].effect;
@@ -371,7 +371,8 @@ static void sound_checks(App *g)
    fw_match_sample_t sample = {0};
    gren_match_sample(&(fw_game_t){.state = host}, &sample);
    Simulation *decoded = fw_alloc_push_struct(g->game->frame, Simulation);
-   CHECK(fw_shared_decode(decoded, sample.world, sample.world_bytes) && sample.count == MAXP);
+   CHECK(sample.world_bytes > FW_SHARED_BYTES && fw_shared_decode(decoded, sample.world, FW_SHARED_BYTES));
+   CHECK(sample.count == MAXP);
    CHECK(decoded->cues[(decoded->nextCue - 1) % CUE_HISTORY].effect.a.x == CUE_HISTORY - 1);
    for (int i = 0; i < FALLS; ++i)
       CHECK(decoded->falls[i].serial == (unsigned)i + 2);
@@ -846,6 +847,48 @@ static void furniture_checks(App *g)
    g->sim->cmd[0] = g->sim->cmd[1] = (Cmd){0};
 }
 
+static void ground_checks(App *g)
+{
+   Simulation *s = g->sim;
+   Player saved = s->m.player[0];
+   Gait gait = s->gait[0];
+   GroundTracks prior = g->level->tracks;
+   g->level->tracks = (GroundTracks){0};
+   fw_surface_layer_t l = ground_layer(g->level);
+   CHECK(l.thickness == .08f && l.recovery_ticks == 90 * FW_TICK_RATE);
+   Player *p = s->m.player;
+   *p = (Player){.hp = 1, .in = true, .pos = {4, .9f, 16}};
+   s->gait[0] = (Gait){0};
+   ground_contacts(g);
+   CHECK(!g->level->tracks.marks.serial);
+   p->pos = v(4,.8f,25);
+   p->jump = .2f;
+   ground_contacts(g);
+   CHECK(!g->level->tracks.marks.serial);
+   p->jump = 0;
+   s->gait[0].landing = .24f;
+   ground_contacts(g);
+   CHECK(g->level->tracks.marks.serial == 2);
+   float groove = fw_surface_compression(&l, v(4.112f, -.1f, 25));
+   float lug = fw_surface_compression(&l, v(4.112f, -.1f, 24.97f));
+   CHECK(groove > .65f && lug > .9f && lug > groove);
+   s->gait[0] = (Gait){.weight = 1, .speed = 4, .travel = {0,0,-1}, .stride = PI};
+   p->pos.z -= .74f;
+   ground_contacts(g);
+   CHECK(g->level->tracks.marks.serial == 3 && g->level->tracks.marks.marks[2].brush == SOLE);
+   s->gait[0].foot = 1;
+   ground_contacts(g);
+   CHECK(g->level->tracks.marks.serial == 3 && ground_speed(g->level, p->pos) == 1);
+   g->level->lodge.cover.material.thickness = .28f;
+   CHECK(ground_speed(g->level, p->pos) < .8f && ground_speed(g->level, v(0,.9f,0)) == 1);
+   g->level->lodge.cover.material.thickness = l.thickness;
+   ground_impact(g, (Effect){.kind=FX_BULLET, .a={4,-.1f,22}, .b={0,1,0}});
+   CHECK(g->level->tracks.marks.serial == 4 && g->level->tracks.marks.marks[3].brush == PUNCTURE);
+   s->m.player[0] = saved;
+   s->gait[0] = gait;
+   g->level->tracks = prior;
+}
+
 static void vehicle_checks(App *g)
 {
    Match *m = &g->sim->m, original = *m;
@@ -861,12 +904,15 @@ static void vehicle_checks(App *g)
    *cmd = (Cmd){.actions = SHOVE, .toss = 1};
    interact(g, 0);
    CHECK(q->side < -3 && q->parking > 0 && q->shove > .79f && !p->throwTime);
+   unsigned parked = g->level->tracks.marks.serial;
    float sideways = q->side;
    shove(q, right(q->yaw));
    CHECK(q->side == sideways);
    for (int j = 0; j < 50; j++)
       drive(g);
    CHECK(q->grounded && !q->parking && !q->shove && q->pos.x < -.7f);
+   CHECK(g->level->tracks.marks.serial >= parked + 4);
+   CHECK(g->level->tracks.marks.marks[parked % FW_SURFACE_MARKS].brush == TREAD);
    *cmd = (Cmd){0};
    p->seat = 1;
    for (int j = 0; j < 5; j++)
@@ -1607,6 +1653,7 @@ void test_tick(App *g)
             break;
          case 3:
             furniture_checks(g);
+            ground_checks(g);
             vehicle_checks(g);
             trade_checks(g);
             eye_checks(g);
@@ -2295,6 +2342,14 @@ void coop_check(App *g)
          if (m->run == 1)
          {
             CHECK(shots && kills && m->balance == 2);
+            // The guest must actually have received host contacts during
+            // the waves, including across loss, reordering and reconnects.
+            const fw_surface_history_t *h = &g->level->tracks.marks;
+            bool footprints = false;
+            for (unsigned i = 0; i < h->serial && i < FW_SURFACE_MARKS; ++i)
+               if (h->marks[i].pressure && (h->marks[i].brush == METAL_FOOT || h->marks[i].brush == HEAVY_FOOT))
+                  footprints = true;
+            CHECK(footprints);
             if (g->guest)
                CHECK(g->mp.ackSamples && g->mp.prediction.feedbackCount);
          }

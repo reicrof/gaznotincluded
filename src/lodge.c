@@ -533,6 +533,51 @@ static bool environment(const fw_map_file_t *file, const fw_map_node_t *node, Ma
    return true;
 }
 
+// A single authoritative contact journal belongs to each layout. A layer
+// may sit on a solid box or be a standalone marker on the same flat deck.
+static bool bind_ground(const fw_map_file_t *file, LodgeMap *map)
+{
+   unsigned count;
+   const fw_surface_patch_t *patches = fw_map_surface_patches(fw_map_file_asset(file), &count);
+   for (unsigned k = 0; k < count; ++k)
+   {
+      const fw_surface_patch_t *p = patches + k;
+      if (p->material.thickness > .35f || p->material.recovery > 600)
+         return false;
+      unsigned support = 0;
+      for (unsigned i = 1; i <= map->count; ++i)
+      {
+         const LodgeNode *o = map->nodes + i;
+         const fw_instance_t *b = &o->shape;
+         bool attached = o->uid.high == p->uid.high && o->uid.low == p->uid.low;
+         if (o->schema == SURFACE_DATA && o->body == SOLID && !b->tilt && !b->yaw &&
+             fabsf(p->center.y - b->center.y - .5f * b->size.y) < .01f &&
+             2 * fabsf(p->center.x - b->center.x) + p->width <= b->size.x + .001f &&
+             2 * fabsf(p->center.z - b->center.z) + p->length <= b->size.z + .001f)
+         {
+            support = i;
+            if (attached)
+               break;
+         }
+         else if (attached)
+            return false;
+      }
+      if (!support)
+         return false;
+      for (int i = 0; i < COUNT(map->layouts); ++i)
+      {
+         if (!(map->nodes[support].layouts & (1 << i)))
+            continue;
+         Lodge *l = map->layouts + i;
+         if (l->coverNode)
+            return false;
+         l->coverNode = support;
+         ground_configure(l, p);
+      }
+   }
+   return true;
+}
+
 static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights)
 {
    if (!map->nodes)
@@ -680,6 +725,8 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
    for (int i = 0; i < ENV_COUNT; ++i)
       if (lights->environment[i] < 0)
          return false;
+   if (!bind_ground(file, map))
+      return false;
    lights->hash = lighting_hash(&lights->defaults, &lights->rig);
    return lights->hash != 0;
 }
@@ -852,6 +899,9 @@ void build_lodge(App *g, int count)
 {
    Lodge *l = &g->level->lodge;
    *l = g->map->layouts[count <= 3 ? 0 : count <= 6 ? 1 : 2];
+   // A viewer has already decoded the requested frame before binding its layout.
+   if (!g->reviewLevel)
+      memset(&g->level->tracks, 0, sizeof g->level->tracks);
    memcpy(g->level->furn, g->map->props, sizeof g->level->furn);
    for (int i = 0; i < PROPS; ++i)
    {

@@ -600,8 +600,8 @@ static void check_sharing(fw_game_t *game, fw_match_sample_t *a, fw_match_sample
    live->input.host.input[1] = UINT64_C(0x1a775492ca3d51ab);
    gren_match_sample(game, b);
    live->input = saved;
-   REQUIRE(a->world_bytes == FW_SHARED_BYTES && b->world_bytes == a->world_bytes);
-   REQUIRE(!memcmp(a->world, b->world, FW_SHARED_BYTES));
+   REQUIRE(a->world_bytes > FW_SHARED_BYTES && b->world_bytes == a->world_bytes);
+   REQUIRE(!memcmp(a->world, b->world, a->world_bytes));
    REQUIRE(a->count == b->count && a->event_count == b->event_count);
    REQUIRE(fw_roster_hash(&a->players, 0) == fw_roster_hash(&b->players, 0));
    for (unsigned i = 0; i < a->count; i++)
@@ -781,6 +781,15 @@ static void compare_effects(App *g, fw_match_view_t view)
          live->sim->tails[1] = (FieldTail){s->m.area[1].pos, SMOKE, n};
          s->m.area[1] = (Field){0};
       }
+      if (n == 229)
+      {
+         fw_surface_layer_t layer = ground_layer(live->level);
+         fw_surface_history_t *marks = &live->level->tracks.marks;
+         REQUIRE(fw_surface_stamp(marks, &layer, SOLE, v(4,-.1f,25), 0, .9f));
+         REQUIRE(fw_surface_stamp(marks, &layer, PUNCTURE, v(5,-.1f,25), 0, 1));
+         REQUIRE(fw_surface_stroke(marks, &layer, TREAD, v(6,-.1f,25), v(6,-.1f,25.25f), 0, .8f, 0));
+         REQUIRE(fw_surface_stamp(marks, &layer, CRATER, v(8,-.1f,25), 0, 1));
+      }
       if (n == 240)
       {
          // Every new kind must have a representative case.
@@ -809,7 +818,7 @@ static void compare_effects(App *g, fw_match_view_t view)
    view.frame = &f;
    view.mode = FW_MATCH_EYES;
    view.target = CREW;
-   REQUIRE(view.info->version.release == 9);
+   REQUIRE(view.info->version.release == 10);
    for (int pass = 0; pass < 2; ++pass)
    {
       REQUIRE(match_render().prepare(g->game, &view, &out));
@@ -823,6 +832,12 @@ static void compare_effects(App *g, fw_match_view_t view)
          for (int j = 0; j < 3; j++)
             REQUIRE(len(sub(before[i].shape.axes[j], after[i].shape.axes[j])) < .00001f);
       }
+      fw_surface_layer_t layer = ground_layer(scene->level);
+      fw_surface_layer_t originalLayer = ground_layer(live->level);
+      // Sample the same tread groove in the live and restored record.
+      float pressed = fw_surface_compression(&originalLayer, v(4,-.1f,25));
+      REQUIRE(pressed > .6f && scene->level->tracks.marks.serial == 4);
+      REQUIRE(fw_surface_compression(&layer, v(4,-.1f,25)) == pressed);
       REQUIRE(fw_particles_count(host.level) > 1000);
       REQUIRE(fw_particles_count(scene->reviewLevel) == fw_particles_count(host.level));
       REQUIRE(fw_decals_count(host.level) == 6 && fw_decals_count(scene->reviewLevel) == 6);
@@ -855,6 +870,20 @@ static void compare_effects(App *g, fw_match_view_t view)
          fprintf(stderr, "Live vs cold seek, tick %u player 1 alpha 1: %s\n", s->now, difference);
       REQUIRE(!difference);
    }
+   // Rebuild this exact tick with the sole changed to its companion scuff.
+   // Other effects, including snowfall and impacts, remain identical.
+   unsigned all = fw_particles_count(scene->reviewLevel);
+   uint8_t *brush = sample.world + FW_SHARED_BYTES + offsetof(fw_surface_history_t, marks) +
+                    offsetof(fw_surface_mark_t, brush);
+   REQUIRE(*brush == SOLE);
+   *brush = SCUFF;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   unsigned quiet = fw_particles_count(scene->reviewLevel);
+   REQUIRE(all > quiet && all - quiet < 20);
+   *brush = SOLE;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   REQUIRE(fw_particles_count(scene->reviewLevel) == all);
+
    view.target = CREW + 1;
    REQUIRE(match_render().prepare(g->game, &view, &out));
    REQUIRE(scene->input.me == 1 && self(scene)->gear[3].ammo == 17 && scene->sim->view.drawTime == .0875f);
@@ -884,10 +913,43 @@ static void compare_effects(App *g, fw_match_view_t view)
       effect(live, (Effect){at, end, FX_TRACER, -1, 0});
    sample = (fw_match_sample_t){0};
    gren_match_sample(&host, &sample);
-   REQUIRE(sample.world_bytes == FW_SHARED_BYTES);
+   REQUIRE(sample.world_bytes == f.world_bytes && f.world_bytes > FW_SHARED_BYTES);
    f.pose_count = sample.count;
    REQUIRE(match_render().prepare(g->game, &view, &out));
    REQUIRE(active_effects(scene, FX_TRACER) == COUNT(s->fx));
+   // Release 9 is the exact generated prefix. It cannot inherit marks from
+   // a later recording, and it must reject unrecognized trailing data.
+   fw_match_info_t prior = *view.info;
+   prior.version.release = 9;
+   fw_match_view_t old = view;
+   old.info = &prior;
+   REQUIRE(!match_render().prepare(g->game, &old, &out));
+   f.world_bytes = FW_SHARED_BYTES;
+   REQUIRE(match_render().prepare(g->game, &old, &out));
+   REQUIRE(scene->level->tracks.marks.serial == 0);
+   REQUIRE(!match_render().prepare(g->game, &view, &out));
+
+   // Exercise a wrapped journal alongside the complete generated world.
+   fw_surface_history_t *tracks = &live->level->tracks.marks;
+   fw_surface_mark_t sole = tracks->marks[0];
+   sole.tick = 1;
+   for (unsigned i = 0; i < FW_SURFACE_MARKS; ++i)
+   {
+      sole.pressure = 1 + i % 255;
+      tracks->marks[i] = sole;
+   }
+   tracks->serial = FW_SURFACE_MARKS + 1;
+   sample = (fw_match_sample_t){0};
+   gren_match_sample(&host, &sample);
+   REQUIRE(!sample.failed && sample.world_bytes == FW_SHARED_BYTES + sizeof(*tracks));
+   f.world_bytes = sample.world_bytes;
+   REQUIRE(match_render().prepare(g->game, &view, &out));
+   REQUIRE(!memcmp(&scene->level->tracks.marks, tracks, sizeof *tracks));
+   *brush = PRINT_TYPES;
+   REQUIRE(!match_render().prepare(g->game, &view, &out));
+   REQUIRE(!memcmp(&scene->level->tracks.marks, tracks, sizeof *tracks));
+   *brush = SOLE;
+   puts("OBSERVE footstep spray, silent scuffs, release 9, full contact journal and rejected update");
    s->impacts[0] = (FallImpact){.serial = 1, .kind = FALL_BLAST, .radius = 1000};
    REQUIRE(fw_shared_encode(s, sample.world, sizeof sample.world));
    REQUIRE(!match_render().prepare(g->game, &view, &out));
@@ -913,12 +975,14 @@ static unsigned muzzle_particles(App *g, fw_match_view_t view)
    fw_match_frame_t f = *view.frame;
    const fw_match_frame_t *before = view.frame;
    Simulation sample;
-   uint8_t bytes[FW_SHARED_BYTES];
-   REQUIRE(fw_shared_decode(&sample, f.world, f.world_bytes));
+   REQUIRE(f.world_bytes > FW_SHARED_BYTES && f.world_bytes <= FW_MATCH_WORLD_BYTES);
+   uint8_t *bytes = fw_alloc_push_uninit(g->game->frame, f.world_bytes);
+   memcpy(bytes, f.world, f.world_bytes);
+   REQUIRE(fw_shared_decode(&sample, f.world, FW_SHARED_BYTES));
    for (unsigned i = 0; i < CUE_HISTORY; i++)
       if (sample.cues[i].effect.kind == FX_MUZZLE)
          sample.cues[i].effect = (Effect){.sound = -1};
-   REQUIRE(fw_shared_encode(&sample, bytes, sizeof bytes));
+   REQUIRE(fw_shared_encode(&sample, bytes, FW_SHARED_BYTES));
    f.world = bytes;
    fw_match_scene_t out = {0};
    unsigned all = fw_particles_count(g->matchScene->reviewLevel);

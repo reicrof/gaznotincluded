@@ -446,6 +446,7 @@ enum
    EFFECT_PACKET = SCENE_PAGES,
    FALL_PACKET,
    IMPACT_PACKET,
+   TRACK_PACKET,
    SEND_INTERVAL = 3
 };
 void emit(App *g, Effect e, int except)
@@ -500,8 +501,65 @@ static void impact_event(Wire *b, unsigned *index, FallImpact *e)
    VALID(*index < FALL_IMPACTS && (*index < FALL_BLASTS) == (e->kind == FALL_BLAST) && valid_impact(e));
 }
 
+// Send recent prints redundantly, then sweep older ranges for loss and
+// late joins. Run identity is checked before touching a guest's replica.
+enum { TRACK_PAGE = 24 };
+
+static void track_mark(Wire *w, fw_surface_mark_t *m)
+{
+   m->tick = number(w, m->tick, 4);
+   m->ax = (int16_t)number(w, (uint16_t)m->ax, 2);
+   m->az = (int16_t)number(w, (uint16_t)m->az, 2);
+   m->bx = (int16_t)number(w, (uint16_t)m->bx, 2);
+   m->bz = (int16_t)number(w, (uint16_t)m->bz, 2);
+   m->brush = number(w, m->brush, 1);
+   m->yaw = number(w, m->yaw, 1);
+   m->pressure = number(w, m->pressure, 1);
+   m->phase = number(w, m->phase, 1);
+}
+
+static void send_tracks(App *g)
+{
+   Simulation *s = g->sim;
+   const fw_surface_history_t *h = &g->level->tracks.marks;
+   if (!h->serial)
+      return;
+   unsigned n = h->serial < FW_SURFACE_MARKS ? h->serial : FW_SURFACE_MARKS;
+   unsigned step = s->now / SEND_INTERVAL;
+   unsigned age = s->m.ticks - h->marks[(h->serial-1)%FW_SURFACE_MARKS].tick;
+   unsigned lifetime = ground_layer(g->level).recovery_ticks;
+   if (lifetime && age >= lifetime)
+      return;
+   for (unsigned pass = 0; pass < 2; pass++)
+   {
+      // A stationary vehicle should not require 20 updates a second.
+      if ((!pass && age > 12 && step%20) || (pass && n <= TRACK_PAGE))
+         continue;
+      unsigned offset = pass ? TRACK_PAGE * (1 + step % ((n - 1) / TRACK_PAGE)) : 0;
+      unsigned end = h->serial - offset;
+      if (lifetime && s->m.ticks - h->marks[(end-1)%FW_SURFACE_MARKS].tick >= lifetime)
+         continue;
+      uint8_t data[16 + TRACK_PAGE*16];
+      Wire w = {{data, sizeof data, 0, false}, false};
+      unsigned count = n-offset < TRACK_PAGE ? n-offset : TRACK_PAGE;
+      number(&w, TRACK_PACKET, 1);
+      number(&w, s->m.run, 4);
+      number(&w, s->now, 4);
+      number(&w, end, 4);
+      number(&w, count, 1);
+      for (unsigned i = end-count; i < end; i++)
+      {
+         fw_surface_mark_t mark = h->marks[i % FW_SURFACE_MARKS];
+         track_mark(&w, &mark);
+      }
+      if (!w.stream.bad)
+         fw_players_broadcast_datagram(g->net, &g->input.players, -1, data, w.stream.pos);
+   }
+}
+
 static void send_objects(App *g)
 {
+   send_tracks(g);
    for (unsigned i = 0; i < FALLS + FALL_IMPACTS; i++)
    {
       Simulation *s = g->sim;
@@ -569,6 +627,22 @@ static void receive_objects(App *g, fw_net_message_t *e)
    unsigned run = number(&w, 0, 4), stamp = number(&w, 0, 4);
    if (w.stream.bad || !g->connected || !playing(g) || run != g->sim->m.run || stamp < g->mp.sceneSince)
       return;
+   if (page == TRACK_PACKET)
+   {
+      unsigned end = number(&w, 0, 4), count = number(&w, 0, 1);
+      if (w.stream.bad || count > TRACK_PAGE || end > (uint64_t)(g->sim->m.ticks + 31u)*256u)
+         return;
+      fw_surface_mark_t marks[TRACK_PAGE] = {0};
+      for (unsigned i = 0; i < count; i++)
+      {
+         track_mark(&w, &marks[i]);
+         if (marks[i].tick > g->sim->m.ticks + 30u)
+            return;
+      }
+      if (fw_net_done(w.stream))
+         fw_surface_merge(&g->level->tracks.marks, end, marks, count, PRINT_TYPES);
+      return;
+   }
    if (page == IMPACT_PACKET)
    {
       unsigned index = 0;
@@ -759,6 +833,7 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
          memset(g->sim->round, 0, sizeof g->sim->round);
          g->sim->m.debug = next.debug;
          build_lodge(g, next.count);
+         mp->spraySerial = 0;
          guest_acoustics(g, next.phase != LOBBY);
       }
       mp->sceneSince = e->tick;
@@ -1492,6 +1567,31 @@ static bool check_wire(App *g)
    VERIFY(held(&g->sim->m.player[2])->ammo == 1 && m.player[2].gear[0].ammo == 5);
    VERIFY(g->sim->m.player[3].throwTime == .36f && !held(&g->sim->m.player[3])->ammo);
    VERIFY(g->sim->m.player[4].load > 0 && held(&g->sim->m.player[4])->shells == 2);
+   // A truncated datagram cannot advance the ring. Filling a hole
+   // out of order must preserve the more recent contact.
+   fw_surface_history_t *tracks = &g->level->tracks.marks;
+   // Repeat after wrap. Repair the oldest live slot, then send the
+   // preceding (stale) slot which must not replace the newest contact.
+   const unsigned ends[] = {2, 2, 1, FW_SURFACE_MARKS + 2, 3, 2};
+   for (unsigned i = 0; i < COUNT(ends); ++i)
+   {
+      Wire w = {{msg.data, sizeof msg.data, 0, false}, false};
+      number(&w, TRACK_PACKET, 1);
+      number(&w, m.run, 4);
+      number(&w, 101, 4);
+      number(&w, ends[i], 4);
+      number(&w, 1, 1);
+      fw_surface_mark_t mark = {.tick = m.ticks, .ax = -17, .bx = -17, .pressure = 200,
+                                .brush = i == 2 || i > 3 ? SOLE : TREAD};
+      track_mark(&w, &mark);
+      msg.size = w.stream.pos - (i == 0);
+      receive_objects(g, &msg);
+      VERIFY(tracks->serial == (i >= 3 ? ends[3] : i ? 2u : 0u));
+      if (i == 2)
+         VERIFY(tracks->marks[0].ax == -17 && tracks->marks[0].pressure && tracks->marks[1].brush == TREAD);
+   }
+   VERIFY(!tracks->marks[0].pressure && tracks->marks[1].brush == TREAD && tracks->marks[2].pressure);
+   tracks->serial = 0;
    Round rounds[SHOTS_PER_PAGE];
    for (int j = 0; j < SHOTS_PER_PAGE; ++j)
       rounds[j] = (Round){.serial = j + 1, .dir = {0, 0, -1}, .left = 50, .gun = PISTOL, .owner = 1};
