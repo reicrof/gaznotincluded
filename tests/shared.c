@@ -2,7 +2,7 @@
 #include <fieldwork/features.h>
 #if FW_HAS_COLLABORATION
 #include <fieldwork/collaboration.h>
-#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL.h>
 #include <inttypes.h>
 
 // Only the offscreen integration driver consumes these commands.
@@ -99,6 +99,33 @@ static void poll_key(fw_game_t *game)
       hold_load = !hold_load;
    else if (key == 'x')
       wrong_map = !wrong_map;
+   else if (key == 'd')
+   {
+      if (!fw_game_click(game, 1056, 678)) // Duplicate in the World inspector
+         fw_game_exit(game, 2);
+   }
+   else if (key == 'g')
+   {
+      if (!fw_game_tap_key(game, FW_KEY_G))
+         fw_game_exit(game, 2);
+   }
+   else if (key == 'b' || key == 'w' || key == 'i')
+   {
+      // Event 1, expanded cards and the velocity field in a 1280x720 window.
+      if (!fw_game_click(game, key == 'i' ? 1192 : 625, key == 'i' ? 362 : key == 'b' ? 128 : 235))
+         fw_game_exit(game, 2);
+   }
+   else if (key == 'e')
+   {
+      if (!fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "0.5 1 -0.25"}) ||
+          !fw_game_tap_key(game, FW_KEY_RETURN))
+         fw_game_exit(game, 2);
+   }
+   else if (key == 'z' || key == 'y')
+   {
+      if (!fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = key == 'z' ? FW_KEY_Z : FW_KEY_Y, .ctrl = true}))
+         fw_game_exit(game, 2);
+   }
    else if (key == 'm')
    {
       // The live lamp has the same display name. Restrict the hierarchy
@@ -121,14 +148,65 @@ static void poll_key(fw_game_t *game)
       fw_game_exit(game, 2);
 }
 
+static void graph_status(fw_game_t *game, unsigned revision)
+{
+   App *g = game->state;
+   const char *reward = getenv("GREN_TEST_REWARD");
+   if (!reward || !g->map)
+      return;
+   fw_authored_id_t nodes[] = {g->map->controlIds[CONTROL_EYE], {0}};
+   if (!fw_authored_id_parse(reward, nodes + 1))
+      fw_game_exit(game, 2);
+   static char last[2][200];
+   for (int i = 0; i < 2; ++i)
+   {
+      fw_editor_node_status_t node;
+      fw_game_editor_node_status(game, nodes[i], &node);
+      char line[200];
+      snprintf(line, sizeof line, "GRAPH %s r%u %s %s %s %s r%u", i ? "reward" : "eye", revision,
+               node.count ? node.peers[0].editing ? "editing" : "viewing" : "clear",
+               node.count ? node.peers[0].name : "-", node.undo ? "undo" : node.redo ? "redo" : "edit",
+               node.revision ? node.author : "-", node.revision);
+      if (strcmp(last[i], line))
+      {
+         puts(line);
+         strcpy(last[i], line);
+      }
+   }
+   const char *capture = getenv("GREN_SHARED_CAPTURE");
+   static int frame;
+   if (capture && revision == 4 && strstr(last[0], "viewing") && frame < 3)
+   {
+      if (++frame == 2)
+         fw_renderer_capture_next(game->renderer, true);
+      if (frame == 3)
+      {
+         fw_viewport_t view = fw_game_viewport(game);
+         SDL_Surface *image = SDL_CreateSurface(view.width, view.height, SDL_PIXELFORMAT_RGBA32);
+         if (!image || !fw_renderer_read_capture(game->renderer, view.width, view.height, image->pixels,
+                                                  view.width * view.height * 4) || !SDL_SavePNG(image, capture))
+            fw_game_exit(game, 2);
+         SDL_DestroySurface(image);
+      }
+   }
+}
+
 static void editing(fw_game_t *game, bool restarted)
 {
    maintain_session(game, restarted);
    static bool active;
    fw_shared_editor_status_t status = fw_game_editor_status(game);
    if (status.editing && !active)
+   {
+      App *g = game->state;
+      const fw_player_t *peer = fw_player_at(&g->input.players.roster, 2);
+      if (peer)
+         printf("EDITOR NAME %s\n", peer->name);
       puts("EDITING");
+   }
    active = status.editing;
+   if (active)
+      graph_status(game, status.revision);
    if (restarted)
       return;
    if (moving_lamp && status.revision)

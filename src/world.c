@@ -42,6 +42,8 @@ void release_world(App *g)
    memset(g->sim->pawn, 0, sizeof g->sim->pawn);
    memset(g->sim->botId, 0, sizeof g->sim->botId);
    g->sim->atv = (Id){0};
+   g->level->match = (Id){0};
+   memset(g->level->copies, 0, sizeof g->level->copies);
    memset(g->sim->control, 0, sizeof g->sim->control);
    memset(g->level->fixed, 0, sizeof g->level->fixed);
    g->sim->pool = (SpawnPool){0};
@@ -96,7 +98,8 @@ bool build_world(App *g, fw_alloc_t *level)
       }
       // Reuse the existing solid so interaction hits respect the first real obstruction.
       int k = w.control - 1;
-      Id id = g->sim->control[k] = fw_entity_create(g->reg, (fw_entity_desc_t){
+      Id *handle = k < CONTROL_COUNT ? &g->sim->control[k] : &g->level->copies[k - CONTROL_COUNT];
+      Id id = *handle = fw_entity_create(g->reg, (fw_entity_desc_t){
           .group = g->sim->group, .object = l->solid + i, .kind = ENTITY_CONTROL, .world = g->level->world,
           .collider = {.center = w.p, .dimensions = w.sz, .tilt = w.tilt, .surface_tag = w.control,
                        .report_contacts = g->map->contacts[k]}});
@@ -110,6 +113,8 @@ bool build_world(App *g, fw_alloc_t *level)
             goto failed;
       }
    }
+   if (!bind_control_graphs(g))
+      goto failed;
    for (int i = 0; i < 2; i++)
    {
       g->level->nav[i] = fw_nav_mesh_build(level, boxes, l->ns, (fw_nav_profile_t){i ? 2.7 : 1.8, i ? .65 : .34, .22, 43});

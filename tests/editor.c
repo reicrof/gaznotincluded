@@ -317,7 +317,17 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    if (compact)
       capture = getenv("GREN_GRAPH_COMPACT_CAPTURE");
    int captureStep = compact ? 6 : graph ? 4 : volumes ? 8 : 5;
-   if (capture && mode && (graph || tags || volumes || !strcmp(mode, "sound")) && panel.open)
+   bool switches = mode && !strcmp(mode, "control-graphs");
+   char path[1024];
+   if (switches && step >= 5 && step <= 12)
+   {
+      static const char *const names[] = {"breaker", "generator", "wave"};
+      int index = (step - 5) / 3;
+      snprintf(path, sizeof path, "%s/%s.png", getenv("GREN_CONTROL_CAPTURES"), names[index]);
+      capture = path;
+      captureStep = 5 + index * 3;
+   }
+   if (capture && mode && (switches || graph || tags || volumes || !strcmp(mode, "sound")) && panel.open)
    {
       if (step == captureStep && editorFrames % 2 == 1)
       {
@@ -872,7 +882,38 @@ static void collectible_update(fw_game_t *game, bool paused)
    REQUIRE(len(sub(drop->pos, g->map->controls[CONTROL_EYE])) < .001f);
    REQUIRE(!fw_game_interaction_event(game, hit) && !m->loot[1].gear.type);
    REQUIRE(g->sim->nextCue == cues + 1);
-   puts("Authored collectible hit, threshold, authority, reward, velocity, cue and one-shot dispatch passed");
+   REQUIRE(g->map->eyeCount == 2 && g->map->eyeModel[1] == M4);
+   Id copy = control_id(g, CONTROL_EYE + 1);
+   REQUIRE(copy.value && copy.value != eye.value && !fw_interaction_read(g->reg, copy, 0)->fired);
+   REQUIRE(!(m->upgrades & capture_bit(CONTROL_EYE + 1)));
+   hit.target = copy;
+   hit.damage = 1;
+   REQUIRE(fw_game_interaction_event(game, hit) == 1);
+   REQUIRE(m->loot[1].gear.type == EAGLE && (m->upgrades & capture_bit(CONTROL_EYE + 1)));
+   REQUIRE(len(sub(m->loot[1].pos, g->map->controls[CONTROL_EYE + 1])) < .001f);
+   REQUIRE(g->sim->nextCue == cues + 2 && g->sim->cues[(cues + 1) % CUE_HISTORY].effect.sound == S_BUY);
+   REQUIRE(!fw_game_interaction_event(game, hit) && !m->loot[2].gear.type);
+   REQUIRE(fw_flow_channel(g->reg, eye, 1)->by.value == hit.actor.value);
+   REQUIRE(fw_flow_channel(g->reg, copy, 1)->by.value == hit.actor.value);
+   int balance = m->balance;
+   grid_set_stage(g, POWER_BREAKER);
+   hit.target = g->sim->control[CONTROL_BREAKER];
+   REQUIRE(fw_game_interaction_event(game, hit) == 1 && m->power == POWER_GENERATOR);
+   hit.target = g->sim->control[CONTROL_GENERATOR];
+   cues = g->sim->nextCue;
+   REQUIRE(fw_game_interaction_event(game, hit) == 1 && m->power == POWER_RESTORED);
+   REQUIRE(!fw_game_interaction_event(game, hit));
+   if (!strcmp(mode, "control-no-reward"))
+   {
+      REQUIRE(m->balance == balance && g->sim->nextCue == cues);
+      puts("Generator in slot two restored power without a reward or cue");
+   }
+   else
+   {
+      REQUIRE(m->balance == balance + 7 && g->sim->nextCue == cues + 1);
+      REQUIRE(g->sim->cues[cues % CUE_HISTORY].effect.sound == S_HEAL);
+      puts("Independent F12 collectibles, one-shot dispatch, authored power reward and cues passed");
+   }
    fw_game_exit(game, 0);
 }
 
@@ -1286,6 +1327,21 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       }
       return;
    }
+   if (!strcmp(mode, "control-graphs"))
+   {
+      float center = 288 - .5f * panel.width;
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, center, .5f * panel.height); break;
+         case 2: REQUIRE(panel.selected && fw_game_tap_key(game, FW_KEY_G)); break;
+         case 3: case 6: case 9: click(game, 288 - panel.width + 277, 54); break;
+         case 4: case 10: click(game, center, 350); break;
+         case 7: click(game, center, 460); break;
+         case 12: REQUIRE(!panel.dirty); fw_game_exit(game, 0); break;
+      }
+      return;
+   }
    if (!strcmp(mode, "collectible-edit"))
    {
       float center = 288 - .5f * panel.width;
@@ -1305,13 +1361,15 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "0.5 1 -0.25"}));
             REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
             break;
-         // The game panel receives draft notifications in World view.
+         // Return to World, select the owner and duplicate its entire graph.
          case 8: REQUIRE(fw_game_tap_key(game, FW_KEY_G)); break;
-         case 9:
+         case 9: click(game, center, .5f * panel.height); break;
+         case 10: click(game, 64, panel.height - 42); break;
+         case 11:
             REQUIRE(panel.dirty);
             click(game, 168, 17);
             break;
-         case 10:
+         case 12:
             REQUIRE(!panel.dirty);
             fw_game_exit(game, 0);
             break;
@@ -1773,7 +1831,7 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
       if (!strcmp(replay, "host-live"))
          options.recording.checkpoint_seconds = 1;
    }
-   else if (!strcmp(mode, "collectible"))
+   else if (!strcmp(mode, "collectible") || !strcmp(mode, "control-no-reward"))
    {
       game_update = module->fixed_update;
       test.fixed_update = collectible_update;

@@ -8,6 +8,7 @@ enum { BLACKOUT, POWERED, MOON, FOG, ENV_COUNT };
 enum { GRID_CIRCUIT, ALWAYS_ON };
 enum { NO_BODY, SENSOR, SOLID };
 typedef struct { uint32_t role; } Role;
+typedef struct { uint32_t role, model; } Control;
 typedef struct { uint32_t layouts, control; } Collider;
 typedef struct
 {
@@ -53,7 +54,9 @@ _Static_assert(COUNT(tiles) == FW_SIGNAL + 1 && COUNT(kinds) == LOG + 1, "Missin
    {.name = #member, .kind = FW_FIELD_ENUM, .offset = offsetof(T, member), .flags = FW_FIELD_AUTHORED, \
     .choices = labels, .choice_count = COUNT(labels)}
 static const fw_component_field_t group_fields[] = {CHOICE(Role, role, groups)};
-static const fw_component_field_t control_fields[] = {CHOICE(Role, role, controls)};
+static const char *const prizes[] = {"Golden Eye", "Gold Desert Eagle", "M1911", "M4"};
+static const int prize_models[] = {0, EAGLE, PISTOL, M4};
+static const fw_component_field_t control_fields[] = {CHOICE(Control, role, controls), CHOICE(Control, model, prizes)};
 static const fw_component_field_t surface_fields[] = {
     FIELD(Surface, layouts, UINT, 1, 7), CHOICE(Surface, tile, tiles), FIELD(Surface, tint, COLOR, 0, 16),
     FIELD(Surface, lamp, REFERENCE, 0, 0), FIELD(Surface, breaker, BOOL, 0, 1), CHOICE(Surface, body, bodies)};
@@ -82,6 +85,8 @@ static const char *const sounds[] = {LODGE_CUES(LABEL)};
 static const fw_component_field_t reward_fields[] = {
     CHOICE(SpawnItem, item, rewards), FIELD(SpawnItem, velocity, VEC3, -20, 20)};
 static const fw_component_field_t cue_fields[] = {CHOICE(PlayCue, sound, sounds)};
+static const fw_component_field_t award_fields[] = {FIELD(Award, amount, UINT, 1, 100)};
+static const Award default_award = {2};
 static const SpawnItem default_reward = {.velocity = {0, .65f, 0}};
 #undef FIELD
 #undef CHOICE
@@ -94,7 +99,7 @@ static const Collider collider_default = {7};
 static const Scenery scenery_default = {14};
 static const fw_component_schema_t schemas[] = {
     [GROUP_DATA] = SCHEMA("group", Role, group_fields, NULL),
-    [CONTROL_DATA] = SCHEMA("control", Role, control_fields, NULL),
+    [CONTROL_DATA] = SCHEMA("control", Control, control_fields, NULL),
     [SURFACE_DATA] = SCHEMA("surface", Surface, surface_fields, &surface_default),
     [COLLIDER_DATA] = SCHEMA("collider", Collider, collider_fields, &collider_default),
     [SCENERY_DATA] = SCHEMA("scenery", Scenery, scenery_fields, &scenery_default),
@@ -106,7 +111,8 @@ static const fw_component_schema_t schemas[] = {
     [FOG_DATA] = SCHEMA("fog", Fog, fog_fields, NULL),
     [FIXTURE_DATA] = SCHEMA("fixture", Fixture, fixture_fields, NULL),
     SCHEMA("reward", SpawnItem, reward_fields, &default_reward),
-    SCHEMA("cue", PlayCue, cue_fields, NULL)};
+    SCHEMA("cue", PlayCue, cue_fields, NULL),
+    SCHEMA("award", Award, award_fields, &default_award)};
 #undef SCHEMA
 
 fw_component_catalog_t lodge_catalog(void)
@@ -588,6 +594,95 @@ static bool bind_ground(const fw_map_file_t *file, LodgeMap *map)
    return true;
 }
 
+typedef struct
+{
+   fw_map_node_t node;
+   Control key;
+   unsigned route;
+} ControlNode;
+
+// Duplicate keeps the parent, while clipboard paste creates scene roots.
+// Bind the same slots in every layout regardless of scene traversal order.
+static bool collect_control(const fw_map_file_t *file, fw_map_node_t node, Control key,
+                            ControlNode slots[CONTROL_CAPACITY], int *eyes)
+{
+   if (!node.editable || node.children || !node.name || !*node.name || strlen(node.name) >= 128 ||
+       !playable(column(node.local + 12)))
+      return false;
+   ControlNode entry = {.node = node, .key = key};
+   int k = key.role;
+   if (k == CONTROL_EYE)
+   {
+      fw_flow_node_t first;
+      if (*eyes >= EYE_CAPACITY ||
+          !fw_map_file_read(file, node.index, NULL, fw_flow_schema(), &first, sizeof first))
+         return false;
+      entry.route = first.quest;
+      k += (*eyes)++;
+      while (k > CONTROL_EYE && slots[k - 1].route > entry.route)
+      {
+         slots[k] = slots[k - 1];
+         --k;
+      }
+   }
+   else if (slots[k].node.name || key.model)
+      return false;
+   slots[k] = entry;
+   return true;
+}
+
+static bool read_control(const fw_map_file_t *file, LodgeMap *map, fw_alloc_t *storage, const ControlNode *entry, int k)
+{
+   const fw_map_node_t *node = &entry->node;
+   if (!node->name)
+      return false;
+   static const int actions_by_role[CONTROL_COUNT] = {
+       [CONTROL_BUTTON] = ACT_START, [CONTROL_STORE] = ACT_SHOP, [CONTROL_BREAKER] = ACT_POWER,
+       [CONTROL_GENERATOR] = ACT_GEN, [CONTROL_EYE] = ACT_CAPTURE};
+   bool capture = entry->key.role == CONTROL_EYE;
+   if (capture)
+   {
+      fw_instance_t eye = {0};
+      if (!box_transform(node, &eye) || eye.tilt || eye.size.x < .25f || eye.size.x > 10 ||
+          fabsf(eye.size.x - eye.size.y) > .0001f || fabsf(eye.size.x - eye.size.z) > .0001f)
+         return false;
+      map->eyePose[k - CONTROL_EYE] = fw_box_pose(eye);
+      map->eyeModel[k - CONTROL_EYE] = prize_models[entry->key.model];
+   }
+   map->controls[k] = column(node->local + 12);
+   map->controlIds[k] = node->uid;
+   strcpy(map->controlNames[k], node->name);
+   bool bound = false;
+   for (unsigned slot = 0; slot < FW_INTERACTION_SLOTS; ++slot)
+   {
+      fw_interaction_t *r = &map->actions[k][slot];
+      if (!fw_map_file_read(file, node->index, NULL, fw_interaction_schema_at(slot), r, sizeof *r))
+         continue;
+      if (r->action != actions_by_role[entry->key.role] || (capture && (!r->once || r->timer)) ||
+          (!r->no_input && (r->binding != INTERACT || !r->range)) ||
+          (r->no_input && !r->hit && !r->proximity && !r->collision && !r->timer) ||
+          (r->action == ACT_SHOP && (r->hit || r->proximity || r->collision || r->timer)))
+         return false;
+      bound = true;
+      map->proximity |= r->proximity;
+      map->timers |= r->timer;
+      map->contacts[k] |= r->collision;
+   }
+   if (!bound || (k == CONTROL_STORE && fw_map_file_has_tag(file, node->index, "flow.event")))
+      return false;
+   if (k != CONTROL_STORE)
+   {
+      const char *error;
+      map->graphs[k] = fw_map_file_graph(file, node->index, storage, &error);
+      if (!map->graphs[k])
+      {
+         fprintf(stderr, "Invalid graph on %s: %s\n", node->name, error);
+         return false;
+      }
+   }
+   return true;
+}
+
 static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights, fw_alloc_t *storage)
 {
    if (!map->nodes)
@@ -596,7 +691,8 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
    if (map->probeCount)
       memcpy(map->probes, probes, sizeof(*probes) * map->probeCount);
    fw_map_node_t roots[GROUPS] = {0}, root;
-   bool spawn[MAXP] = {0}, control[CONTROL_COUNT] = {0};
+   bool spawn[MAXP] = {0};
+   ControlNode slots[CONTROL_CAPACITY] = {0};
    for (int i = 0; i < LAMP_COUNT; ++i)
       lights->lamps[i] = -1;
    for (int i = 0; i < ENV_COUNT; ++i)
@@ -605,6 +701,13 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
    // Resolve typed groups first. Labels and file order are for authors.
    for (unsigned n = 0; fw_map_file_child(file, -1, n, &root); ++n)
    {
+      Control key;
+      if (READ(file, &root, CONTROL_DATA, key))
+      {
+         if (key.role != CONTROL_EYE || !collect_control(file, root, key, slots, &map->eyeCount))
+            return false;
+         continue;
+      }
       Role group;
       if (!READ(file, &root, GROUP_DATA, group))
          continue;
@@ -660,54 +763,19 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
                break;
             case CONTROLS:
             {
-               Role key;
-               V p = column(node.local + 12);
-               if (!READ(file, &node, CONTROL_DATA, key) || control[key.role] || !playable(p))
-                  return false;
-               if (key.role == CONTROL_EYE)
-               {
-                  fw_instance_t eye = {0};
-                  if (!box_transform(&node, &eye) || eye.tilt || eye.size.x < .25f || eye.size.x > 10 ||
-                      fabsf(eye.size.x - eye.size.y) > .0001f || fabsf(eye.size.x - eye.size.z) > .0001f)
-                     return false;
-                  map->eyePose = fw_box_pose(eye);
-                  const char *error;
-                  map->eyeGraph = fw_map_file_graph(file, node.index, storage, &error);
-                  if (!map->eyeGraph)
-                  {
-                     fprintf(stderr, "Invalid collectible graph on %s: %s\n", node.name, error);
-                     return false;
-                  }
-               }
-               control[key.role] = true;
-               map->controls[key.role] = p;
-               map->controlIds[key.role] = node.uid;
-               strcpy(map->controlNames[key.role], node.name);
-               for (unsigned slot = 0; slot < FW_INTERACTION_SLOTS; ++slot)
-               {
-                  fw_interaction_t *r = &map->actions[key.role][slot];
-                  if (!fw_map_file_read(file, node.index, NULL, fw_interaction_schema_at(slot), r, sizeof *r))
-                     continue;
-                  // Only Use is carried as an interaction button on the ordered command stream.
-                  bool capture = key.role == CONTROL_EYE;
-                  if ((capture ? r->action != ACT_CAPTURE || !r->once || r->timer : r->action > ACT_SHOP) ||
-                      (!r->no_input && (r->binding != INTERACT || !r->range)) ||
-                      (r->no_input && !r->hit && !r->proximity && !r->collision && !r->timer) ||
-                      (r->action == ACT_SHOP && (r->hit || r->proximity || r->collision || r->timer)))
-                     return false;
-                  map->proximity |= r->proximity;
-                  map->timers |= r->timer;
-                  map->contacts[key.role] |= r->collision;
-               }
-               if (key.role == CONTROL_EYE && !map->actions[CONTROL_EYE][0].action)
+               Control key;
+               if (!READ(file, &node, CONTROL_DATA, key) ||
+                   !collect_control(file, node, key, slots, &map->eyeCount))
                   return false;
                break;
             }
          }
       }
    }
-   for (int i = 0; i < CONTROL_COUNT; ++i)
-      if (!control[i])
+   if (!map->eyeCount)
+      return false;
+   for (int i = 0; i < CONTROL_EYE + map->eyeCount; ++i)
+      if (!read_control(file, map, storage, slots + i, i))
          return false;
    for (int i = 0; i < COUNT(map->layouts); ++i)
    {
@@ -725,6 +793,13 @@ static bool decode(const fw_map_file_t *file, LodgeMap *map, MapLighting *lights
          }
       if (links != (1u << CONTROL_COUNT) - 1)
          return false;
+      for (int j = 1; j < map->eyeCount; ++j)
+      {
+         if (l->ns >= COUNT(l->solid) - DEBUG_BOXES)
+            return false;
+         fw_part_pose_t pose = map->eyePose[j];
+         l->solid[l->ns++] = collectible_stand(pose.origin, len(pose.y), CONTROL_EYE + j);
+      }
       l->doors = i + 2;
       l->windows = 2 * (i + 1);
    }

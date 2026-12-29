@@ -77,6 +77,9 @@ def check(work, stack, room):
         subprocess.run([native, "init", access, path, str(edit_port), cert, key,
                         "host:host", "player:guest", "agent:builder"], check=True)
 
+    nodes = json.loads(original[20:20 + struct.unpack_from("<I", original, 12)[0]])["nodes"]
+    reward_id = next(n["extras"]["fieldwork"]["id"] for n in nodes if n["name"] == "Eye reward")
+
     def spawn(role):
         server = role == "server"
         home = work / role
@@ -85,6 +88,11 @@ def check(work, stack, room):
                    DHOP="0", SDL_AUDIO_DRIVER="dummy", FW_TEST_OFFSCREEN="1", GREN_SHARED_TEST=str(home))
         for k in ("FW_F12_SERVER", "FW_SHARED_F12"):
             env.pop(k, None)
+        env.pop("GREN_SHARED_CAPTURE", None)
+        if room and role == "host" and os.environ.get("GREN_SHARED_CAPTURE"):
+            env["GREN_SHARED_CAPTURE"] = str(work / "shared.png")
+        if room:
+            env["GREN_TEST_REWARD"] = reward_id
         if not room:
             env["FW_F12_SERVER" if server else "FW_SHARED_F12"] = str(access / (role + ".f12"))
         folder = work if server and room else bin_dir
@@ -154,11 +162,18 @@ def check(work, stack, room):
             assert process.wait(timeout=15) == 0
 
         def phase(key, role, target):
-            before = log("server").count("F12 " + target + " r")
+            start = len(log("server"))
+            transition = {"edit": "enter", "ask": "drain", "play": "prepare"}[target]
             for _ in range(5):
                 tap(key, role)
                 for _ in range(15):
-                    if log("server").count("F12 " + target + " r") > before:
+                    events = log("server")[start:]
+                    if f"F12 {target} r" in events:
+                        return
+                    if f"F12 {transition} r" in events:
+                        # The server received the command. Allow a full draft
+                        # transfer without sending a second F12 on arrival.
+                        wait(lambda: f"F12 {target} r" in log("server")[start:], target)
                         return
                     time.sleep(.05)
             raise RuntimeError(f"{role} did not reach {target}")
@@ -174,6 +189,40 @@ def check(work, stack, room):
         time.sleep(.2)
         tap("n", "guest")
         wait(lambda: "DRAFT UPDATED" in log("guest"), "accepted guest lamp edit")
+
+        peer = re.search(r"EDITOR NAME (.+)", log("host"))[1]
+
+        def graph(line):
+            wait(lambda: "GRAPH " + line in log("host"), line)
+
+        for role in clients:
+            tap("g", role)
+        time.sleep(.25)
+        tap("w", "guest")
+        graph(f"reward r1 viewing {peer}")
+        tap("i", "guest")
+        graph(f"reward r1 editing {peer}")
+        assert path.read_bytes() == original
+        tap("e", "guest")
+        graph(f"reward r2 viewing {peer} edit {peer} r2")
+        tap("z", "guest")
+        graph(f"reward r3 viewing {peer} undo {peer} r3")
+        tap("y", "guest")
+        graph(f"reward r4 viewing {peer} redo {peer} r4")
+        tap("b", "guest")
+        graph(f"eye r4 viewing {peer}")
+        graph(f"reward r4 clear - redo {peer} r4")
+        if capture := os.environ.get("GREN_SHARED_CAPTURE"):
+            wait(lambda: (work / "shared.png").is_file(), "shared graph screenshot")
+        tap("g", "guest")
+        time.sleep(.25)
+        tap("d", "guest")
+        graph(f"reward r5 clear - redo {peer} r4")
+        tap("z", "guest")
+        graph(f"reward r6 clear - redo {peer} r4")
+        tap("y", "guest")
+        graph(f"reward r7 clear - redo {peer} r4")
+        print("PASS live node focus, private edit, accepted change, protected undo and redo", flush=True)
         phase("f", "host", "ask")
         tap("s", "guest")
         time.sleep(.4)
@@ -183,6 +232,7 @@ def check(work, stack, room):
         assert log("server").count("F12 edit r") >= 2
         spawn("late")
         wait(lambda: "EDITING" in log("late"), "join during F12")
+        wait(lambda: f"GRAPH reward r7 clear - redo {peer} r4" in log("late"), "last edit on late join")
         assert "F12 host control granted" not in log("late")
         phase("f", "guest", "ask")
         phase("p", "guest", "play")
@@ -201,6 +251,19 @@ def check(work, stack, room):
         doc = json.loads(saved[20:20 + struct.unpack_from("<I", saved, 12)[0]])
         lamp = next(n for n in doc["nodes"] if n["name"] == "Hall north light")
         assert (lamp["translation"][0] if "translation" in lamp else lamp["matrix"][12]) == 1.5
+        reward = next(n for n in doc["nodes"] if n["name"] == "Eye reward")
+        assert reward["extras"]["fieldwork"]["components"]["grenville.reward"]["velocity"] == [.5, 1, -.25]
+        index = {n["name"]: n["extras"]["fieldwork"] for n in doc["nodes"] if n.get("name")}
+        chain = ["IMN1 golden eye", "Eye reward", "Eye captured", "Eye celebration"]
+        for i, name in enumerate(chain):
+            copy = index[name + " copy"]
+            step = copy["components"]["fieldwork.flow"]
+            assert copy["id"] != index[name]["id"] and step["quest"] == 5
+            if i + 1 < len(chain):
+                assert step["next"] == index[chain[i + 1] + " copy"]["id"]
+        if capture:
+            shutil.copy2(work / "shared.png", capture)
+        print("PASS one shared duplicate, undo, redo and save preserve independent graph links", flush=True)
         leave("late")
         spawn("next")
         wait(lambda: "F12 host control granted" in log("next"), "new host in empty room")

@@ -178,7 +178,7 @@ static void dropped_weapon(Models *m, int id, Pose3 pose)
    mesh(m, parts.magazine, pose);
    mesh(m, parts.slide, pose);
 }
-enum { MAX_LIGHTS = 100 };
+enum { MAX_LIGHTS = 100 + 3 * (EYE_CAPACITY - 1) };
 typedef struct
 {
    fw_instance_t *box;
@@ -309,28 +309,39 @@ static const float *preview_pose(const fw_map_asset_t *map, fw_authored_id_t id)
 
 // Spin in local space using the replay clock. The plinth lights stay fixed
 // so highlights travel across the face when the player stands still.
-static void golden_eye(Models *models, Stage *s, const fw_scene_context_t *ctx)
+static void golden_eye(Models *models, Stage *s, const fw_scene_context_t *ctx, int i)
 {
    const App *g = models->g;
-   Pose3 p = g->map->eyePose;
-   const float *t = preview_pose(ctx->editor_map, g->map->controlIds[CONTROL_EYE]);
+   int k = CONTROL_EYE + i;
+   Pose3 p = g->map->eyePose[i];
+   const float *t = preview_pose(ctx->editor_map, g->map->controlIds[k]);
    if (t)
       p = (Pose3){v(t[12], t[13], t[14]), v(t[0], t[1], t[2]), v(t[4], t[5], t[6]), v(t[8], t[9], t[10]), {0}};
+   if (i)
+   {
+      Wall stand = collectible_stand(p.origin, len(p.y), k);
+      int first = s->n;
+      cube(s, stand.p, stand.sz, v(.34f, .21f, .07f), 0);
+      own_boxes(s, first, control_id(g, k));
+   }
    // A downlight stays over the plinth after the prize falls.
    s->lamp[s->l++] = (fw_light_t){
        .type = FW_LIGHT_RECT, .position = fw_part_point(p, v(.11f, -.45f, .16f)),
        .half_right = mul(p.x, .31f), .half_up = mul(p.z, .095f),
        .color = {1, .83f, .53f}, .intensity = 2.5f, .radius = 1.7f};
-   if (g->sim->m.upgrades & EYE_CAPTURED)
+   if (g->sim->m.upgrades & capture_bit(k))
       return;
-   models->owner = g->sim->control[CONTROL_EYE];
+   models->owner = control_id(g, k);
    const unsigned period = 8 * FW_TICK_RATE;
    float angle = (g->sim->now % period + ctx->alpha) * (2 * PI / period);
    float c = cosf(angle), sn = sinf(angle);
    Pose3 eye = p;
    eye.x = sub(mul(p.x, c), mul(p.z, sn));
    eye.z = add(mul(p.x, sn), mul(p.z, c));
-   mesh(models, GOLD_EYE, eye);
+   if (g->map->eyeModel[i])
+      dropped_weapon(models, g->map->eyeModel[i], eye);
+   else
+      mesh(models, GOLD_EYE, eye);
    models->owner = (Id){0};
    s->lamp[s->l++] = (fw_light_t){
        .type = FW_LIGHT_RECT, .position = fw_part_point(p, v(-.12f, .13f, .36f)),
@@ -389,7 +400,8 @@ void draw(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       }
       return;
    }
-   golden_eye(&models, s, ctx);
+   for (int i = 0; i < g->map->eyeCount; ++i)
+      golden_eye(&models, s, ctx, i);
    for (int i = 0; i < l->nm; i++)
    {
       int id = l->mesh[i];

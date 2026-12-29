@@ -165,11 +165,16 @@ void start(App *g)
    load_round(g);
 }
 
-void begin_wave(App *g)
+bool can_start_wave(const Match *m)
+{
+   return m->phase == PREP || m->phase == BREAK;
+}
+
+bool begin_wave(App *g)
 {
    Match *m = &g->sim->m;
-   if (m->phase != PREP && m->phase != BREAK)
-      return;
+   if (!can_start_wave(m))
+      return false;
    m->phase = WAVE;
    m->clock = 0;
    m->wave++;
@@ -192,6 +197,7 @@ void begin_wave(App *g)
           .yaw = -a};
       gren_mark(g, MARK_SPAWN, ROBOTS + i, m->wave + 1, m->enemy[i].pos);
    }
+   return true;
 }
 
 V walk_velocity(Player *p, const Cmd *c)

@@ -139,17 +139,54 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     eye, = [n for n in graph["nodes"] if n["name"] == "IMN1 golden eye"]
     shutil.copy2(authored, source)
     shutil.copy2(authored.with_suffix(".rooms"), rooms)
+    if captures := os.environ.get("GREN_CONTROL_CAPTURES"):
+        Path(captures).mkdir(exist_ok=True, parents=True)
+        run("control-graphs", profile=root / "graphs", pick_at=position(eye))
+        for control in ("breaker", "generator", "wave"):
+            assert (Path(captures) / f"{control}.png").stat().st_size
     run("collectible-edit", profile=root / "collectible", pick_at=position(eye))
     edited, saved_chunk = decode(source.read_bytes())
     by_name = {node["name"]: node for node in edited["nodes"]}
     reward = components(by_name["Eye reward"])["grenville.reward"]
     assert saved_chunk == chunk and reward["velocity"] == [.5, 1, -.25]
+    clone = by_name["IMN1 golden eye copy"]
+    assert position(clone) != position(by_name["IMN1 golden eye"])
+    assert components(clone)["fieldwork.flow"]["quest"] == 5
+    assert components(clone)["fieldwork.flow"]["next"] == by_name["Eye reward copy"]["extras"]["fieldwork"]["id"]
+    assert components(by_name["Eye captured copy"])["fieldwork.flow"]["next"] == by_name["Eye celebration copy"]["extras"]["fieldwork"]["id"]
+    components(clone)["fieldwork.interaction"]["hit"] = True
+    components(clone)["grenville.control"]["model"] = "M4"
     reward["item"] = "M4"
     components(by_name["IMN1 golden eye"])["fieldwork.interaction"].update(
         no_input=True, hit=True, min_damage=5)
     components(by_name["Eye celebration"])["grenville.cue"]["sound"] = "Pickup"
+    components(by_name["Generator - Add Cores"])["grenville.award"]["amount"] = 7
+    components(by_name["Generator - Play Cue"])["grenville.cue"]["sound"] = "Heal"
+    for switch in ("Circuit breaker", "Generator"):
+        components(by_name[switch])["fieldwork.interaction"]["hit"] = True
     source.write_bytes(encode(edited, saved_chunk))
     run("collectible", profile=root / "collectible")
+
+    # A second trigger must enter the same graph, even after slot one is removed.
+    generator = components(by_name["Generator"])
+    generator["fieldwork.interaction.2"] = dict(generator["fieldwork.interaction"], action=1)
+    source.write_bytes(encode(edited, saved_chunk))
+    validate(source, False)
+    generator["fieldwork.interaction.2"] = generator.pop("fieldwork.interaction")
+    pay = components(by_name["Generator - Add Cores"])
+    cue = components(by_name["Generator - Play Cue"])
+    cue["fieldwork.flow"]["operation"] = "Add Cores"
+    cue["grenville.award"] = pay["grenville.award"]
+    del cue["grenville.cue"]
+    source.write_bytes(encode(edited, saved_chunk))
+    validate(source, False)  # Never award twice on the same restoration.
+
+    # Leave the links intact but remove both optional effects.
+    for step in (pay, cue):
+        step["fieldwork.flow"]["operation"] = "Sequence"
+        del step["grenville.award"]
+    source.write_bytes(encode(edited, saved_chunk))
+    run("control-no-reward", profile=root / "no-reward")
     if os.environ.get("GREN_GRAPH_CAPTURE") and os.environ.get("GREN_CAPTURE_ONLY"):
         raise SystemExit(0)
     if output := os.environ.get("GREN_CAPTURE"):
@@ -410,6 +447,12 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
         ("Chair 01", "grenville.furniture", {"slot": "1"}),
         ("Player spawn 01", "grenville.spawn", {"slot": 1}),
         ("Generator", "grenville.control", {"role": "breaker"}),
+        ("Generator", "fieldwork.flow", {"scope": "Player"}),
+        ("Generator - Add Cores", "grenville.award", {"amount": 0}),
+        ("Generator - Restore Power", "fieldwork.flow", {"operation": "Start Wave"}),
+        ("Circuit breaker", "fieldwork.flow", {"channel": 2}),
+        ("Wave button - Can start wave?", "fieldwork.flow", {"operation": "Sequence"}),
+        ("IMN1 golden eye", "fieldwork.flow", {"scope": "Global"}),
         ("IMN1 golden eye", "fieldwork.interaction", {"once": False}),
         ("Eye reward", "grenville.reward", {"item": "Missing"}),
         ("Eye reward", "grenville.reward", {"velocity": [0, 21, 0]}),
