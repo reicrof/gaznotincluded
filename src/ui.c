@@ -855,7 +855,7 @@ static void hud(App *g, const fw_view_t *view)
    {
       const char *label = p->action == ACT_PROP ? "Grab" : p->action == ACT_EXIT ? "Dismount" : actions[p->action].name;
       const char *gesture = p->action == ACT_PROP ? "Hold " : "";
-      if (is_control_action(p->action) && (unsigned)p->target < CONTROL_COUNT * FW_INTERACTION_SLOTS)
+      if (is_control_action(p->action) && (unsigned)p->target < CONTROL_CAPACITY * FW_INTERACTION_SLOTS)
       {
          const fw_interaction_t *r = &g->map->actions[p->target / FW_INTERACTION_SLOTS][p->target % FW_INTERACTION_SLOTS];
          if (r->action == (unsigned)p->action)

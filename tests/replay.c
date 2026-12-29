@@ -1807,6 +1807,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          verify_furniture(g);
          // Rotate a match before capture. The same registry must be reusable.
          Id sky = s->grid.sky, oldPlayer = s->pawn[0], oldBot = s->botId[0], oldATV = s->atv;
+         Id oldMatch = g->level->match;
          grid_set_stage(g, POWER_BREAKER);
          verify_grid(g, false);
          lobby(g);
@@ -1815,8 +1816,12 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(!fw_entity_find_authored(g->reg, (fw_placement_id_t){1}, g->map->propIds[0]).value);
          start(g);
          verify_furniture(g);
+         const int controls = CONTROL_EYE + g->map->eyeCount;
+         const int matchEntities = 3; // Player, ATV and shared graph progress.
          REQUIRE(playing(g) && fw_entity_registry_available(g->reg) ==
-                 ENTITY_CAPACITY - g->level->lodge.fixedCount - CONTROL_COUNT - PROPS - ENEMIES - 2 - LIGHT_ENTITIES);
+                 ENTITY_CAPACITY - g->level->lodge.fixedCount - controls - PROPS - ENEMIES - matchEntities - LIGHT_ENTITIES);
+         REQUIRE(!fw_entity_lookup(g->reg, oldMatch).object);
+         REQUIRE(fw_entity_lookup(g->reg, g->level->match).kind == ENTITY_MATCH);
          REQUIRE(!fw_entity_lookup(g->reg, oldPlayer).object && !fw_entity_lookup(g->reg, oldBot).object);
          REQUIRE(!fw_entity_lookup(g->reg, oldATV).object);
          REQUIRE(drop_item(g, equip(APPLE), v(4, .5, 2), ZERO, 0, false));

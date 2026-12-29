@@ -146,6 +146,7 @@ fn object(b: *Build, engine: Engine, optimize: Optimize, name: []const u8, paths
         m.addCMacro("fw_window_capture", "test_window_capture");
         m.addCMacro("fw_net_session_stats", "test_net_stats");
         m.addCMacro("fw_pose_solve_two_bone", "test_solve_two_bone");
+        m.addCMacro("fw_sound_emit", "test_sound_emit");
     }
     m.addCSourceFiles(.{ .files = paths, .flags = flags });
     // Check each game source once, plus the separate test drivers.

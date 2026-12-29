@@ -132,59 +132,30 @@ static bool locate(void *context, Id id, unsigned slot, V *center)
    }
 }
 
-static bool available(const fw_game_t *game, fw_interaction_event_t event)
+static bool shop_available(const fw_game_t *game, fw_interaction_event_t event)
 {
-   const App *g = game->state;
-   const Match *m = &g->sim->m;
-   switch (event.action)
-   {
-      case ACT_START: return m->phase == PREP || m->phase == BREAK;
-      case ACT_POWER: return m->power == POWER_BREAKER;
-      case ACT_GEN: return m->power == POWER_GENERATOR;
-      case ACT_CAPTURE:
-         return event.source == FW_INTERACT_INPUT && event.actor.value && !(m->upgrades & EYE_CAPTURED);
-      case ACT_SHOP: return event.source == FW_INTERACT_INPUT && event.actor.value;
-      default: return false;
-   }
+   (void)game;
+   return event.source == FW_INTERACT_INPUT && event.actor.value;
 }
 
-static void activate(fw_game_t *game, fw_interaction_event_t event)
+static void activate_player_action(fw_game_t *game, fw_interaction_event_t event)
 {
    App *g = game->state;
    Match *m = &g->sim->m;
    Quad *q = &m->bike;
    fw_entity_ref_t actor = fw_entity_lookup(g->reg, event.actor);
-   Player *p = actor.kind == ENTITY_PLAYER ? actor.object : NULL;
-   // Timers can operate lodge controls without a player.
-   if (!p && (event.action == ACT_SHOP || event.action == ACT_GET || event.action == ACT_REVIVE || event.action == ACT_RIDE))
+   if (actor.kind != ENTITY_PLAYER || !actor.object)
       return;
-   int i = p ? (int)(p - m->player) : -1;
+   Player *p = actor.object;
+   int i = (int)(p - m->player);
    V at;
    if (!locate(g, event.target, event.slot, &at))
-      at = p ? eye(p) : fw_entity_position(g->reg, event.target);
+      at = eye(p);
    switch (event.action)
    {
-      case ACT_CAPTURE:
-         // Reserve the loot slot first. A full pool leaves the eye available.
-         if (!p || !p->hp || (m->upgrades & EYE_CAPTURED) ||
-             !drop_item(g, equip(EAGLE), at, up(.65f), -1, false))
-            return;
-         m->upgrades |= EYE_CAPTURED;
-         break;
       case ACT_SHOP:
          open_supplies(g, i);
          break;
-      case ACT_START:
-         begin_wave(g);
-         break;
-      case ACT_POWER:
-         grid_set_stage(g, POWER_GENERATOR);
-         break;
-      case ACT_GEN:
-         grid_set_stage(g, POWER_RESTORED);
-         m->balance += 2;
-         break;
-
       case ACT_GET:
       {
          Drop *b = fw_entity_lookup(g->reg, event.target).object;
@@ -238,20 +209,19 @@ static void activate(fw_game_t *game, fw_interaction_event_t event)
          return;
    }
    static const int sounds[] = {
-       [ACT_CAPTURE] = S_BUY, [ACT_SHOP] = S_SWITCH, [ACT_START] = S_SWITCH, [ACT_POWER] = S_BREAKER,
-       [ACT_GEN] = S_GENERATOR, [ACT_GET] = S_PICKUP, [ACT_REVIVE] = S_HEAL, [ACT_RIDE] = S_RIDE};
+       [ACT_SHOP] = S_SWITCH, [ACT_GET] = S_PICKUP, [ACT_REVIVE] = S_HEAL, [ACT_RIDE] = S_RIDE};
    cue(g, at, at, 0, sounds[event.action]);
 }
 
 const fw_interaction_action_t actions[ACTION_COUNT] = {
-    [ACT_CAPTURE] = {"Capture the eye", activate, available},
-    [ACT_START] = {"Start wave", activate, available},
-    [ACT_POWER] = {"Reset breaker", activate, available},
-    [ACT_GEN] = {"Start generator", activate, available},
-    [ACT_SHOP] = {"Open supplies", activate, available},
-    [ACT_GET] = {"Pick up", activate, .runtime_only = true},
-    [ACT_REVIVE] = {"Revive", activate, .runtime_only = true},
-    [ACT_RIDE] = {"Ride ATV", activate, .runtime_only = true}};
+    [ACT_CAPTURE] = {.name = "Capture the eye", .available = can_collect, .graph = control_graph},
+    [ACT_START] = {.name = "Start wave", .graph = control_graph},
+    [ACT_POWER] = {.name = "Reset breaker", .graph = control_graph},
+    [ACT_GEN] = {.name = "Start generator", .graph = control_graph},
+    [ACT_SHOP] = {"Open supplies", activate_player_action, shop_available},
+    [ACT_GET] = {"Pick up", activate_player_action, .runtime_only = true},
+    [ACT_REVIVE] = {"Revive", activate_player_action, .runtime_only = true},
+    [ACT_RIDE] = {"Ride ATV", activate_player_action, .runtime_only = true}};
 
 void interaction_contact(fw_game_t *game, const fw_physics_contact_t *contact)
 {

@@ -118,7 +118,7 @@ static int surface_sound(App *g, Hit h)
       int kind = g->level->furn[h.index].kind;
       return kind == BARREL ? S_METAL_HIT : kind == COUCH ? S_SOFT_HIT : S_WOOD_HIT;
    }
-   if (h.index > 0 && h.index <= CONTROL_COUNT)
+   if (h.index > 0 && h.index <= CONTROL_CAPACITY)
       return S_METAL_HIT;
    bool outside = fabsf(h.point.x) > 18 || fabsf(h.point.z) > 15;
    return outside && h.point.y < .2f ? S_SOFT_HIT : S_WOOD_HIT;
@@ -128,9 +128,9 @@ static bool impact(App *g, Hit h, int owner, int gun, int melee, bool audible)
 {
    if (!h.what)
       return false;
-   if (h.what == MAP && h.index > 0 && h.index <= CONTROL_COUNT)
+   if (h.what == MAP && h.index > 0 && h.index <= CONTROL_CAPACITY)
       fw_game_interaction_event(g->game, (fw_interaction_event_t){
-          .target = g->sim->control[h.index - 1], .actor = g->sim->pawn[owner], .source = FW_INTERACT_HIT,
+          .target = control_id(g, h.index - 1), .actor = g->sim->pawn[owner], .source = FW_INTERACT_HIT,
           .hit_source = melee ? FW_HIT_MELEE : item[gun].speed ? FW_HIT_PROJECTILE : FW_HIT_HITSCAN,
           .damage = melee ? melee : item[gun].body});
    if (h.what == PROP)

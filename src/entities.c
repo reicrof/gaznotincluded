@@ -325,7 +325,7 @@ static const char *timeline_name(uint16_t kind)
 {
    static const char *const names[ENTITY_KINDS] = {
        [ENTITY_PLAYER] = "Player", [ENTITY_ROBOT] = "Robot", [ENTITY_FURNITURE] = "Movable prop",
-       [ENTITY_SURFACE] = "Surface", [ENTITY_COLLIDER] = "Collider", [ENTITY_SCENERY] = "Scenery",
+       [ENTITY_SURFACE] = "Surface", [ENTITY_COLLIDER] = "Collider", [ENTITY_SCENERY] = "Scenery", [ENTITY_MATCH] = "Match",
        [ENTITY_CONTROL] = "Control", [ENTITY_GRID] = "Lighting", [ENTITY_ATV] = "ATV", [ENTITY_SHOT] = "Projectile",
        [ENTITY_LOOT] = "Loot", [ENTITY_AREA] = "Area effect", [ENTITY_LIMB] = "Limb"};
    return kind < ENTITY_KINDS ? names[kind] : NULL;
@@ -335,7 +335,7 @@ static const char *hierarchy_tag(uint16_t kind)
 {
    static const char *const tags[ENTITY_KINDS] = {
        [ENTITY_PLAYER] = "Character", [ENTITY_ROBOT] = "Character", [ENTITY_FURNITURE] = "Prop",
-       [ENTITY_SURFACE] = "Geometry", [ENTITY_COLLIDER] = "Collider", [ENTITY_SCENERY] = "Prop",
+       [ENTITY_SURFACE] = "Geometry", [ENTITY_COLLIDER] = "Collider", [ENTITY_SCENERY] = "Prop", [ENTITY_MATCH] = "Progress",
        [ENTITY_CONTROL] = "Interaction", [ENTITY_GRID] = "Lighting", [ENTITY_ATV] = "Vehicle",
        [ENTITY_SHOT] = "Effect", [ENTITY_LOOT] = "Pickup", [ENTITY_AREA] = "Effect", [ENTITY_LIMB] = "Ragdoll"};
    return kind < ENTITY_KINDS ? tags[kind] : NULL;

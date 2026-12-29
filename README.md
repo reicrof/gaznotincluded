@@ -12,7 +12,7 @@ The home menu appears before the characters load. You can open Settings or Play 
 
 Pick **Play solo** and choose a survivor and class. Start with one wave for a short run. Support carries the M1911, Assault starts with an axe, and Engineer has a shotgun and lights. Debug gear in the lobby places an equipment selection inside the hall and allows free purchases with B. Choose **AI crew** to add up to nine computer teammates. The debug host can use Escape to hold the timer, start a wave, grant cores, heal the team or enable invincibility.
 
-Face north at spawn. After five seconds, reset the breaker beside the far door and restart the generator in the shed beyond that door for two shared cores. Look at each control from close range and press E. The red button by the purple dispenser starts a wave early. Survive the wave, collect cores from defeated robots and throw them into the purple intake. Press E at the counter to purchase gear and team upgrades. Solo and co-op both open the match replay before results. Press **Esc** to see the scores and return to the lobby.
+Face north at spawn. After five seconds, reset the breaker beside the far door and restart the generator in the shed beyond that door for two shared cores. Look at each control from close range and press E. Press E at the red button by the purple dispenser or hit it to start a wave early. Survive the wave, collect cores from defeated robots and throw them into the purple intake. Press E at the counter to purchase gear and team upgrades. Solo and co-op both open the match replay before results. Press **Esc** to see the scores and return to the lobby.
 
 Open **Settings → Controls and key bindings** to change keyboard and mouse controls. Choose **Movement** or **Gear / solo**, select a primary or alternate slot, then press the new key or mouse button. Delete clears a slot. Esc cancels capture. Clear a conflicting slot before assigning its key elsewhere. **Apply** saves both pages for solo and multiplayer. **Defaults** resets the draft. Menu navigation, the inventory wheel, editor shortcuts and spectator camera controls stay fixed.
 
@@ -53,6 +53,8 @@ Start a dedicated server with editing enabled, then join using the code it print
 The first player to join controls **F12** and saving. Join first if you want that role, then share the code with people you trust. The dedicated server runs the game, keeps the draft and writes its own `grenville.glb` when the controller saves. In a development build the path can point into the source checkout. Use a disposable copy for experiments.
 
 Press **F12** to pause everyone and open the editor. Everyone can fly around and edit independently. The controller can save with **Ctrl+S** or press **F12** again and choose **P** to play the unsaved draft, **S** to save and play, or **Esc** to keep editing. Playing the draft starts a new round. Shared playtests disable match recording, rewind and personal lighting overrides. Use plain `--dedicated` for a regular game with recordings.
+
+Open the Golden Eye, breaker, generator or wave button graph to see who is working on each node. Blue **Viewing** and amber **Editing** show current activity. Mint **Updated**, **Undone** or **Redone** shows who last changed a node and the server revision. Hover or select a node for details, including when the label collapses to a dot. These indicators never reserve a node. Draft values stay private until submitted, and activity stays out of the saved lodge.
 
 If the controller quits, control passes to the earliest remaining connected player. A lost connection reserves the role during the 60-second reconnect window. If nobody remains, the next player takes control. Bots never get control. The draft stays on the server until it shuts down. A departure during confirmation or preparation returns everyone to editing so the new controller can review the draft.
 
@@ -119,9 +121,44 @@ On macOS the source build and package share `~/Library/Application Support/Grenv
 
 ### Edit lodge interactions in F12
 
-Run `zig build solo` from a source checkout. Open **F12**, choose **Local layer / Edit GLB** in the upper left, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. It starts with **Input → Use / grab → Press**. Enable **Hit** on the same entry to let a shot start the wave too. Use **+** to give another trigger a different action. Find all hit targets with `trigger=hit`.
+Run `zig build solo` from a source checkout. Open **F12**, choose **Local layer / Edit GLB** in the upper left, then filter the hierarchy with `action=Start wave`. Select the button to edit its prompt, reach, aim tolerance and triggers. Both **Input → Use / grab → Press** and **Hit** start the same graph. Turn off **Hit** to require Use. Additional slots must use the same action as the control. Find all hit targets with `trigger=hit`.
 
-Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. The five lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies and Capture the eye require a host-confirmed Use and cannot run on hit, contact, proximity or a timer. The game attaches pickup, revive and the two ATV seats at runtime.
+Save the GLB and restart Grenville to play the changes. The live match keeps its original settings. Lodge controls accept up to eight interactions each. Input uses the rebindable Use control. Open supplies requires a host-confirmed Use. The game attaches pickup, revive and the two ATV seats at runtime.
+
+#### Edit the Golden Eye reward
+
+Use the matching Fieldwork SDK (module ABI 81) and the updated [lodge map](maps/grenville.glb). In **F12 → Edit GLB**, select **IMN1 golden eye** and press **G** to see **Event 1**. Its [game actions](src/graphs.c) run in order on the host.
+
+Hover a card to read its effect below the graph. **Compact** keeps the same icons and colors.
+
+| Symbol | Card | What to edit |
+| --- | --- | --- |
+| Cyan bolt | On interaction | In World, select **Capture the eye**. Keep **Once** on. Use, hit, contact and proximity can trigger collection by a living player. Timers have no player. |
+| Gold package | Spawn Item | Choose the item and launch velocity in `grenville.reward`. The default drops one unowned Gold Desert Eagle at the Eye with a velocity of (0, 0.65, 0) m/s. |
+| Green shield | Mark Captured | Keep this after the drop. The shared capture flag hides the model and accent lights and prevents further collection. |
+| Purple speaker | Play Cue | Pick a sound in `grenville.cue` for the particle burst, or remove the last action and clear the preceding **next** link to omit the cue. |
+
+Keep failure outputs empty. A full loot pool leaves the Eye available to retry. Save and restart to try the new reward. The current map needs all four event graphs. Use the matching map when updating from an earlier build.
+
+#### Duplicate a collectible
+
+In World, select **IMN1 golden eye** and click **Duplicate**. Move the copy into open space and give it a distinct name. Clipboard paste also works. Change **model** under `grenville.control` to display the Eye, Gold Desert Eagle, M1911 or M4. Press **G** on the copy to change its own reward and cue. Keep **Entity** scope and **Once** enabled. Save and restart.
+
+The original has a built-in plinth. Copies get their own stand, collider, interaction and lights. Collecting one hides only that prize for everyone. The lodge supports five collectibles in total. Power and waves use three of Fieldwork’s eight routes. Capture bits follow ascending collectible route numbers, independent of scene order.
+
+#### Edit shared controls
+
+Select a control in **F12 → Edit GLB** and press **G**. Keep **Global** scope on these three entries.
+
+| Event | Channel | Behavior |
+| --- | --- | --- |
+| 2 · Circuit breaker | 1 | Check for an outage, enable the generator and play the breaker cue. |
+| 3 · Generator | 1 | Check the breaker, restore the grid and lights, add shared cores and play the generator cue. Edit `grenville.award.amount` on **Add Cores** to change the default two cores. |
+| 4 · Wave button | 2 | Use or hit the button during preparation or a break to start one wave and play the switch cue. |
+
+**Match progress** owns both channels for one round. One player can reset the breaker and another can start the generator. Each graph shows its own last successful path and player. Conditions read the current power stage or wave phase for both the prompt and activation.
+
+Keep the condition before the required effect. **Add Cores** is optional and can appear once after **Restore Power**. **Play Cue** is optional after an effect. Removing either node removes that reward or sound. The timed outage and automatic wave countdown run independently of the controls.
 
 ### Map contents
 
@@ -141,7 +178,7 @@ The lodge uses Fieldwork’s versioned `extras.fieldwork` records and the [Grenv
 | SpawnPoints | `grenville.spawn` identifies the ten player starts by slot. |
 | Lighting | `fieldwork.light` supplies the light settings. The **Lighting** panel controls the 18 `grenville.lamp` lights. Use the GLB inspector for the two porch searchlights, hearth and campfire lights, and two beacons. Keep one `grenville.fixture` per role. Lamp housings and glass have their own transforms. |
 | Environment | `fieldwork.environment` supplies fog color. `grenville.sky` identifies the powered or blackout mode and its ambient multiplier. `grenville.moon` and `grenville.fog` supply moonlight and density. |
-| Controls | `grenville.control` sets the interaction point for each role, one each for `button`, `store`, `breaker`, `generator` and `eye`. Attach `fieldwork.interaction` entries here. The gold eye and its two lights follow the `eye` marker. Keep its scale uniform and move the pedestal and collider separately. |
+| Controls | `grenville.control` sets the interaction point for each role, one each for `button`, `store`, `breaker` and `generator`, plus one to five `eye` markers. Attach `fieldwork.interaction` entries here. The gold eye and its two lights follow the `eye` marker. Keep its scale uniform. Move the original pedestal and collider separately. |
 
 The lodge binds its 18 lamps and one sky entity to the `grenville.grid` tag when the level loads. At five seconds the mains fail. Resetting the breaker brings the generator control online. Starting the generator restores power. Only a change in supply switches the group between `powered` and `blackout`. Lamps on the always-on circuit stay lit. F12 previews and personal lighting saves affect your view only.
 

@@ -35,7 +35,7 @@ static bool observe_panel(fw_game_t *game, fw_editor_panel_t *e)
       ++panel.draws;
    if (e->phase == FW_EDITOR_PANEL_OPEN && mode && !strcmp(mode, "volumes"))
       *e->camera = (fw_camera_t){.eye = {4, 6.5f, 33}, .yaw = -.29f, .pitch = -.26f, .vertical_fov = 1.06f};
-   if (e->phase == FW_EDITOR_PANEL_OPEN && mode && !strcmp(mode, "marker-pick"))
+   if (e->phase == FW_EDITOR_PANEL_OPEN && mode && getenv("GREN_PICK_AT"))
    {
       const char *target = getenv("GREN_PICK_AT");
       REQUIRE(target && sscanf(target, "%f %f %f", &pickTarget.x, &pickTarget.y, &pickTarget.z) == 3);
@@ -310,9 +310,24 @@ static void scene(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
    density = scene->environment->fog_strength;
    bool tags = mode && !strcmp(mode, "tags");
    bool volumes = mode && !strcmp(mode, "volumes");
-   const char *capture = getenv(volumes ? "GREN_VOLUME_CAPTURE" : tags ? "GREN_TAG_CAPTURE" : "GREN_SOUND_CAPTURE");
-   int captureStep = volumes ? 8 : 5;
-   if (capture && mode && (tags || volumes || !strcmp(mode, "sound")) && panel.open)
+   bool graph = mode && !strcmp(mode, "collectible-edit");
+   const char *capture = getenv(graph ? "GREN_GRAPH_CAPTURE" : volumes ? "GREN_VOLUME_CAPTURE" :
+                                tags ? "GREN_TAG_CAPTURE" : "GREN_SOUND_CAPTURE");
+   bool compact = graph && step >= 6;
+   if (compact)
+      capture = getenv("GREN_GRAPH_COMPACT_CAPTURE");
+   int captureStep = compact ? 6 : graph ? 4 : volumes ? 8 : 5;
+   bool switches = mode && !strcmp(mode, "control-graphs");
+   char path[1024];
+   if (switches && step >= 5 && step <= 12)
+   {
+      static const char *const names[] = {"breaker", "generator", "wave"};
+      int index = (step - 5) / 3;
+      snprintf(path, sizeof path, "%s/%s.png", getenv("GREN_CONTROL_CAPTURES"), names[index]);
+      capture = path;
+      captureStep = 5 + index * 3;
+   }
+   if (capture && mode && (switches || graph || tags || volumes || !strcmp(mode, "sound")) && panel.open)
    {
       if (step == captureStep && editorFrames % 2 == 1)
       {
@@ -843,6 +858,79 @@ fw_ik_result_t test_solve_two_bone(fw_pose_t *pose, fw_ik_binding_t chain, fw_ik
    return result;
 }
 
+static unsigned emittedSounds;
+static uint32_t lastSound;
+
+fw_effect_id_t test_sound_emit(fw_game_t *game, uint32_t sound, fw_vec3_t position)
+{
+   fw_effect_id_t cue = fw_sound_emit(game, sound, position);
+   if (cue)
+   {
+      ++emittedSounds;
+      lastSound = sound;
+   }
+   return cue;
+}
+
+static void collectible_update(fw_game_t *game, bool paused)
+{
+   game_update(game, paused);
+   App *g = game->state;
+   if (g->sim->now < 8)
+      return;
+   Match *m = &g->sim->m;
+   Id eye = g->sim->control[CONTROL_EYE];
+   fw_interaction_event_t hit = {.source = FW_INTERACT_HIT, .actor = g->sim->pawn[0],
+                                 .target = eye, .hit_source = FW_HIT_HITSCAN, .damage = 1};
+   REQUIRE(!fw_game_interaction_event(game, hit) && !(m->upgrades & EYE_CAPTURED));
+   hit.damage = 5;
+   unsigned cues = emittedSounds;
+   g->guest = true;
+   REQUIRE(!fw_game_interaction_event(game, hit) && !(m->upgrades & EYE_CAPTURED));
+   g->guest = false;
+   REQUIRE(fw_game_interaction_event(game, hit) == 1 && (m->upgrades & EYE_CAPTURED));
+   REQUIRE(emittedSounds == cues + 1 && lastSound == one_shot_id(S_PICKUP));
+   const Drop *drop = m->loot;
+   REQUIRE(drop->gear.type == M4 && drop->gear.ammo == item[M4].cap);
+   REQUIRE(len(sub(drop->vel, v(.5f, 1, -.25f))) < .001f);
+   REQUIRE(len(sub(drop->pos, g->map->controls[CONTROL_EYE])) < .001f);
+   REQUIRE(!fw_game_interaction_event(game, hit) && !m->loot[1].gear.type);
+   REQUIRE(emittedSounds == cues + 1);
+   REQUIRE(g->map->eyeCount == 2 && g->map->eyeModel[1] == M4);
+   Id copy = control_id(g, CONTROL_EYE + 1);
+   REQUIRE(copy.value && copy.value != eye.value && !fw_interaction_read(g->reg, copy, 0)->fired);
+   REQUIRE(!(m->upgrades & capture_bit(CONTROL_EYE + 1)));
+   hit.target = copy;
+   hit.damage = 1;
+   REQUIRE(fw_game_interaction_event(game, hit) == 1);
+   REQUIRE(m->loot[1].gear.type == EAGLE && (m->upgrades & capture_bit(CONTROL_EYE + 1)));
+   REQUIRE(len(sub(m->loot[1].pos, g->map->controls[CONTROL_EYE + 1])) < .001f);
+   REQUIRE(emittedSounds == cues + 2 && lastSound == one_shot_id(S_BUY));
+   REQUIRE(!fw_game_interaction_event(game, hit) && !m->loot[2].gear.type);
+   REQUIRE(fw_flow_channel(g->reg, eye, 1)->by.value == hit.actor.value);
+   REQUIRE(fw_flow_channel(g->reg, copy, 1)->by.value == hit.actor.value);
+   int balance = m->balance;
+   grid_set_stage(g, POWER_BREAKER);
+   hit.target = g->sim->control[CONTROL_BREAKER];
+   REQUIRE(fw_game_interaction_event(game, hit) == 1 && m->power == POWER_GENERATOR);
+   hit.target = g->sim->control[CONTROL_GENERATOR];
+   cues = emittedSounds;
+   REQUIRE(fw_game_interaction_event(game, hit) == 1 && m->power == POWER_RESTORED);
+   REQUIRE(!fw_game_interaction_event(game, hit));
+   if (!strcmp(mode, "control-no-reward"))
+   {
+      REQUIRE(m->balance == balance && emittedSounds == cues);
+      puts("Generator in slot two restored power without a reward or cue");
+   }
+   else
+   {
+      REQUIRE(m->balance == balance + 7 && emittedSounds == cues + 1);
+      REQUIRE(lastSound == one_shot_id(S_HEAL));
+      puts("Independent F12 collectibles, one-shot dispatch, authored power reward and cues passed");
+   }
+   fw_game_exit(game, 0);
+}
+
 static void hands_update(fw_game_t *game, bool paused)
 {
    game_update(game, paused);
@@ -1092,7 +1180,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       switch (step++)
       {
          case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
-         case 1: click(game, left + 100, 17); break; // Edit GLB
+         case 1: click(game, left + 244, 17); break; // Edit GLB
          case 2: click(game, left + 72, 103); break; // Markers only, exclude live furniture.
          case 3:
             click(game, left + 80, 76);
@@ -1185,7 +1273,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             fw_reverb_t p = rooms->volumes[5].reverb;
             REQUIRE(p.tail > 0 && p.tail < .61f && fabsf(p.reflections * .61f - p.tail * .41f) < .00001f);
             REQUIRE(p.decay == 1.55f && p.damping == .29f);
-            click(game, left + 369, 17); // One undo restores both levels.
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true})); // One undo restores both levels.
             break;
          }
          case 18:
@@ -1195,7 +1283,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          case 19: click(game, 175, 563); break; // Reflections alone
          case 20:
             REQUIRE(rooms->volumes[5].reverb.reflections != .41f && rooms->volumes[5].reverb.tail == .61f);
-            click(game, left + 369, 17);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
             break;
          case 21: click(game, 75, 482); break; // Close Advanced
          case 22:
@@ -1204,7 +1292,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 23:
             REQUIRE(rooms->volumes[5].reverb.reflections != .41f);
-            click(game, left + 369, 17); // Shared undo
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true})); // Shared undo
             break;
          case 24:
             REQUIRE(rooms->volumes[5].reverb.reflections == .41f);
@@ -1217,15 +1305,15 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 27:
             REQUIRE(rooms->count == 5);
-            click(game, left + 369, 17);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
             break;
          case 28:
             REQUIRE(rooms->count == 6);
-            click(game, left + 397, 17); // Redo
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Y, .ctrl = true})); // Redo
             break;
          case 29:
             REQUIRE(rooms->count == 5);
-            click(game, left + 369, 17);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
             break;
          case 30:
             REQUIRE(rooms->count == 6);
@@ -1253,6 +1341,55 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       }
       return;
    }
+   if (!strcmp(mode, "control-graphs"))
+   {
+      float center = 288 - .5f * panel.width;
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, center, .5f * panel.height); break;
+         case 2: REQUIRE(panel.selected && fw_game_tap_key(game, FW_KEY_G)); break;
+         case 3: case 6: case 9: click(game, 288 - panel.width + 277, 54); break;
+         case 4: case 10: click(game, center, 350); break;
+         case 7: click(game, center, 460); break;
+         case 12: REQUIRE(!panel.dirty); fw_game_exit(game, 0); break;
+      }
+      return;
+   }
+   if (!strcmp(mode, "collectible-edit"))
+   {
+      float center = 288 - .5f * panel.width;
+      switch (step++)
+      {
+         case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
+         case 1: click(game, center, .5f * panel.height); break;
+         case 2:
+            REQUIRE(l->inspector && panel.selected && !panel.dirty);
+            REQUIRE(fw_game_tap_key(game, FW_KEY_G));
+            break;
+         case 3: click(game, center, 235); break; // Spawn Item card
+         case 4: click(game, 288 - panel.width + 490, 54); break; // Compact
+         case 5: click(game, center, 175); break; // Same card in compact view
+         case 6: click(game, 200, 362); break; // grenville.reward velocity
+         case 7:
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "0.5 1 -0.25"}));
+            REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
+            break;
+         // Return to World, select the owner and duplicate its entire graph.
+         case 8: REQUIRE(fw_game_tap_key(game, FW_KEY_G)); break;
+         case 9: click(game, center, .5f * panel.height); break;
+         case 10: click(game, 64, panel.height - 42); break;
+         case 11:
+            REQUIRE(panel.dirty);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+            break;
+         case 12:
+            REQUIRE(!panel.dirty);
+            fw_game_exit(game, 0);
+            break;
+      }
+      return;
+   }
    if (!strcmp(mode, "marker-pick"))
    {
       float left = 288 - panel.width;
@@ -1271,7 +1408,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 4:
             REQUIRE(!panel.selected && panel.dirty);
-            click(game, left + 369, 17); // Toolbar Undo works with either platform shortcut.
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
             break;
          case 5:
             REQUIRE(!panel.dirty);
@@ -1308,7 +1445,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 13:
             REQUIRE(panel.dirty);
-            click(game, 168, 17);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
             break;
          case 14:
             REQUIRE(!panel.dirty);
@@ -1323,7 +1460,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       switch (step++)
       {
          case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
-         case 1: click(game, left + 100, 17); break; // Edit GLB
+         case 1: click(game, left + 244, 17); break; // Edit GLB
          case 2: click(game, left + 72, 103); break; // Markers
          case 3:
             click(game, left + 80, 76);
@@ -1347,7 +1484,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Trail pine"}));
             REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
             break;
-         case 9: click(game, 168, 17); break;
+         case 9: REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true})); break;
          case 10:
             REQUIRE(!panel.dirty);
             fw_game_exit(game, 0);
@@ -1394,7 +1531,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
       switch (step++)
       {
          case 0: REQUIRE(fw_game_tap_key(game, FW_KEY_F12)); break;
-         case 1: click(game, 288 - panel.width + 100, 17); break; // Local layer → Edit GLB
+         case 1: click(game, 288 - panel.width + 244, 17); break; // Local layer → Edit GLB
          case 2:
             REQUIRE(l->inspector);
             click(game, 288 - panel.width + 80, 76);
@@ -1408,11 +1545,11 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 5:
             REQUIRE(panel.dirty);
-            click(game, 168, 17);
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
             break;
          case 6:
             REQUIRE(!panel.dirty && !g->map->actions[CONTROL_BUTTON][0].hit);
-            click(game, 288 - panel.width + 100, 17); // Return to local markers.
+            click(game, 288 - panel.width + 244, 17); // Return to local markers.
             break;
          case 7:
             REQUIRE(!panel.selected && !panel.dirty);
@@ -1471,7 +1608,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 4:
             REQUIRE(l->inspector && panel.selected && panel.dirty);
-            click(game, 168, 17);  // Toolbar Save
+            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
             break;
          case 5:
             REQUIRE(!panel.dirty && l->hasLocal && l->saved.moon == 0);
@@ -1636,7 +1773,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          click(game, 65, 257);   // Shadows
          click(game, 214, 257);  // Disable grid flicker
          click(game, mid, 296);  // Pulse
-         click(game, 168, 17);  // Toolbar Save
+         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
          break;
       case 12:
          REQUIRE(l->saved.lamps[0].position.x < -20 && l->page == LIGHT_POWER && l->previewTime > 0);
@@ -1707,6 +1844,12 @@ int test_run_on_display(fw_game_display_t *display, const fw_game_config_t *conf
       replay_test_setup(&test, replay);
       if (!strcmp(replay, "host-live"))
          options.recording.checkpoint_seconds = 1;
+   }
+   else if (!strcmp(mode, "collectible") || !strcmp(mode, "control-no-reward"))
+   {
+      game_update = module->fixed_update;
+      test.fixed_update = collectible_update;
+      test.presented = NULL;
    }
    else if (!strcmp(mode, "hands"))
    {

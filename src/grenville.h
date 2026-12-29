@@ -133,7 +133,15 @@ static inline bool is_pistol(int id) { return (id >= PISTOL && id <= SNUB) || id
 static inline bool is_shotgun(int id) { return id >= BENELLI && id <= FIELD; }
 
 // The first three team upgrade bits are the shop unlocks (GAS through HEAL).
-enum { EYE_CAPTURED = 1 << (HEAL - GAS + 1) };
+// Three event routes belong to the power controls and wave button.
+// The existing match word carries one bit per collectible in route order.
+enum { EYE_CAPTURED = 1 << (HEAL - GAS + 1), EYE_CAPACITY = FW_FLOW_ROUTES - 3,
+       CONTROL_CAPACITY = CONTROL_EYE + EYE_CAPACITY, POWER_CHANNEL = 1, WAVE_CHANNEL = 2 };
+static inline int capture_bit(int control)
+{
+   _Static_assert((EYE_CAPTURED << (EYE_CAPACITY - 1)) <= UINT8_MAX, "Capture bits must fit the match snapshot");
+   return EYE_CAPTURED << (control - CONTROL_EYE);
+}
 enum { MODEL_SLOTS = 240 };
 enum
 {
@@ -291,16 +299,19 @@ typedef struct
    unsigned fixtureNodes[FIXTURES];
    fw_light_settings_t fixtures[FIXTURES];
    Furniture props[PROPS];
-   char propNames[PROPS][128], controlNames[CONTROL_COUNT][128], skyName[128];
+   char propNames[PROPS][128], controlNames[CONTROL_CAPACITY][128], skyName[128];
    V spawn[MAXP];
    fw_authored_id_t propIds[PROPS];
-   fw_part_pose_t eyePose;
+   int eyeCount;
+   fw_part_pose_t eyePose[EYE_CAPACITY];
+   int eyeModel[EYE_CAPACITY];
+   const fw_flow_graph_t *graphs[CONTROL_CAPACITY];
    fw_reflection_probe_t probes[FW_MAX_REFLECTION_PROBES];
    unsigned probeCount;
-   V controls[CONTROL_COUNT];
-   fw_authored_id_t controlIds[CONTROL_COUNT];
-   fw_interaction_t actions[CONTROL_COUNT][FW_INTERACTION_SLOTS];
-   bool proximity, timers, contacts[CONTROL_COUNT];
+   V controls[CONTROL_CAPACITY];
+   fw_authored_id_t controlIds[CONTROL_CAPACITY];
+   fw_interaction_t actions[CONTROL_CAPACITY][FW_INTERACTION_SLOTS];
+   bool proximity, timers, contacts[CONTROL_CAPACITY];
 } LodgeMap;
 typedef struct
 {
@@ -591,6 +602,8 @@ typedef struct
    GroundTracks tracks;  // Public marks, private interpolation and contact state.
    // Map instance IDs belong to the local registry, outside the shared replay.
    Id fixed[LODGE_NODES + 1], fixtures[FIXTURES];
+   Id match; // Authority only. Owns global graph progress for this round.
+   Id copies[EYE_CAPACITY - 1]; // Level handles only. Match review uses the capture bits.
 } Level;
 _Static_assert(offsetof(Level, sim) == 0, "World root");
 
@@ -681,6 +694,15 @@ typedef struct App
    unsigned readyRun;
    unsigned testStart;
 } App;
+static inline Id control_id(const App *g, int k)
+{
+   return k < CONTROL_COUNT ? g->sim->control[k] : g->level->copies[k - CONTROL_COUNT];
+}
+
+static inline Wall collectible_stand(V at, float scale, int k)
+{
+   return (Wall){sub(at, v(0, .44f * scale, 0)), mul(v(.46f, .12f, .46f), scale), 0, k + 1, false};
+}
 enum { OPEN_HOST = 40, OPEN_JOIN, OPEN_HOME };
 fw_binding_config_t controls_config(bool local, bool rewind, bool persist);
 void cancel_edit(App *g);
@@ -721,6 +743,19 @@ void resume_controls(App *g);
 void replay_presented(fw_game_t *game, fw_frame_info_t info);
 void replay_menu_event(fw_game_t *game, uint16_t type, const void *data, size_t size);
 const char *lodge_file(void);
+// Keep GLB enum names paired with native IDs. Only unarmed loot and
+// positional cues with a matching particle burst are offered in F12.
+#define LODGE_REWARDS(X) \
+   X("Gold Desert Eagle", EAGLE) X("M1911", PISTOL) X("M4", M4) X("Wood Axe", AXE) X("Apple", APPLE)
+#define LODGE_CUES(X) X("Buy", S_BUY) X("Pickup", S_PICKUP) X("Heal", S_HEAL) X("Switch", S_SWITCH) \
+   X("Breaker", S_BREAKER) X("Generator", S_GENERATOR)
+extern const fw_flow_catalog_t lodge_flow;
+typedef struct { uint32_t item; V velocity; } SpawnItem;
+typedef struct { uint32_t sound; } PlayCue;
+typedef struct { uint32_t amount; } Award;
+bool bind_control_graphs(App *g);
+bool can_collect(const fw_game_t *game, fw_interaction_event_t event);
+const fw_flow_graph_t *control_graph(const fw_game_t *game, fw_interaction_event_t event);
 fw_component_catalog_t lodge_catalog(void);
 bool lodge_bind_prop(App *g, int slot, Id id);
 bool lodge_bind_static(App *g);
@@ -950,7 +985,8 @@ void weapons(App *g, int index);
 void projectiles(App *g);
 void enemies(App *g);
 float windup(const Robot *r);
-void begin_wave(App *g);
+bool can_start_wave(const Match *m);
+bool begin_wave(App *g);
 extern const fw_interaction_action_t actions[ACTION_COUNT];
 void interaction_contact(fw_game_t *game, const fw_physics_contact_t *contact);
 void interact(App *g, int i);

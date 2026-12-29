@@ -738,7 +738,11 @@ static void pool_checks(App *g)
          // leave no pawn, scoreboard entry, or input behind.
          Id spare[LODGE_NODES + MAXP + LIMB_CAPACITY];
          unsigned n = fw_entity_registry_available(g->reg);
-         CHECK(n == COUNT(spare) - g->level->lodge.fixedCount - 1 && !s->m.player[1].joined);
+         fw_entity_ref_t match = fw_entity_lookup(g->reg, g->level->match);
+         CHECK(match.kind == ENTITY_MATCH && match.object == &s->m);
+         // One pawn, the match and each extra Eye occupy a spare slot.
+         unsigned used = g->level->lodge.fixedCount + 2 + (g->map->eyeCount - 1);
+         CHECK(n == COUNT(spare) - used && !s->m.player[1].joined);
          for (unsigned i = 0; i < n; ++i)
          {
             spare[i] = fw_entity_register_in(g->reg, s->group, &spare[i], ENTITY_LIMB);
@@ -1064,21 +1068,30 @@ static void eye_checks(App *g)
    Match *m = &g->sim->m, original = *m;
    Player *p = m->player;
    V at = g->map->controls[CONTROL_EYE];
+   Id owner = g->sim->control[CONTROL_EYE];
+   const fw_interaction_t *rule = fw_interaction_read(g->reg, owner, 0);
+   CHECK(rule && rule->once && !rule->fired && g->map->graphs[CONTROL_EYE]);
+   CHECK(actions[ACT_CAPTURE].graph && !actions[ACT_CAPTURE].execute);
    p->pos = v(at.x + 1, .91f, at.z + 1);
    aim(p, at);
    m->debug = true;
    CHECK(!buy(g, p, EAGLE));
    m->debug = original.debug;
    g->sim->cmd[0] = (Cmd){.actions = USE};
+   unsigned cues = g->sim->nextCue;
    // A full loot pool must leave the eye available for the next press.
    for (int j = 0; j < DROPS; j++)
       m->loot[j].gear = equip(CORE);
    interact(g, 0);
    CHECK(!(m->upgrades & EYE_CAPTURED) && p->action == ACT_CAPTURE);
+   CHECK(!fw_interaction_read(g->reg, owner, 0)->fired && g->sim->nextCue == cues);
    memcpy(m->loot, original.loot, sizeof m->loot);
    interact(g, 0);
    Drop *d = m->loot;
-   CHECK((m->upgrades & EYE_CAPTURED) && d->gear.type == EAGLE && d->vel.y > 0);
+   CHECK((m->upgrades & EYE_CAPTURED) && d->gear.type == EAGLE && d->vel.y == .65f);
+   CHECK(!d->armed && d->owner == 255 && len(sub(d->pos, at)) < .001f);
+   CHECK(fw_interaction_read(g->reg, owner, 0)->fired);
+   CHECK(g->sim->nextCue == cues + 1 && g->sim->cues[cues % CUE_HISTORY].effect.sound == S_BUY);
    for (int i = 0; i < 2 * FW_TICK_RATE; i++)
       projectiles(g);
    CHECK(d->pos.y > .29f && d->pos.y < .43f);
@@ -1092,9 +1105,24 @@ static void eye_checks(App *g)
    aim(mate, d->pos);
    interact(g, 1);
    CHECK(!d->gear.type && held(mate)->type == EAGLE && held(mate)->ammo == 7);
+   m->phase = PREP;
+   int wave = m->wave;
+   fw_interaction_event_t hit = {.source = FW_INTERACT_HIT, .target = g->sim->control[CONTROL_BUTTON],
+                                 .actor = g->sim->pawn[1], .hit_source = FW_HIT_HITSCAN, .damage = 5};
+   g->guest = true;
+   CHECK(!fw_game_interaction_event(g->game, hit));
+   g->guest = false;
+   CHECK(fw_game_interaction_event(g->game, hit) == 1 && m->wave == wave + 1 && m->phase == WAVE);
+   hit.actor = g->sim->pawn[0];
+   CHECK(!fw_game_interaction_event(g->game, hit) && m->wave == wave + 1);
+   Id match = g->level->match;
+   const fw_flow_progress_t *waves = fw_flow_channel(g->reg, match, WAVE_CHANNEL);
+   CHECK(waves && waves->counter == 1 && waves->by.value == g->sim->pawn[1].value);
    *m = original;
    g->sim->cmd[0] = g->sim->cmd[1] = (Cmd){0};
    CHECK(reset_world(g));
+   CHECK(g->level->match.value != match.value);
+   CHECK(!fw_flow_channel(g->reg, g->level->match, WAVE_CHANNEL)->counter);
 }
 
 static void inventory_checks(App *g)
@@ -1103,18 +1131,41 @@ static void inventory_checks(App *g)
    Player *p = m->player, *mate = p + 1;
    Cmd *c = g->sim->cmd;
    CHECK(m->count == 2 && mate->hp == 5 && held(mate)->type == AXE);
+   for (int action = ACT_START; action <= ACT_GEN; ++action)
+      CHECK(actions[action].graph && !actions[action].execute);
+   Id owner = g->level->match;
+   CHECK(owner.value && owner.value != g->sim->control[CONTROL_BREAKER].value);
+   const fw_flow_progress_t *power = fw_flow_channel(g->reg, owner, POWER_CHANNEL);
+   CHECK(power && !power->last_route);
    p->pos = v(2, .9, -12.9);
    aim(p, g->map->controls[CONTROL_BREAKER]);
    c->actions = USE;
    grid_set_stage(g, POWER_BREAKER);
+   mate->pos = v(3, .9, -21.5);
+   aim(mate, g->map->controls[CONTROL_GENERATOR]);
+   c[1].actions = USE;
+   unsigned before = g->sim->nextCue;
+   interact(g, 1);
+   CHECK(mate->action != ACT_GEN && m->power == POWER_BREAKER && !m->balance && g->sim->nextCue == before);
    interact(g, 0);
    CHECK(m->power == POWER_GENERATOR && !g->sim->grid.powered);
-   p->pos = v(3, .9, -21.5);
-   aim(p, g->map->controls[CONTROL_GENERATOR]);
+   power = fw_flow_channel(g->reg, owner, POWER_CHANNEL);
+   CHECK(power->last_route == g->map->graphs[CONTROL_BREAKER]->route && power->by.value == g->sim->pawn[0].value);
+   CHECK(g->sim->nextCue == before + 1 && g->sim->cues[before % CUE_HISTORY].effect.sound == S_BREAKER);
    interact(g, 0);
+   interact(g, 1);
    CHECK(m->power == POWER_RESTORED && m->balance == 2 && g->sim->grid.powered);
-   interact(g, 0);
-   CHECK(m->balance == 2);
+   power = fw_flow_channel(g->reg, owner, POWER_CHANNEL);
+   CHECK(power->last_route == g->map->graphs[CONTROL_GENERATOR]->route && power->by.value == g->sim->pawn[1].value);
+   Id by;
+   CHECK(fw_flow_event_path(g->reg, owner, POWER_CHANNEL, g->map->graphs[CONTROL_BREAKER]->route, &by) &&
+         by.value == g->sim->pawn[0].value);
+   CHECK(fw_flow_event_path(g->reg, owner, POWER_CHANNEL, g->map->graphs[CONTROL_GENERATOR]->route, &by) &&
+         by.value == g->sim->pawn[1].value);
+   interact(g, 1);
+   CHECK(mate->action != ACT_GEN && m->balance == 2 && g->sim->nextCue == before + 2);
+   CHECK(g->sim->cues[(before + 1) % CUE_HISTORY].effect.sound == S_GENERATOR);
+   c[1].actions = 0;
    p->pos = v(3.45, .9, -1);
    aim(p, g->map->controls[CONTROL_STORE]);
    interact(g, 0);
