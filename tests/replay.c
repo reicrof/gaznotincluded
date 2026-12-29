@@ -346,12 +346,14 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
    fw_match_view_t viewer = fw_game_match_view(game);
    if (stage == 6 || stage == 7)
    {
-      // Drag across the shot without releasing. The host only streams
-      // exact detail once the guest lets go of the ruler.
-      REQUIRE(viewer.paused && viewer.frame && viewer.quality == FW_MATCH_PREVIEW);
+      // A held drag must resolve the recorded scene before button-up.
+      REQUIRE(viewer.paused && viewer.frame);
       if (stage == 6)
       {
          REQUIRE(viewer.frame->tick == shot - 1);
+         if (viewer.quality == FW_MATCH_LOADING)
+            return;
+         REQUIRE(viewer.quality == FW_MATCH_EXACT_FRAME && viewer.frame->world_bytes);
          REQUIRE(!fw_game_effect_playback(game, shotSound));
          REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_MOVE, .x = shotX, .y = 630}));
       }
@@ -373,6 +375,9 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
             return;
          }
          REQUIRE(!fw_audio_playing(g->audio, preview));
+         if (viewer.quality == FW_MATCH_LOADING)
+            return;
+         REQUIRE(viewer.quality == FW_MATCH_EXACT_FRAME && viewer.frame->world_bytes && viewer.effects);
          REQUIRE(fw_game_inject_input(game, (fw_game_input_t){
              .kind = FW_INPUT_UP, .key = FW_MOUSE_LEFT, .x = shotX, .y = 630}));
       }
@@ -632,7 +637,7 @@ static void interrupted_room(App *g)
    }
    REQUIRE(transitions == 1 && !g->opts.review);
    fw_match_view_t view = fw_game_match_view(g->game);
-   if (!view.frame)
+   if (!view.frame || view.quality == FW_MATCH_LOADING)
       return;
    REQUIRE(view.info->id == id && view.paused);
    if (view.frame->tick != view.info->last)
@@ -1230,7 +1235,12 @@ static void shot_pixels(fw_game_t *game, fw_frame_info_t info)
 static void network_frame(fw_game_t *game, fw_frame_info_t info)
 {
    App *g = game->state;
-   REQUIRE(++frame < 1800);
+   static unsigned presentations;
+   REQUIRE(++presentations < 1800);
+   // Advance the scripted assertions only when the requested scene is ready.
+   if (g->opts.review && fw_game_match_view(game).quality == FW_MATCH_LOADING)
+      return;
+   ++frame;
    fw_game_replay_info_t r = fw_game_replay_info(game);
    REQUIRE(r.state != FW_REPLAY_DESYNC && r.state != FW_REPLAY_ERROR);
    if (!strcmp(mode, "host-interrupted"))
