@@ -110,6 +110,50 @@ static float reload_progress(App *g, float alpha)
    return p.load > 0 ? 1 - p.load / item[held(&p)->type].reload : 0;
 }
 
+static bool camera_state_checks(fw_alloc_t *frame)
+{
+   App *g = test_app(frame);
+   if (!g)
+      return false;
+   Simulation *s = g->sim;
+   s->m.phase = PREP;
+   for (int i = 0; i < 2; ++i)
+      s->m.player[i] = (Player){.in = 1, .hp = 5, .generation = 1, .gear = {equip(PISTOL)}};
+   for (int tick = 0; tick < 30; ++tick)
+   {
+      // Identical input produces identical recorded cameras, regardless
+      // of which player currently owns the local viewport.
+      s->yaw = tick * .02f;
+      s->pitch = tick * .01f;
+      g->input.me = tick & 1;
+      for (int i = 0; i < 2; ++i)
+      {
+         Player *p = s->m.player + i;
+         p->yaw = s->yaw;
+         p->pitch = s->pitch;
+         p->aim = tick > 2;
+         p->hits = tick >= 12;
+         p->kills = tick >= 15;
+         p->kick = tick == 8 ? .3f : 0;
+      }
+      cameras_tick(g, tick != 0);
+      if (memcmp(s->cameras, s->cameras + 1, sizeof s->cameras[0]) ||
+          camera_motion(g) != s->cameras + g->input.me)
+         return false;
+   }
+   CameraMotion first = s->cameras[0];
+   g->guest = true;
+   g->input.me = 1;
+   ++s->m.player[1].generation;
+   s->m.player[1].hits = s->m.player[1].kills = 0;
+   cameras_tick(g, true);
+   // A guest updates only its own camera. Slot reuse cannot inherit
+   // feedback timers or recoil from the previous occupant.
+   return !memcmp(&first, s->cameras, sizeof first) && s->cameras[1].generation == 2 &&
+          !s->cameras[1].hitTime && !s->cameras[1].killTime &&
+          len(s->cameras[1].view.weaponMotion.offset) == 0;
+}
+
 static bool guest_reload_checks(fw_alloc_t *frame)
 {
    App *g = test_app(frame);
@@ -128,7 +172,7 @@ static bool guest_reload_checks(fw_alloc_t *frame)
       *held(p) = equip(id);
       held(p)->ammo = 0;
       p->load = item[id].reload;
-      hands_tick(g, false);
+      cameras_tick(g, false);
       float last = reload_progress(g, 1);
       // Quantized snapshots with varying gaps. Even ticks with no new
       // packet advance the hands, without reloading the actual weapon.
@@ -137,7 +181,7 @@ static bool guest_reload_checks(fw_alloc_t *frame)
          if (tick % 6 == 2 || tick % 6 == 0)
             p->load = roundf((item[id].reload - tick * DT) * 50) / 50;
          float timer = p->load;
-         hands_tick(g, true);
+         cameras_tick(g, true);
          float mid = reload_progress(g, .5f), now = reload_progress(g, 1);
          ok &= last < mid && mid < now && now - last <= 1.501f * DT / item[id].reload;
          ok &= p->load == timer && held(p)->ammo == 0;
@@ -147,12 +191,12 @@ static bool guest_reload_checks(fw_alloc_t *frame)
       {
          ++held(p)->ammo;
          p->load = item[id].reload;
-         hands_tick(g, true);
-         ok &= reload_progress(g, .5f) == 0 && g->sim->view.weaponMotion.feeding;
+         cameras_tick(g, true);
+         ok &= reload_progress(g, .5f) == 0 && camera_motion(g)->view.weaponMotion.feeding;
       }
       p->load = 0;
-      hands_tick(g, true);
-      ok &= reload_progress(g, .5f) == 0 && !g->sim->view.weaponMotion.feeding;
+      cameras_tick(g, true);
+      ok &= reload_progress(g, .5f) == 0 && !camera_motion(g)->view.weaponMotion.feeding;
    }
    return ok;
 }
@@ -253,7 +297,7 @@ static bool weapon_motion_checks(fw_alloc_t *frame)
       return false;
    Player *p = self(app);
    p->hp = 1;
-   WeaponMotion *s = &app->sim->view.weaponMotion;
+   WeaponMotion *s = &camera_motion(app)->view.weaponMotion;
    float lag[ITEMS] = {0};
    bool ok = true;
    for (int id = PISTOL; id < ITEMS; id++)
@@ -262,25 +306,25 @@ static bool weapon_motion_checks(fw_alloc_t *frame)
          continue;
       p->gear[0] = equip(id);
       app->sim->yaw = PI - .01f;
-      hands_tick(app, false);
+      cameras_tick(app, false);
       ok &= len(s->offset) == 0 && len(s->velocity) == 0;
       app->sim->yaw = -PI + .01f;
-      hands_tick(app, true);
+      cameras_tick(app, true);
       ok &= s->offset.x < 0 && s->offset.x > -.005f;
       for (int i = 0; i < 8; i++)
       {
          app->sim->yaw += .025f;
-         hands_tick(app, true);
+         cameras_tick(app, true);
       }
       lag[id] = -s->offset.x;
       p->kick = .15f;
-      hands_tick(app, true);
+      cameras_tick(app, true);
       float first = s->offset.z, peak = first;
       bool rebound = false;
       for (int i = 0; i < FW_TICK_RATE; i++)
       {
          p->kick = fmaxf(0, p->kick - DT);
-         hands_tick(app, true);
+         cameras_tick(app, true);
          peak = fmaxf(peak, s->offset.z);
          rebound |= s->offset.z < 0;
       }
@@ -288,10 +332,10 @@ static bool weapon_motion_checks(fw_alloc_t *frame)
    }
    ok &= lag[SAW] > lag[M4] && lag[M4] > lag[NINE];
    app->sim->gait[0].landing = .24f;
-   hands_tick(app, true);
+   cameras_tick(app, true);
    ok &= s->offset.y < 0;
    p->gear[0] = equip(AXE);
-   hands_tick(app, true);
+   cameras_tick(app, true);
    ok &= len(s->offset) == 0 && len(s->velocity) == 0;
    return ok;
 }
@@ -1154,13 +1198,13 @@ static void inventory_checks(App *g)
       interact(g, 0);
       c->actions = 0;
    }
-   hands_tick(g, false);
-   CHECK(g->sim->view.hands.toss >= .4f && !g->sim->view.hands.release);
+   cameras_tick(g, false);
+   CHECK(camera_motion(g)->view.hands.toss >= .4f && !camera_motion(g)->view.hands.release);
    c->toss = 0;
    c->actions = DROP;
    interact(g, 0);
-   hands_tick(g, true);
-   CHECK(!held(p)->type && g->sim->view.hands.release > 0);
+   cameras_tick(g, true);
+   CHECK(!held(p)->type && camera_motion(g)->view.hands.release > 0);
    for (int t = 0; t < 10; t++)
       projectiles(g);
    CHECK(m->balance == 11);
@@ -1227,16 +1271,16 @@ static void inventory_checks(App *g)
    p->hp = 3;
    p->sel = 0;
    p->cool = 0;
-   hands_tick(g, true);
-   CHECK(!g->sim->view.hands.release && g->sim->view.drawTime > 0);
+   cameras_tick(g, true);
+   CHECK(!camera_motion(g)->view.hands.release && camera_motion(g)->view.drawTime > 0);
    c->actions = DOWN;
    weapons(g, 0);
    CHECK(p->load == 2);
    c->actions = 0;
    for (int t = 0; t < 122; t++)
       weapons(g, 0);
-   hands_tick(g, true);
-   CHECK(p->hp == 4.5 && !p->gear[0].type && !g->sim->view.hands.release);
+   cameras_tick(g, true);
+   CHECK(p->hp == 4.5 && !p->gear[0].type && !camera_motion(g)->view.hands.release);
    V location = m->prop[1].pos;
    fw_body_t *b = body(g, g->level->furn[1].id);
    CHECK(fw_body_mass(b) > 0 && fw_body_push(b, v(.18, .12, .3), add(location, up(.22))));
@@ -1318,10 +1362,10 @@ static void inventory_checks(App *g)
    *c = (Cmd){.actions = DOWN};
    *held(p) = equip(FRAG);
    held(p)->n = 2;
-   hands_tick(g, false);
+   cameras_tick(g, false);
    weapons(g, 0);
-   hands_tick(g, true);
-   CHECK(held(p)->n == 2 && !g->sim->view.hands.release);
+   cameras_tick(g, true);
+   CHECK(held(p)->n == 2 && !camera_motion(g)->view.hands.release);
    *held(p) = equip(PISTOL);
    c->ads = 1;
    marks = fw_decals_count(g->game->level);
@@ -1331,10 +1375,10 @@ static void inventory_checks(App *g)
    p->cool = 0;
    *held(p) = equip(FRAG);
    held(p)->n = 2;
-   hands_tick(g, false);
+   cameras_tick(g, false);
    weapons(g, 0);
-   hands_tick(g, true);
-   CHECK(held(p)->n == 1 && g->sim->view.hands.release > 0);
+   cameras_tick(g, true);
+   CHECK(held(p)->n == 1 && camera_motion(g)->view.hands.release > 0);
    printf("Host rules, all firearms, axe, grenade fields and recovery passed\n");
 }
 
@@ -1727,8 +1771,10 @@ void test_tick(App *g)
       case 1:
       {
          grid_checks(g);
+         CHECK(!capture_bit(-1) && !capture_bit(CONTROL_BREAKER) && !capture_bit(CONTROL_CAPACITY));
          CHECK(network_checks(g));
          CHECK(guest_camera_checks(g->game->frame));
+         CHECK(camera_state_checks(g->game->frame));
          CHECK(guest_reload_checks(g->game->frame));
          CHECK(guest_pose_checks(g->game->frame));
          CHECK(route_clip_checks(g->game->frame));

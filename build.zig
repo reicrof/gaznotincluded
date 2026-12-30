@@ -394,7 +394,11 @@ pub fn build(b: *Build) void {
     for ([_][]const u8{ "editor", "replay", "ground", "names" }) |suite| {
         const test_cmd = b.addSystemCommand(&.{ "python3", "-B", b.fmt("tests/{s}.py", .{suite}) });
         test_cmd.step.dependOn(install);
-        if (std.mem.eql(u8, suite, "replay")) test_cmd.step.dependOn(&audit.step);
+        if (std.mem.eql(u8, suite, "replay")) {
+            test_cmd.step.dependOn(&audit.step);
+            // Instrumented software rendering still needs the full history window.
+            if (sanitize) test_cmd.setEnvironmentVariable("GREN_TEST_TIMEOUT", "360");
+        }
         test_cmd.step.dependOn(&installed_driver.step);
         test_cmd.setEnvironmentVariable("GRENVILLE_BIN", b.getInstallPath(.bin, ""));
         if (std.mem.eql(u8, suite, "names")) {

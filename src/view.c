@@ -86,7 +86,7 @@ float view_fov(App *g)
 {
    int gun = held(self(g))->type;
    float zoom = gun == SNIPER ? 42 : gun == HUNT ? 32 : is_shotgun(gun) ? 15 : 20;
-   return (75 - zoom * g->sim->ads) * PI / 180;
+   return (75 - zoom * camera_motion(g)->ads) * PI / 180;
 }
 fw_camera_t camera(const fw_game_t *game, float alpha)
 {

@@ -400,7 +400,6 @@ static void update(fw_game_t *game, bool paused)
          fw_game_exit(game, 0);
       return;
    }
-   Player *local = self(g);
    if (!g->guest && g->sim->group.value)
       sync_actors(g);
    int phase = g->sim->m.phase;
@@ -408,7 +407,7 @@ static void update(fw_game_t *game, bool paused)
    {
       if (playing(g) && (!g->sim->oldphase || g->sim->oldphase >= WIN))
       {
-         g->sim->yaw = g->sim->pitch = g->sim->ads = 0;
+         g->sim->yaw = g->sim->pitch = camera_motion(g)->ads = 0;
          go(g, GAME);
       }
       if (!phase && g->input.menu != HOME)
@@ -429,7 +428,6 @@ static void update(fw_game_t *game, bool paused)
       transmit(g);
    publish_roster(g);
    age_effects(g->sim);
-   g->sim->ads = advance_ads(local, g->sim->ads);
    tick_falls(g);
    visuals_tick(g);
    // A headless host records footsteps for clients without opening a device.

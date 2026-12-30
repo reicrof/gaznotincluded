@@ -125,7 +125,10 @@ static bool capture(void *context, const fw_flow_event_t *event)
       return false;
    App *g = ((fw_game_t *)context)->state;
    // The existing replicated match bit drives the model, lights and replay.
-   g->sim->m.upgrades |= capture_bit(control_slot(g, event->target));
+   int bit = capture_bit(control_slot(g, event->target));
+   if (!bit)
+      return false;
+   g->sim->m.upgrades |= bit;
    return true;
 }
 

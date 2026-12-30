@@ -759,10 +759,10 @@ static void compare_world(App *g, fw_match_view_t view)
    live->reg = fw_entity_registry_create_with_groups(g->game->frame, ENTITY_CAPACITY, 1);
    REQUIRE(live->reg && grid_bind(live) && open_match(live));
    build_lodge(live, s->m.count);
-   s->view.hands.release = .21f;
-   s->view.weaponMotion.offset = v(.01f, -.02f, .33f);
-   s->hitTime = .12f;
-   s->killTime = .25f;
+   s->cameras[0].view.hands.release = .21f;
+   s->cameras[0].view.weaponMotion.offset = v(.01f, -.02f, .33f);
+   s->cameras[0].hitTime = .12f;
+   s->cameras[0].killTime = .25f;
    s->gait[0] = (Gait){.hurt = .3f, .weight = .8f, .stride = 2};
    fw_match_sample_t *pair = calloc(2, sizeof *pair);
    REQUIRE(pair);
@@ -865,9 +865,9 @@ static void compare_world(App *g, fw_match_view_t view)
       REQUIRE(r->timer == .35f && r->rest == .2f && r->flash == .08f && r->kind == LASER);
       REQUIRE(scene->sim->gait[0].hurt > .29f && scene->sim->gait[0].stride == 2);
       REQUIRE(self(scene)->flash > .49f && self(scene)->hp == 1.5f && self(scene)->charge > .59f);
-      REQUIRE(scene->sim->view.hands.release == .21f && scene->sim->view.weaponMotion.offset.z == .33f);
+      REQUIRE(camera_motion(scene)->view.hands.release == .21f && camera_motion(scene)->view.weaponMotion.offset.z == .33f);
       REQUIRE(scene->sim->m.player[0].shield == .875f && scene->sim->m.player[1].gear[3].ammo == 17);
-      REQUIRE(scene->sim->hitTime > .11f && scene->sim->killTime > .24f);
+      REQUIRE(camera_motion(scene)->hitTime > .11f && camera_motion(scene)->killTime > .24f);
       fw_frame_overlay_t overlay = {0};
       fw_view_t eye_view = fw_game_view(g->game, (fw_camera_t){.eye = eye(self(live)), .vertical_fov = view_fov(live)});
       combat_overlay(scene, &eye_view, &overlay);
@@ -894,11 +894,13 @@ static void compare_world(App *g, fw_match_view_t view)
 
    view.target = CREW + 1;
    REQUIRE(match_render().prepare(g->game, &view, &out));
-   REQUIRE(scene->input.me == 1 && self(scene)->gear[3].ammo == 17 && scene->sim->view.drawTime == .0875f);
-   REQUIRE(!scene->sim->hitTime && !scene->sim->killTime && scene->sim->m.player[0].shield == .875f);
+   REQUIRE(scene->input.me == 1 && self(scene)->gear[3].ammo == 17 && camera_motion(scene)->view.drawTime == .0875f);
+   REQUIRE(!memcmp(scene->sim->cameras, s->cameras, sizeof s->cameras));
+   REQUIRE(!camera_motion(scene)->hitTime && !camera_motion(scene)->killTime && scene->sim->m.player[0].shield == .875f);
    view.target = CREW;
    REQUIRE(match_render().prepare(g->game, &view, &out));
-   REQUIRE(scene->input.me == 0 && scene->sim->hitTime == .12f && scene->sim->killTime == .25f);
+   REQUIRE(scene->input.me == 0 && camera_motion(scene)->hitTime == .12f && camera_motion(scene)->killTime == .25f);
+   REQUIRE(!memcmp(scene->sim->cameras, s->cameras, sizeof s->cameras));
    // Rewind through a power cut twice. Profile changes require a
    // monotonic clock even when the replay's particle clock moves back.
    for (int pass = 0; pass < 4; ++pass)
@@ -1521,7 +1523,8 @@ static void name_test(fw_game_t *game, fw_frame_info_t info)
          fw_match_view_t view = fw_game_match_view(game);
          REQUIRE(view.active && view.frame && g->matchScene);
          const fw_player_t *host = fw_player_host(&g->matchScene->sim->roster);
-         REQUIRE(host && !strcmp(fw_name_text(&host->name), getenv("GREN_EXPECT_NAME")));
+         const char *expected = getenv("GREN_EXPECT_NAME");
+         REQUIRE(expected && host && !strcmp(fw_name_text(&host->name), expected));
          fw_game_exit(game, 0);
       }
       return;
@@ -1533,7 +1536,10 @@ static void name_test(fw_game_t *game, fw_frame_info_t info)
          if (g->opts.connect)
             REQUIRE(!strcmp(g->opts.connect, "127.0.0.1"));
          else
-            REQUIRE(g->opts.code && !strcmp(g->code, getenv("GREN_EXPECT_NAME")));
+         {
+            const char *expected = getenv("GREN_EXPECT_NAME");
+            REQUIRE(expected && g->opts.code && !strcmp(g->code, expected));
+         }
          REQUIRE(!g->nameSaved && !g->net);
          REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "🔥"}));
          REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));

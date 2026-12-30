@@ -149,10 +149,6 @@ void visuals_tick(App *g)
       ground_contacts(g);
    Player *p = self(g);
    bool same = g->sim->seenRun == g->sim->m.run && playing(g);
-   g->sim->hitTime = same && p->hits > g->sim->seenHits ? .14f : fmaxf(0, g->sim->hitTime - DT);
-   g->sim->killTime = same && p->kills > g->sim->seenKills ? .26f : fmaxf(0, g->sim->killTime - DT);
-   g->sim->seenHits = p->hits;
-   g->sim->seenKills = p->kills;
    Match *m = &g->sim->m;
    g->sim->receiptTime = same ? fmaxf(0, g->sim->receiptTime - DT) : 0;
    if (same && m->purchases != g->sim->seenPurchases)
@@ -182,7 +178,7 @@ void visuals_tick(App *g)
    g->sim->seenPurchases = m->purchases;
    g->sim->seenDeposits = m->deposits;
    g->sim->seenRun = g->sim->m.run;
-   hands_tick(g, same);
+   cameras_tick(g, same);
    ambient_tick(g);
 }
 

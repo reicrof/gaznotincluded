@@ -1,7 +1,7 @@
 #include "poses.h"
 #include "fieldwork_world.h"
 
-enum { WORLD_RELEASE = 15 };
+enum { WORLD_RELEASE = 16 };
 _Static_assert(FW_SHARED_BYTES + sizeof(fw_surface_history_t) + FW_MATCH_EFFECT_HEADER +
                FW_MATCH_CUE_HEADER + FW_MATCH_AMBIENT_HEADER + FW_ACTIVE_EFFECTS * FW_MATCH_CUE_BYTES +
                GRENVILLE_BURSTS * FW_MATCH_BURST_BYTES + GRENVILLE_DECALS * FW_MATCH_STAMP_BYTES <= FW_MATCH_WORLD_BYTES,
@@ -170,14 +170,6 @@ static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_
    tick_falls(g);
    g->thirdPerson = outside;
    g->input.me = outside ? 0 : target;
-   if (g->input.me)
-   {
-      const CameraMotion *camera = s->cameras + g->input.me;
-      s->view = camera->view;
-      s->ads = camera->ads;
-      s->hitTime = camera->hitTime;
-      s->killTime = camera->killTime;
-   }
    s->yaw = self(g)->yaw;
    s->pitch = self(g)->pitch;
    scene->vertical_fov = outside ? 75 * PI / 180 : view_fov(g);

@@ -904,7 +904,7 @@ static void snapshot(App *g, fw_net_message_t *e, int seat)
       }
    }
    if (resetPose)
-      g->sim->view = (ViewMotion){0};
+      g->sim->cameras[seat].view = (ViewMotion){0};
    for (int i = 0; i < ENEMIES; i++)
    {
       const Robot *a = &g->sim->m.enemy[i];

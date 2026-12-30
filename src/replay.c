@@ -275,6 +275,7 @@ uint64_t private_replay_digest(const fw_game_t *game, uint64_t h)
 
 uint64_t replay_digest(const fw_game_t *game, uint64_t h)
 {
+   const App *g = game->state;
    const Level *level = fw_world_root(game->level);
    const Simulation *s = &level->sim;
    const Match *m = &s->m;
@@ -286,7 +287,7 @@ uint64_t replay_digest(const fw_game_t *game, uint64_t h)
    MIX(s->oldphase);
    MIX(s->yaw);
    MIX(s->pitch);
-   MIX(s->ads);
+   MIX(s->cameras[g->input.me].ads);
    MIX(s->group);
    MIX(s->pool.drops);
    MIX(s->pool.shots);

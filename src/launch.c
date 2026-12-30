@@ -41,7 +41,7 @@ void launch_help(void)
         "  -h, --help            Print this help and exit");
 }
 
-static bool valid_mode(const Launch *o, bool legacyMatchFlag)
+static bool valid_mode(const Launch *o)
 {
    bool joining = o->connect || o->code;
    bool online = o->host || joining;
@@ -64,7 +64,7 @@ static bool valid_mode(const Launch *o, bool legacyMatchFlag)
       return false;
    if (o->directoryPort && (!o->roots || (!o->host && !o->code) || o->connect || o->cert))
       return false;
-   if ((o->loopback && (!o->host || !o->cert)) || (legacyMatchFlag && !o->host) || (o->relay && !o->code))
+   if ((o->loopback && (!o->host || !o->cert)) || (o->relay && !o->code))
       return false;
    return !(online && (o->test || o->style || o->solo)) && !(o->host && joining) && !(o->connect && o->code);
 }
@@ -86,7 +86,7 @@ static bool number(const char *name, const char *arg, int min, int max, int *val
 bool parse_launch(Launch *out, int argc, char **argv)
 {
    Launch o = launch_defaults();
-   bool legacyMatchFlag = false, dedicatedRequested = false;
+   bool dedicatedRequested = false;
    for (int j = 1; j < argc; j++)
    {
       const char *a = argv[j];
@@ -111,8 +111,6 @@ bool parse_launch(Launch *out, int argc, char **argv)
          o.record = true;
       else if (!strcmp(a, "--rewind"))
          o.rewind = true;
-      else if (!strcmp(a, "--share-matches") || !strcmp(a, "--record-matches"))
-         legacyMatchFlag = true;  // Older host launch commands remain valid.
       else if (!strcmp(a, "--defense"))
          o.test = o.headless = o.defense = true;
       else if (!strcmp(a, "--playtest"))
@@ -195,7 +193,7 @@ bool parse_launch(Launch *out, int argc, char **argv)
       fprintf(stderr, "--editor requires --dedicated. Clients join normally.\n");
       return false;
    }
-   if ((dedicatedRequested && (o.autoPlay || o.playtest)) || !valid_mode(&o, legacyMatchFlag))
+   if ((dedicatedRequested && (o.autoPlay || o.playtest)) || !valid_mode(&o))
    {
       fprintf(stderr, "Select one launch mode. Automated sessions require headless direct or local directory "
                       "connections. --relay requires --join.\n");

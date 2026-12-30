@@ -226,12 +226,9 @@ typedef struct
    unsigned fallSerial;
    FallImpact impacts[FALL_IMPACTS];
    unsigned impactSerial;
-   ViewMotion view;
-   int seenHits, seenKills;
    unsigned seenRun, seenPurchases, seenDeposits, seenRefused;
    char receipt[96];
    float receiptTime;
-   float hitTime, killTime;
 
    fw_entity_group_id_t group;
    Id pawn[MAXP];
@@ -248,6 +245,6 @@ typedef struct
    unsigned now;
    Id botId[ENEMIES];
    int oldphase;
-   float yaw, pitch, time, ads;
+   float yaw, pitch, time;
    CameraMotion cameras[MAXP];
 } Simulation;

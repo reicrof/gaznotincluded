@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix="gren-names-") as tmp:
     label = "🔥" * 32
     run("--solo", "--name", " " + label + " ", "--ticks", "55")
     assert saved.read_text() == label
-    match = max(saved.parent.glob("solo-v18-*.fwm"), key=lambda p: p.stat().st_mtime_ns)
+    match = max(saved.parent.glob("solo-v19-*.fwm"), key=lambda p: p.stat().st_mtime_ns)
     saved.write_text("Changed preference")
     run("--review", match, case="review", expect=label)
     assert saved.read_text() == "Changed preference"

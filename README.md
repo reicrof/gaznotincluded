@@ -311,7 +311,7 @@ In a solo five-wave trial the Support player needed 37 shots for 30 kills. The s
 
 ## Recording, recovery and match review
 
-Release 15 removes the old game-side cue history and replay reconstructors. Only current public recordings are supported. Each roster keeps the full UTF-8 player name, and Fieldwork owns recorded sounds, particles and decals. The private checkpoint tags are `grenville-solo-v18` and `grenville-host-v15`. Previous files remain untouched and require their matching executable. All peers need protocol `0x474e4914` and the matching Fieldwork SDK.
+Release 16 uses one camera-motion record per player for live play and review, including the host camera. Only current public recordings are supported. Each roster keeps the full UTF-8 player name, and Fieldwork owns recorded sounds, particles and decals. The private checkpoint tags are `grenville-solo-v19` and `grenville-host-v16`. Previous files remain untouched and require their matching executable. All peers need protocol `0x474e4914` and the matching Fieldwork SDK.
 
 Every solo and co-op run records automatically from preparation through victory, defeat or **End run**. Results show each survivor's enemies killed, hits, shots and accuracy. Accuracy is the percentage of shots that hit an enemy. Each shotgun shell counts once, even when several pellets hit. Select **View replay** to open the Fieldwork timeline paused in first person. You can follow any player, including AI teammates, or fly around the lodge. In co-op, only the host records. Each guest streams the replay with independent camera and playback controls.
 
@@ -345,11 +345,11 @@ On macOS the profile is in `~/Library/Application Support/Grenville/GazNotInclud
 
 | File | Contents |
 | --- | --- |
-| `quicksave-v18.bin` | F5 and F6 solo save slot |
-| `solo-v18.replay`, `host-v15.replay` | Last completed manual recordings |
+| `quicksave-v19.bin` | F5 and F6 solo save slot |
+| `solo-v19.replay`, `host-v16.replay` | Last completed manual recordings |
 | `<base>.clip.replay` | Last completed clip for that profile |
 | `<base>.crash.*.replay` | Local crash reports |
-| `solo-v18-*.fwm`, `host-v15-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
+| `solo-v19-*.fwm`, `host-v16-*.fwm` | Generated world records, camera index and event markers including the final result for a completed match |
 | `grenville-controls.txt` | Keyboard and mouse bindings |
 
 Use only trusted private recordings with their original executable and map. The current paths leave previous saves and private recordings untouched. An F12 map publication changes the map fingerprint. Public review requires the current game release and generated schema, plus a compatible lodge.
@@ -362,10 +362,10 @@ Use `--review latest` to reopen the newest compatible host recording, or pass a 
 ./grenville --host-replay manual
 ./grenville --host-replay clip
 ./grenville --host-crash
-./grenville --headless --host-replay /path/to/host-v15.replay
+./grenville --headless --host-replay /path/to/host-v16.replay
 ./grenville --review latest
-./grenville --review /path/to/solo-v18-000.fwm
-./grenville --review /path/to/host-v15-000.fwm
+./grenville --review /path/to/solo-v19-000.fwm
+./grenville --review /path/to/host-v16-000.fwm
 ```
 
 Offline verification uses no credentials, room directory or network connection. A private host playback runs the authoritative simulation and verifies each interval. Match review uses a separate read-only scene assembled from sampled poses. It omits private inventories, credentials, commands and network metadata.

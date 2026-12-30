@@ -140,7 +140,7 @@ enum { EYE_CAPTURED = 1 << (HEAL - GAS + 1), EYE_CAPACITY = FW_FLOW_ROUTES - 3,
 static inline int capture_bit(int control)
 {
    _Static_assert((EYE_CAPTURED << (EYE_CAPACITY - 1)) <= UINT8_MAX, "Capture bits must fit the match snapshot");
-   return EYE_CAPTURED << (control - CONTROL_EYE);
+   return control >= CONTROL_EYE && control < CONTROL_CAPACITY ? EYE_CAPTURED << (control - CONTROL_EYE) : 0;
 }
 enum { MODEL_SLOTS = 240 };
 enum
@@ -681,7 +681,7 @@ typedef struct App
    fw_net_t *net;
    char announcedRoom[FW_NET_ROOM_MAX + 1];
    bool guest, connected, joiningEditor, editorHost;
-   bool editing, scrubbing, rewindEnabled;
+   bool editing, scrubbing;
    int bindingPage, bindingRow, bindingSlot;
    MenuInput pendingMenu;
    uint64_t mapRevision;
@@ -828,6 +828,10 @@ static inline Player *self(App *g)
 {
    return &g->sim->m.player[g->input.me];
 }
+static inline CameraMotion *camera_motion(const App *g)
+{
+   return &g->sim->cameras[g->input.me];
+}
 static inline int slots(Player *p)
 {
    return p->role == SUPPORT ? 5 : 4;
@@ -898,8 +902,7 @@ bool sightline(App *g, V from, V to);
 Hit sample(App *g, V o, V d, float range, float width, int target, int ignore);
 V spread(V d, float angle, unsigned seed);
 V aimed_shot(V forward, int gun, int pellet, unsigned seed);
-float advance_ads(const Player *p, float ads);
-void hands_tick(App *g, bool sameRun);
+void cameras_tick(App *g, bool sameRun);
 void guest_actions_tick(App *g, bool sameRun);
 Player display_player(const App *g, int slot, float alpha);
 Quad display_bike(const App *g, float alpha);

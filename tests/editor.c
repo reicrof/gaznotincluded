@@ -997,7 +997,6 @@ static void hands_update(fw_game_t *game, bool paused)
    p->gear[0] = equip(id);
    p->sel = 0;
    p->aim = step >= GUN_COUNT && step < 3 * GUN_COUNT;
-   g->sim->ads = p->aim;
    p->kick = step >= 2 * GUN_COUNT && step < 3 * GUN_COUNT ? .15f : 0;
    p->load = extra == 7 ? 1 : 0;
    if (step < GUN_FRAMES)
@@ -1010,16 +1009,18 @@ static void hands_update(fw_game_t *game, bool paused)
          p->load = item[id].reload * (1 - progress[sample]);
          p->gear[0].ammo = sample == 8 ? 1 : 0;
       }
-      hands_tick(g, false);
+      cameras_tick(g, false);
       if (p->kick)
-         REQUIRE(g->sim->view.weaponMotion.offset.z > 0);
+         REQUIRE(camera_motion(g)->view.weaponMotion.offset.z > 0);
    }
+   // Sample the fully aimed pose after resetting and advancing its camera.
+   camera_motion(g)->ads = p->aim;
    p->charge = extra == 1 ? .7f : 0;
    p->swipe = extra == 2 || extra == 11 ? .16f : 0;
    p->cool = extra == 2 ? 1.04f : 0;
-   g->sim->view.hands.toss = extra == 9 ? .4f : 0;
-   g->sim->view.hands.release = extra == 12 ? .27f : 0;
-   g->sim->view.drawTime = extra == 13 ? .14f : 0;
+   camera_motion(g)->view.hands.toss = extra == 9 ? .4f : 0;
+   camera_motion(g)->view.hands.release = extra == 12 ? .27f : 0;
+   camera_motion(g)->view.drawTime = extra == 13 ? .14f : 0;
    g->sim->pitch = extra == 14 ? 1.25f : 0;
 }
 static void hands_overlay(fw_game_t *game, const fw_view_t *view, const fw_scene_draw_t *scene, fw_frame_overlay_t *out)

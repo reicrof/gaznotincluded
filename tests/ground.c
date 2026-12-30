@@ -281,6 +281,7 @@ static void finish(fw_game_t *game, fw_frame_info_t info)
 void ground_test_setup(fw_game_module_t *test)
 {
    mode = getenv("GREN_GROUND_TEST");
+   CHECK(mode);
    seek = strstr(mode, "seek") != NULL;
    advance = test->fixed_update;
    test->fixed_update = track_sample;

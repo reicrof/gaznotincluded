@@ -815,7 +815,7 @@ static void aim_feedback(App *g)
    float x = g->ui.width * .5f, y = g->ui.height * .5f;
    if (m->phase == WAVE)
       threat(g, x, y);
-   if (g->sim->ads < ADS_ALIGNED)
+   if (camera_motion(g)->ads < ADS_ALIGNED)
    {
       for (int i = 0; i < 4; i++)
       {
@@ -823,12 +823,12 @@ static void aim_feedback(App *g)
          line(g, x + u * dist, y + b * dist, x + u * (dist + 6), y + b * (dist + 6), 2, PAPER);
       }
    }
-   if (g->sim->hitTime > 0 || g->sim->killTime > 0)
+   if (camera_motion(g)->hitTime > 0 || camera_motion(g)->killTime > 0)
       for (int i = 0; i < 4; i++)
       {
          int dx = i & 1 ? 1 : -1, dy = i & 2 ? 1 : -1;
-         float r = g->sim->killTime > 0 ? 11 : 8;
-         line(g, x + 4 * dx, y + 4 * dy, x + r * dx, y + r * dy, 2, g->sim->killTime > 0 ? WARN : PAPER);
+         float r = camera_motion(g)->killTime > 0 ? 11 : 8;
+         line(g, x + 4 * dx, y + 4 * dy, x + r * dx, y + r * dy, 2, camera_motion(g)->killTime > 0 ? WARN : PAPER);
       }
 }
 
