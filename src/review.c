@@ -1,7 +1,7 @@
 #include "poses.h"
 #include "fieldwork_world.h"
 
-enum { WORLD_RELEASE = 16 };
+enum { WORLD_RELEASE = 17 };
 _Static_assert(FW_SHARED_BYTES + sizeof(fw_surface_history_t) + FW_MATCH_EFFECT_HEADER +
                FW_MATCH_CUE_HEADER + FW_MATCH_AMBIENT_HEADER + FW_ACTIVE_EFFECTS * FW_MATCH_CUE_BYTES +
                GRENVILLE_BURSTS * FW_MATCH_BURST_BYTES + GRENVILLE_DECALS * FW_MATCH_STAMP_BYTES <= FW_MATCH_WORLD_BYTES,
@@ -121,9 +121,9 @@ static bool valid_scene(const App *g, const Simulation *s)
          return false;
    for (int i = 0; i < COUNT(s->fx); ++i)
    {
-      const Effect *e = s->fx + i;
+      const VisualEffect *e = s->fx + i;
       if (!review_position(e->a) || !review_position(e->b) || (unsigned)e->kind >= FX_COUNT ||
-          e->sound < -1 || e->sound >= SOUNDS || fabsf(e->time) > 10)
+          fabsf(e->time) > 10)
          return false;
    }
    return true;
@@ -177,7 +177,7 @@ static bool display_world(App *g, const fw_match_view_t *viewer, fw_match_scene_
    // The recorded muzzle origin is independent of the selected camera.
    for (int i = 0; i < COUNT(s->fx); ++i)
    {
-      Effect *e = s->fx + i;
+      VisualEffect *e = s->fx + i;
       if (e->kind == FX_MUZZLE)
          e->a = outside ? e->b : display_muzzle(g, e->b);
    }

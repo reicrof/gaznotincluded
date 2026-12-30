@@ -468,7 +468,9 @@ static void guest_review(fw_game_t *game, fw_frame_info_t info)
       REQUIRE(viewer.effects);
       REQUIRE(fw_particles_count_at(viewer.effects, scene->sim->effectTick, scene->sim->fx[0].b) == 9);
       REQUIRE(fw_decals_count(viewer.effects) >= 2);
-      REQUIRE(shotSound == sound_id(scene->sim->fx[0].sound) && !fw_game_effect_playback(game, shotSound));
+      Player *shooter = &scene->sim->m.player[1];
+      REQUIRE(shotSound == sound_id(shot_sound(held(shooter)->type, shooter->shots)));
+      REQUIRE(!fw_game_effect_playback(game, shotSound));
       REQUIRE(!g->reviewAudio.running && !g->wind && !g->bed);
       puts("Guest previewed a shot during a drag without repeating it on release");
       REQUIRE(fw_game_match_seek(g->game, match->last));
@@ -772,7 +774,7 @@ static void compare_world(App *g, fw_match_view_t view)
       s->effectTick = s->now = s->m.ticks = n;
       s->time = n * DT;
       if (n == 1)
-         effect(live, (Effect){at, up(1), FX_BULLET, -1, 0});
+         effect(live, (Effect){at, up(1), FX_BULLET, -1});
       if (n == 220)
       {
          record_fall(live, 0, s->m.enemy[0].pos, v(1, 0, 0));
@@ -793,7 +795,7 @@ static void compare_world(App *g, fw_match_view_t view)
          static const int sounds[] = {S_BUY, -1, -1, S_HURT, S_BREAK, -1, S_LASER, S_DEPOSIT, -1, S_FRAG, S_MOLOTOV, S_SMOKE};
          _Static_assert(COUNT(sounds) == FX_COUNT, "Add the new visual to the replay parity fixture");
          for (int kind = 0; kind < FX_COUNT; ++kind)
-            effect(live, (Effect){at, kind >= FX_BULLET ? up(1) : end, kind, sounds[kind], 0});
+            effect(live, (Effect){at, kind >= FX_BULLET ? up(1) : end, kind, sounds[kind]});
       }
       age_effects(s);
       ambient_tick(live);
@@ -920,7 +922,7 @@ static void compare_world(App *g, fw_match_view_t view)
    // Silent contacts must also be present when a dedicated host has no renderer.
    live->opts.headless = true;
    for (unsigned i = 0; i < COUNT(s->fx) + 5; ++i)
-      effect(live, (Effect){at, end, FX_TRACER, -1, 0});
+      effect(live, (Effect){at, end, FX_TRACER, -1});
    sample = (fw_match_sample_t){0};
    gren_match_sample(&host, &sample);
    REQUIRE(sample.world_bytes == f.world_bytes && f.world_bytes > FW_SHARED_BYTES);
@@ -1231,7 +1233,7 @@ static void network_frame(fw_game_t *game, fw_frame_info_t info)
          REQUIRE(vwr.target == 2 && scene->input.me == 1 && self(scene)->kick > .14f);
          REQUIRE(vwr.paused && !g->reviewAudio.running && !g->wind && !g->bed);
          REQUIRE(vwr.frame->effect_bytes > FW_MATCH_EFFECT_HEADER);
-         shotId = sound_id(scene->sim->fx[0].sound);
+         shotId = sound_id(shot_sound(held(self(scene))->type, self(scene)->shots));
          shotVoice = fw_game_effect_playback(game, shotId);
          REQUIRE(shotId && shotVoice && fw_audio_playing(g->audio, shotVoice));
          REQUIRE(len(sub(g->reviewAudio.listener, vwr.camera.eye)) < .001f);

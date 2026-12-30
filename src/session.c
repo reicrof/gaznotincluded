@@ -1777,7 +1777,7 @@ static bool check_wire(App *g)
    GuestMessage received_action;
    VERIFY(read_guest_message(&input, &received_action) == ACTION_REQUEST);
    VERIFY(received_action.action.cmd.actions == (SHOVE | DROP_WEAPON) && received_action.action.cmd.toss);
-   Effect mark = {v(-2, 1.3f, -14.84f), v(0, 0, 1), FX_MOLOTOV, S_MOLOTOV, 0}, received = {0};
+   Effect mark = {v(-2, 1.3f, -14.84f), v(0, 0, 1), FX_MOLOTOV, S_MOLOTOV}, received = {0};
    data = (Wire){{input.data, sizeof input.data, 0, false}, false};
    visual(&data, &mark);
    Wire reader = {{input.data, data.stream.pos, 0, false}, true};

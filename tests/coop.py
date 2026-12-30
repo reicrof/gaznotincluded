@@ -146,8 +146,9 @@ def trial(args, tmp, stack):
     assert len(matches) == len(expected) and all(m.stat().st_size for m in matches), matches
     from offscreen import environment
     for match in matches:
+        # The full playtest reviews seven minutes, including every intermission.
         subprocess.run([BUILD / "grenville", "--threaded", "--headless", "--review", match],
-                       cwd=BUILD, timeout=45, check=True, env=environment(tmp / "viewer"))
+                       cwd=BUILD, timeout=120 if args.playtest else 45, check=True, env=environment(tmp / "viewer"))
     if not args.playtest:
         names = {"山田🔥", *(f"André👩🏽‍🚀{i+1}" for i in range(args.guests))}
         if args.continuity:

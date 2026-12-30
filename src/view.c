@@ -52,20 +52,27 @@ static V present_effect(App *g, Effect e)
       e.kind = e.kind == FX_BULLET ? FX_SPARK : FX_BLAST;
       e.b = e.a;
    }
-   e.time = e.kind == FX_DEPOSIT ? .38f : e.kind == FX_BLAST ? .65f : e.kind == FX_SPARK ? .21f :
-            e.kind == FX_LASER ? .12f : MUZZLE_LIGHT_TIME;
    // Keep births at the shot origin for every camera. Only the draw
    // submission projects local flashes onto the animated barrel.
    burst_fx(g, e);
+   VisualEffect visual = {.a = e.a, .b = e.b, .kind = e.kind};
+   switch (e.kind)
+   {
+      case FX_TRACER: visual.time = .085f; break;
+      case FX_LASER: visual.time = .12f; break;
+      case FX_MUZZLE: visual.time = MUZZLE_LIGHT_TIME; break;
+      case FX_BLAST: visual.time = .65f; break;
+      case FX_DEPOSIT: visual.time = .38f; break;
+      default: return e.a;
+   }
    if (e.kind == FX_MUZZLE)
    {
-      e.b = e.a;
+      visual.b = e.a;
       if (!g->thirdPerson)
-         e.a = display_muzzle(g, e.b);
+         visual.a = display_muzzle(g, e.a);
    }
-   if (e.kind && e.time > 0)
-      g->sim->fx[g->sim->nextFx++ % COUNT(g->sim->fx)] = e;
-   return e.a;
+   g->sim->fx[g->sim->nextFx++ % COUNT(g->sim->fx)] = visual;
+   return visual.a;
 }
 
 void effect(App *g, Effect e)
@@ -78,7 +85,7 @@ void effect(App *g, Effect e)
 }
 void cue(App *g, V a, V b, int kind, int sound)
 {
-   Effect e = {a, b, kind, sound, 0};
+   Effect e = {a, b, kind, sound};
    effect(g, e);
    emit(g, e, -1);
 }
@@ -283,7 +290,7 @@ static void particles(Stage *s, const App *g)
          lamp(s, add(g->sim->m.area[i].pos, up(.7)), v(1, .27, .031), flux, 6);
    for (int i = 0; i < COUNT(g->sim->fx); i++)
    {
-      Effect e = g->sim->fx[i];
+      VisualEffect e = g->sim->fx[i];
       if (e.time <= 0)
          continue;
       if (e.kind == FX_TRACER)
@@ -392,7 +399,7 @@ static void draw_lodge(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       fw_particle_origin_t *origins = NULL;
       for (int i = 0; i < COUNT(g->sim->fx); ++i)
       {
-         const Effect *e = g->sim->fx + i;
+         const VisualEffect *e = g->sim->fx + i;
          if (e->kind != FX_MUZZLE || e->time < -MUZZLE_SMOKE_MS * .001f || len(sub(e->a, e->b)) < .00001f)
             continue;
          int age = (int)lroundf((MUZZLE_LIGHT_TIME - e->time) * FW_TICK_RATE) - 1;
@@ -666,7 +673,7 @@ static void draw_lodge(const fw_scene_context_t *ctx, fw_scene_draw_t *scene)
       }
       for (int i = 0; i < COUNT(g->sim->fx); i++)
       {
-         Effect e = g->sim->fx[i];
+         VisualEffect e = g->sim->fx[i];
          if (e.kind == FX_DEPOSIT && e.time > 0)
          {
             float f = clamp(e.time / .38f, 0, 1);

@@ -446,7 +446,7 @@ void weapons(App *g, int i)
    V muzzle = shot_origin(p);
    V reach = sub(muzzle, o);
    Hit close = p->aim ? cast(g, o, d, .42f, BOT, -1) : sample(g, o, unit(reach), len(reach), .025f, BOT, -1);
-   Effect flash = {muzzle, muzzle, FX_MUZZLE, shot_sound(gun, p->shots), 0};
+   Effect flash = {muzzle, muzzle, FX_MUZZLE, shot_sound(gun, p->shots)};
    effect(g, flash);
    emit(g, flash, i);  // The firing guest plays this locally and reconciles the shot count.
    if (close.what)

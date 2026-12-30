@@ -358,12 +358,26 @@ static bool effect_checks(fw_alloc_t *frame)
    fw_game_t game = {.state = host};
    V at = v(1, 2, 3);
    for (int kind = 0; kind < FX_COUNT; ++kind)
-      effect(host, (Effect){at, up(1), kind, kind ? -1 : S_PICKUP, 0});
+      effect(host, (Effect){at, up(1), kind, kind ? -1 : S_PICKUP});
+   static const int retained[] = {FX_TRACER, FX_BLAST, FX_MUZZLE, FX_LASER, FX_DEPOSIT,
+                                 FX_BLAST, FX_BLAST, FX_BLAST};
+   if (host->sim->nextFx != COUNT(retained))
+      return false;
+   for (int i = 0; i < COUNT(retained); ++i)
+      if (host->sim->fx[i].kind != retained[i] || host->sim->fx[i].time <= 0)
+         return false;
    fw_match_sample_t sample = {0};
    gren_match_sample(&game, &sample);
    Simulation recorded;
-   return sample.world_bytes > FW_SHARED_BYTES && fw_shared_decode(&recorded, sample.world, FW_SHARED_BYTES) &&
-          recorded.nextFx == FX_COUNT - 1 && !memcmp(recorded.fx, host->sim->fx, sizeof recorded.fx);
+   if (sample.world_bytes <= FW_SHARED_BYTES || !fw_shared_decode(&recorded, sample.world, FW_SHARED_BYTES) ||
+       recorded.nextFx != COUNT(retained) || memcmp(recorded.fx, host->sim->fx, sizeof recorded.fx))
+      return false;
+   // Immediate sounds and engine particles must not evict retained visuals.
+   static const int immediate[] = {FX_NONE, FX_SPARK, FX_DAMAGE, FX_BULLET};
+   for (int i = 0; i <= COUNT(host->sim->fx); ++i)
+      for (int k = 0; k < COUNT(immediate); ++k)
+         effect(host, (Effect){at, up(1), immediate[k], S_HURT});
+   return host->sim->nextFx == recorded.nextFx && !memcmp(recorded.fx, host->sim->fx, sizeof recorded.fx);
 }
 
 // Walk the gameplay clock, including the non-integral 60 Hz durations.
@@ -1300,7 +1314,7 @@ static void inventory_checks(App *g)
       int startFx = g->sim->nextFx;
       weapons(g, 0);
       CHECK(p->aim && !p->load && g->sim->nextFx >= startFx + 2);
-      Effect tracer = g->sim->fx[(startFx + 1) % COUNT(g->sim->fx)];
+      VisualEffect tracer = g->sim->fx[(startFx + 1) % COUNT(g->sim->fx)];
       CHECK(tracer.kind == 1 && len(sub(tracer.a, add(eye(p), mul(look(p), .42f)))) < .00001f);
       CHECK(len(sub(unit(sub(tracer.b, tracer.a)), look(p))) < .00001f);
       if (item[gun].speed)
@@ -1418,7 +1432,7 @@ static void enemy_checks(App *g)
    CHECK(r->timer > 0 && mate->hp == 5);
    advance_enemies(g, 1);
    CHECK(mate->hp == 4 && r->rest > 1.19f);
-   CHECK(g->sim->fx[(g->sim->nextFx - 1) % COUNT(g->sim->fx)].kind == 3);
+   CHECK(g->sim->fx[(g->sim->nextFx - 1) % COUNT(g->sim->fx)].kind == FX_LASER);
 
    // A center ray fits beside the post but the beam edge would hit it.
    // Reposition instead of repeatedly firing into the same doorway.
@@ -1474,7 +1488,7 @@ static void enemy_checks(App *g)
    CHECK(r->timer > 0 && p->hp == 4);
    int before = g->sim->nextFx;
    advance_enemies(g, 1);
-   CHECK(p->hp == 2 && g->sim->nextFx - before == 10 && r->pos.z == 0);
+   CHECK(p->hp == 2 && g->sim->nextFx - before == 9 && r->pos.z == 0);
    advance_enemies(g, 1);
    CHECK(r->pos.z > .82 && r->pos.z < .84);
    advance_enemies(g, 14);
@@ -1568,14 +1582,14 @@ static void enemy_checks(App *g)
    for (int i = 0; i < 45; i++)
       paths(g);
    *r = (Robot){.kind = HEAVY, .hp = 12, .pos = {5, 1.35, 20}};
-   int contact = g->sim->nextFx;
-   for (int i = 0; i < 1100 && g->sim->nextFx == contact; i++)
+   fw_particles_clear(g->game->level);
+   for (int i = 0; i < 1100 && !fw_particles_count(g->game->level); i++)
    {
       m->ticks++;
       paths(g);
       pursue(g, r, goal, 1);
    }
-   CHECK(g->sim->nextFx > contact && r->pos.z > 15.5f && fabsf(r->pos.x) < 1.2f);
+   CHECK(fw_particles_count(g->game->level) && r->pos.z > 15.5f && fabsf(r->pos.x) < 1.2f);
    fw_entity_teleport(g->reg, g->level->furn[5].id, g->level->furn[5].pos, &ZERO);
    fw_entity_teleport(g->reg, g->level->furn[0].id, g->level->furn[0].pos, &ZERO);
    sync_props(g);
@@ -1841,6 +1855,10 @@ void test_tick(App *g)
          burst_fx(g, (Effect){.kind = FX_BLAST});
          CHECK(flakes > 0);
          CHECK(fw_particles_count(g->game->level) >= flakes + 109);
+         unsigned sparks = fw_particles_count(g->game->level);
+         int visuals = g->sim->nextFx;
+         effect(g, (Effect){.kind = FX_SPARK, .sound = -1});
+         CHECK(fw_particles_count(g->game->level) > sparks && g->sim->nextFx == visuals);
          unsigned marks = fw_decals_count(g->game->level);
          surface_mark(g, (Effect){.kind = FX_MOLOTOV, .b = up(1)});
          CHECK(fw_decals_count(g->game->level) == marks + 2);
@@ -2477,7 +2495,7 @@ void coop_check(App *g)
          // Observe the actual impact, independent of friction or the chair settling.
          if (t > 140 && m->player[1].shots)
             for (int j = 0; j < COUNT(g->sim->fx); j++)
-               if (g->sim->fx[j].kind == 2 && len(sub(g->sim->fx[j].a, m->prop[1].pos)) < .65f)
+               if (g->sim->fx[j].kind == FX_TRACER && len(sub(g->sim->fx[j].b, m->prop[1].pos)) < .65f)
                   g->coopSteps |= 8;
          if (t == 215)
          {

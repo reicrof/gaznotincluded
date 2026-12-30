@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-package-") as tmp:
     name = "山田🔥 André 👩🏽‍🚀"
     run("--solo", "--name", name, "--ticks", "55")
     assert saved.read_text() == name
-    match, = saved.parent.glob("solo-v19-*.fwm")
+    match, = saved.parent.glob("solo-v20-*.fwm")
     saved.write_text("Later profile")
     run("--review", match, "--ticks", "30")
     assert saved.read_text() == "Later profile"

@@ -90,6 +90,13 @@ enum
    GRID = 144
 };
 // Effect packets carry a signed byte, with -1 for a silent visual.
+// Events are consumed once; only custom rendering inputs enter Simulation.fx.
+typedef struct
+{
+   V a, b;
+   int kind, sound;
+} Effect;
+
 enum
 {
 #define SOUND(id, file, gain, reach, ms) S_##id,

@@ -312,7 +312,7 @@ void local_flash(App *g, Player *p)
       return;
    V muzzle = add(eye(p), mul(look(p), .42f));
    int count = g->mp.prediction.shownShots + 1;
-   effect(g, (Effect){muzzle, muzzle, FX_MUZZLE, shot_sound(gun, p->shots > count ? p->shots : count), 0});
+   effect(g, (Effect){muzzle, muzzle, FX_MUZZLE, shot_sound(gun, p->shots > count ? p->shots : count)});
    g->mp.prediction.kick = .15f;
    g->mp.prediction.feedbackCount++;
 }

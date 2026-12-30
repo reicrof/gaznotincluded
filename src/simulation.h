@@ -133,12 +133,13 @@ enum
    FX_MOLOTOV,
    FX_SMOKE, FX_COUNT
 };
+// Retained only for tracers, lasers, muzzle origins/lights, blast lights and deposits.
 typedef struct
 {
    V a, b;
-   int kind, sound;
+   int kind;
    float time;
-} Effect;
+} VisualEffect;
 
 typedef struct
 {
@@ -240,7 +241,7 @@ typedef struct
    Round round[BULLETS];
    SpawnPool pool;
    uint32_t lastSpawn;
-   Effect fx[160];
+   VisualEffect fx[160];
    int nextFx;
    unsigned now;
    Id botId[ENEMIES];
