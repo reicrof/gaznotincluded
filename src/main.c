@@ -633,6 +633,7 @@ int main(int argc, char **argv)
        .timeline = &lodge_timeline,
        .replay_hash = private_replay_digest,
        .match_frame = gren_match_sample,
+       .network_sample = gren_network_sample,
        .match_render = match_render(),
        .match_resume = match_resume,
        .external_event = replay_menu_event,

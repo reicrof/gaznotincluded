@@ -40,7 +40,10 @@ Open **Settings → Controls and key bindings** to change keyboard and mouse con
 | WASD and Space on ATV | Drive, steer and brake |
 | Escape | Local menu. The simulation keeps running. |
 | F5, F6 | Save or load the solo game |
+| F11 | Cycle frame/network diagnostics, wireframe and normal view |
 | F12 | Open the editor for lighting, sound and map tools, or return to play |
+
+The compact F11 panel sits in the top-right corner. Offline it serializes a full authority update for one peer using the local player’s inventory: round/player state, loading data, enemies, props, loot, fields, projectiles, and the tracks/fall messages due on the current update. Scene pages use no delta baseline. Estimated KB/s per peer multiplies the encoded update by the actual send rate (`FW_TICK_RATE / SEND_INTERVAL`, currently 20 Hz), then divides by 1000. Counts include Fieldwork message framing; transport overhead and future input or one-shot events are measured only during a live connection.
 
 ## Solo rewind and timeline
 
@@ -429,7 +432,7 @@ FW_TEST_OFFSCREEN=1 zig build -j4 -Doptimize=ReleaseFast bench-gtao -- --height 
 
 ## Source checkout
 
-Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 85 with deterministic ambient particles, catalog sounds, particles and decals, scene decoding, surface layers, scene geometry, the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
+Use **Zig 0.16.0** with a matching native Fieldwork SDK. Rebuild the SDK and shaders together for Fieldwork plugin ABI 87 with deterministic ambient particles, catalog sounds, particles and decals, scene decoding, surface layers, scene geometry, the animator, GTAO, shared editor, `fw_map_source_hash` and `tools/fieldwork-shader`. Grenville needs the editor, IK, navigation, managed matches, networking, input injection and the world and ragdoll radial impulse APIs. Only the packet impairment tests need the optional Fieldwork test tree.
 
 With an extracted SDK, run `zig build -j4 -Dfieldwork-sdk=/path/to/engine`. The game, its shaders, the analyzer and `package` use the installed SDK. Shared F12 tests need the separate server tools.
 

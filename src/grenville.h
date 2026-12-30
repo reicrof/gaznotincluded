@@ -929,6 +929,7 @@ void cue(App *g, V a, V b, int kind, int sound);
 void effect(App *g, Effect e);
 void emit(App *g, Effect e, int except);
 bool network(App *g);
+bool gren_network_sample(const fw_game_t *game, fw_game_network_sample_t *out);
 void close_net(App *g);
 void transmit(App *g);
 void receive(App *g);

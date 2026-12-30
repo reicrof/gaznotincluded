@@ -524,18 +524,36 @@ static void track_mark(Wire *w, fw_surface_mark_t *m)
    m->phase = number(w, m->phase, 1);
 }
 
-static void send_tracks(App *g)
+// Diagnostics follows the live encoding path without sending or changing caches.
+static bool output_datagram(App *g, Wire w, fw_game_network_sample_t *sample)
+{
+   if (w.stream.bad)
+      return false;
+   if (!sample)
+      fw_players_broadcast_datagram(g->net, &g->input.players, -1, w.stream.data, w.stream.pos);
+   else
+   {
+      size_t size = fw_net_measure_message(FW_NET_DATAGRAM, w.stream.pos);
+      if (!size)
+         return false;
+      sample->bytes += size;
+      ++sample->messages;
+   }
+   return true;
+}
+
+static bool send_tracks(App *g, fw_game_network_sample_t *sample)
 {
    Simulation *s = g->sim;
    const fw_surface_history_t *h = &g->level->tracks.marks;
    if (!h->serial)
-      return;
+      return true;
    unsigned n = h->serial < FW_SURFACE_MARKS ? h->serial : FW_SURFACE_MARKS;
    unsigned step = s->now / SEND_INTERVAL;
    unsigned age = s->m.ticks - h->marks[(h->serial-1)%FW_SURFACE_MARKS].tick;
    unsigned lifetime = ground_layer(g->level).recovery_ticks;
    if (lifetime && age >= lifetime)
-      return;
+      return true;
    for (unsigned pass = 0; pass < 2; pass++)
    {
       // A stationary vehicle should not require 20 updates a second.
@@ -558,14 +576,19 @@ static void send_tracks(App *g)
          fw_surface_mark_t mark = h->marks[i % FW_SURFACE_MARKS];
          track_mark(&w, &mark);
       }
-      if (!w.stream.bad)
-         fw_players_broadcast_datagram(g->net, &g->input.players, -1, data, w.stream.pos);
+      if (!output_datagram(g, w, sample) && sample)
+         return false;
    }
+   return true;
 }
 
-static void send_objects(App *g)
+static bool send_objects(App *g, fw_game_network_sample_t *sample)
 {
-   send_tracks(g);
+   if (!send_tracks(g, sample))
+      return false;
+   Match copy;
+   if (sample)
+      copy = g->sim->m;
    for (unsigned i = 0; i < FALLS + FALL_IMPACTS; i++)
    {
       Simulation *s = g->sim;
@@ -596,8 +619,8 @@ static void send_objects(App *g)
          FallImpact e = s->impacts[index];
          impact_event(&w, &index, &e);
       }
-      if (!w.stream.bad)
-         fw_players_broadcast_datagram(g->net, &g->input.players, -1, data, w.stream.pos);
+      if (!output_datagram(g, w, sample) && sample)
+         return false;
    }
    for (int page = 0; page < SCENE_PAGES; page++)
    {
@@ -612,7 +635,19 @@ static void send_objects(App *g)
       if (page >= SHOT_PAGE && !(g->sim->m.shotPages & (1u << (page - SHOT_PAGE))))
          continue;
       Round *shots = page >= SHOT_PAGE ? g->sim->round + (page - SHOT_PAGE) * SHOTS_PER_PAGE : NULL;
-      objects(&w, &g->sim->m, page, shots);
+      Round shot_copy[SHOTS_PER_PAGE];
+      if (sample && shots)
+      {
+         memcpy(shot_copy, shots, sizeof shot_copy);
+         shots = shot_copy;
+      }
+      objects(&w, sample ? &copy : &g->sim->m, page, shots);
+      if (sample)
+      {
+         if (!output_datagram(g, w, sample))
+            return false;
+         continue;
+      }
       if (w.stream.bad)
          continue;
       ScenePage *prev = &g->mp.pages[page];
@@ -622,8 +657,9 @@ static void send_objects(App *g)
       prev->tick = g->sim->now;
       prev->size = size;
       memcpy(prev->data, data + header, size);
-      fw_players_broadcast_datagram(g->net, &g->input.players, -1, data, w.stream.pos);
+      output_datagram(g, w, NULL);
    }
+   return true;
 }
 
 static void receive_objects(App *g, fw_net_message_t *e)
@@ -734,6 +770,27 @@ static size_t pack_frame(Match *m, int seat, float vy, bool grounded, const fw_m
    state(&w, &copy, seat);
    return w.stream.bad ? 0 : w.stream.pos;
 }
+// The offline authority sends a full update to one hypothetical peer with the
+// local player's inventory. Motion values have fixed widths. Scene pages use
+// no delta baseline; periodic tracks/releases retain their live cadence. Future
+// input, one-shot effects and transport retries cannot be predicted offline.
+bool gren_network_sample(const fw_game_t *game, fw_game_network_sample_t *out)
+{
+   App *g = game->state;
+   *out = (fw_game_network_sample_t){0};
+   if (!g || !g->sim || !g->level || g->input.me < 0 || g->input.me >= MAXP)
+      return false;
+   uint8_t data[FW_NET_PAYLOAD];
+   const fw_match_load_t *load = loading(g) ? &g->input.flow.load : NULL;
+   size_t payload = pack_frame(&g->sim->m, g->input.me, 0, false, load, data);
+   size_t size = fw_net_measure_message(FW_NET_SNAPSHOT, payload);
+   if (!size)
+      return false;
+   *out = (fw_game_network_sample_t){.bytes = size, .messages = 1,
+                                   .updates_per_second = FW_TICK_RATE / (double)SEND_INTERVAL};
+   return !playing(g) || send_objects(g, out);
+}
+
 // A reserved guest who missed this round can still watch its results.
 static bool receives_frame(const Match *m, int seat)
 {
@@ -767,7 +824,7 @@ void transmit(App *g)
          g->mp.rejected++;
    }
    if (sent && playing(g))
-      send_objects(g);
+      send_objects(g, NULL);
 }
 
 static void detach_attacks(App *g, int i);
@@ -1499,9 +1556,51 @@ void send_cmd(App *g, Cmd c)
    client_tick(g, c);
 }
 
+static bool check_offline_sample(App *g, fw_alloc_t *frame)
+{
+   fw_alloc_tmp_t scratch = fw_alloc_tmp_begin(frame);
+   App *before = fw_alloc_push_uninit_struct(frame, App);
+   Level *level = fw_alloc_push_uninit_struct(frame, Level);
+   if (!before || !level)
+   {
+      fw_alloc_tmp_end(&scratch);
+      return false;
+   }
+   memcpy(before, g, sizeof *before);
+   memcpy(level, g->level, sizeof *level);
+   fw_game_t game = {.state = g};
+   fw_game_network_sample_t full, again, tracks, idle, invalid;
+   bool ok = gren_network_sample(&game, &full) && gren_network_sample(&game, &again) &&
+             full.messages == 1 + SCENE_PAGES && full.bytes > FW_NET_PAYLOAD &&
+             full.bytes == again.bytes && full.messages == again.messages &&
+             full.updates_per_second == FW_TICK_RATE / (double)SEND_INTERVAL &&
+             full.updates_per_second == 20 && again.updates_per_second == full.updates_per_second &&
+             !memcmp(before, g, sizeof *before) && !memcmp(level, g->level, sizeof *level);
+   // One footprint is a 14-byte game header, 16-byte record and datagram tag.
+   g->level->tracks.marks.serial = 1;
+   g->level->tracks.marks.marks[0] = (fw_surface_mark_t){.tick = g->sim->m.ticks, .pressure = 200};
+   ok = ok && gren_network_sample(&game, &tracks) && tracks.bytes == full.bytes + 31 &&
+        tracks.messages == full.messages + 1;
+   g->level->tracks.marks.serial = 0;
+   g->sim->m.shotPages = 0;
+   ok = ok && gren_network_sample(&game, &idle) && idle.bytes < full.bytes &&
+        idle.messages == full.messages - SHOT_PAGES;
+   g->sim->m.powerTick = g->sim->m.ticks + 1;
+   ok = ok && !gren_network_sample(&game, &invalid);
+   memcpy(g->level, level, sizeof *level);
+   memcpy(g, before, sizeof *before);
+   fw_alloc_tmp_end(&scratch);
+   if (!ok)
+      fprintf(stderr, "Offline network size/purity check failed\n");
+   else
+      printf("Offline full update: %llu bytes in %llu messages, including scene data. PASS\n",
+             (unsigned long long)full.bytes, (unsigned long long)full.messages);
+   return ok;
+}
+
 // Exercise the wire format with all slots occupied. Run from the headless
 // test before a network is opened so corruption and ordering are deterministic.
-static bool check_wire(App *g)
+static bool check_wire(App *g, fw_alloc_t *frame)
 {
 #define VERIFY(condition)                                                           \
    do                                                                               \
@@ -1630,6 +1729,7 @@ static bool check_wire(App *g)
    }
    VERIFY(g->mp.target.prop[43].pos.z == -43 && g->sim->m.area[23].type == FIRE && g->sim->m.loot[127].gear.type == SAW);
    VERIFY(g->sim->m.loot[0].gear.type == EAGLE);
+   VERIFY(check_offline_sample(g, frame));
    // The authority owns control bodies and physical survivor limbs.
    unsigned spare = LODGE_NODES - g->level->lodge.fixedCount + CONTROL_COUNT + LIMB_CAPACITY;
    VERIFY(fw_entity_registry_available(g->reg) == spare);
@@ -1942,7 +2042,7 @@ bool network_checks(const App *host)
    g->lighting = host->lighting;
    g->guest = true;
    g->reg = fw_entity_registry_create_with_groups(host->game->frame, ENTITY_CAPACITY, 1);
-   bool ok = g->reg && grid_bind(g) && check_wire(g);
+   bool ok = g->reg && grid_bind(g) && check_wire(g, host->game->frame);
    if (g->reg)
       fw_entity_registry_close(g->reg);
    return ok;
