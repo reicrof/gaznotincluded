@@ -19,7 +19,8 @@ mkdir -p "$game/maps"
 install -m644 maps/grenville.glb maps/grenville.rooms "$game/maps/"
 "$bin/grenville" --check-lighting "$game/maps/grenville.glb"
 cp "$bin/grenville" README.md ENGINE_NOTES.md ASSET_IMPORT.md "$game/"
-cp -R assets "$game/"
+mkdir -p "$game/assets"
+cp "$bin/assets.zip" "$game/"
 # A development prefix may contain stale shaders for another backend.
 mkdir -p "$game/shaders"
 cp "$sdk"/bin/shaders/*."$suffix" "$bin/shaders/ground_mist.frag.$suffix" "$game/shaders/"
@@ -32,7 +33,7 @@ if [[ -f "$sdk/bin/assets/ui/names/cjk.fwn" ]]; then
     cp "$sdk/bin/assets/ui/names/cjk.fwn" "$game/assets/ui/names/"
 fi
 cp -R "$sdk/licenses" "$game/"
-tar --exclude=Grenville/assets/motion.glb -C "$stage" -czf "$stage/$archive" Grenville
+tar -C "$stage" -czf "$stage/$archive" Grenville
 cp -R "$game" dist/
 # Clean up the obsolete generated sidecar when refreshing an older package.
 rm -f -- dist/Grenville/maps/grenville.lighting

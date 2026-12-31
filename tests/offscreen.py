@@ -14,7 +14,7 @@ def preferences(home):
 def environment(home):
     home = Path(home).resolve()
     home.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home), XDG_CONFIG_HOME=str(home),
+    env = dict(os.environ, FW_ASSET_CACHE=str(home / "cache"), HOME=str(home), XDG_DATA_HOME=str(home), XDG_CONFIG_HOME=str(home),
                SDL_AUDIO_DRIVER="dummy", FW_TEST_OFFSCREEN="1", DHOP="0")
     if sys.platform == "darwin":
         # SDL uses Cocoa's Application Support directory. Metal still needs

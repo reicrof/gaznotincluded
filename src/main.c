@@ -1,5 +1,7 @@
 #include "grenville.h"
 #include <fieldwork/features.h>
+#include <fieldwork/paths.h>
+#include <SDL3/SDL_error.h>
 #if FW_HAS_COLLABORATION
 #include <fieldwork/collaboration.h>
 #include <SDL3/SDL_iostream.h>
@@ -64,6 +66,11 @@ static bool init(fw_game_t *game)
 {
    App *g = game->state;
    g->game = game;
+   if (!fw_asset_pack_wait())
+   {
+      fprintf(stderr, "%s\n", SDL_GetError());
+      return false;
+   }
    g->opts = *(const Launch *)game->launch;
    g->input.chosen = g->opts.selected;
 #if FW_HAS_COLLABORATION
@@ -656,13 +663,19 @@ int main(int argc, char **argv)
    configure_audio(&config);
    Session session = {config, module, o};
    configure_lodge(&session);
-   if (o.headless)
+   if (!fw_asset_pack_start("grenville"))
    {
-      if (!recording_config(&session.launch, &session.config))
-         return 2;
-      int result = fw_game_run_headless(&session.config, &session.module, &session.launch);
-      gren_recording_close(&session.launch);
-      return result;
+      fprintf(stderr, "%s\n", SDL_GetError());
+      return 2;
    }
-   return fw_game_with_display(&session.config, play, &session);
+   int result = 2;
+   if (!o.headless)
+      result = fw_game_with_display(&session.config, play, &session);
+   else if (recording_config(&session.launch, &session.config))
+   {
+      result = fw_game_run_headless(&session.config, &session.module, &session.launch);
+      gren_recording_close(&session.launch);
+   }
+   fw_asset_pack_stop();
+   return result;
 }

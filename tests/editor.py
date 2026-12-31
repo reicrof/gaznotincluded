@@ -3,6 +3,7 @@ import json
 import os
 import struct
 import shutil
+import zipfile
 import subprocess
 import sys
 import tempfile
@@ -99,8 +100,12 @@ with tempfile.TemporaryDirectory(prefix="gren-lights-") as tmp:
     # Restarts should see identical runtime files even if another build refreshes zig-out.
     for folder in ("assets", "shaders"):
         shutil.copytree(build / folder, root / folder)
+    shutil.copy2(build / "assets.zip", root / "assets.zip")
+    with zipfile.ZipFile(root / "assets.zip") as archive:
+        archive.extractall(root)
     for app in (checkout, package):
         app.mkdir()
+        (app / "assets.zip").symlink_to(root / "assets.zip")
         shutil.copy2(build / "editor_test", app / "editor_test")
         for folder in ("assets", "shaders"):
             (app / folder).symlink_to(root / folder, target_is_directory=True)

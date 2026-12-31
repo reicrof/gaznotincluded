@@ -1,4 +1,5 @@
 #include "grenville.h"
+#include <fieldwork/paths.h>
 #include <fieldwork/features.h>
 #if FW_HAS_COLLABORATION
 #include <fieldwork/collaboration.h>
@@ -402,13 +403,14 @@ bool network(App *g)
    close_net(g);
    Launch *o = &g->opts;
    g->guest = o->connect || o->code;
+   char roots[4096];
    fw_net_config_t cfg = {
        .protocol = 0x474e4914,
        .require_names = true,
        .dedicated = dedicated(g),
        .local_name = g->input.chosen,
        .capacity = MAXP - 1,
-       .roots = o->roots ? o->roots : "assets/network/directory.pem",
+       .roots = o->roots ? o->roots : fw_asset_file("assets/network/directory.pem", roots, sizeof roots),
        .directory = {"fieldwork.mynetgear.com", 42001, NULL},
        .route = o->relay && o->code ? FW_NET_ROUTE_RELAY : FW_NET_ROUTE_AUTO};
    if (o->directoryPort)

@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from character_glb import read_glb, write_glb
@@ -15,9 +16,12 @@ def reference_robot():
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    assets = binary.parent / "assets"
-    subprocess.run([binary, "--check-import", assets], check=True)
     with tempfile.TemporaryDirectory(prefix="grenville-rigs-") as temp:
+        with zipfile.ZipFile(binary.parent / "assets.zip") as archive:
+            assert "assets/motion.glb" not in archive.namelist()
+            archive.extractall(temp)
+        assets = Path(temp) / "assets"
+        subprocess.run([binary, "--check-import", assets], check=True)
         for src in assets.glob("*.glb"):
             dest = Path(temp) / src.name
             if src.name == "actor10.glb":

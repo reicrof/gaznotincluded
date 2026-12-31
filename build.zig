@@ -1,6 +1,7 @@
 const std = @import("std");
 const Build = std.Build;
 const Path = Build.LazyPath;
+const asset_build = @import("tools/assets_build.zig");
 const world_build = @import("tools/world_build.zig");
 const Optimize = std.builtin.OptimizeMode;
 
@@ -70,6 +71,7 @@ fn fieldwork(b: *Build, repo: []const u8, optimize: Optimize, sanitize: bool) En
         "include/fieldwork/fw_skylight.glsl",
         "include/fieldwork/volume_noise.glsl",
         "tools/fieldwork-shader",
+        "tools/fieldwork-assets",
         "include/SDL3/SDL.h",
         b.fmt("bin/shaders/scene.frag.{s}", .{shader_ext}),
         b.fmt("bin/shaders/shadow_fade.frag.{s}", .{shader_ext}),
@@ -271,7 +273,7 @@ fn launch(b: *Build, args: []const []const u8) *Build.Step.Run {
     return cmd;
 }
 
-fn imports(b: *Build) void {
+fn imports(b: *Build, engine: Engine) void {
     const source = b.option([]const u8, "unity-assets", "Original art directory for offline conversion") orelse
         b.graph.environ_map.get("UNITY_ASSETS") orelse "../BatteriesNotInvited/Assets";
     const blender = b.option([]const u8, "blender", "Blender executable for offline conversion") orelse "blender";
@@ -283,9 +285,13 @@ fn imports(b: *Build) void {
             convert.addArg("--check");
             b.step("check-import", "Verify offline imports against the installed GLBs").dependOn(&convert.step);
         } else {
-            const refresh = installTree(b, b.path("assets"), "assets");
-            refresh.dependOn(&convert.step);
-            b.step("reimport", "Convert, validate and install the source art").dependOn(refresh);
+            // Conversion mutates the tree after build configuration. Rescan
+            // the actual output of this explicit authoring command.
+            const refresh = asset_build.pack(b, engine.sdk, "Repack converted models");
+            refresh.addArgs(&.{ b.getInstallPath(.bin, "assets.zip"), "--skip", "assets/motion.glb", "assets", "assets" });
+            refresh.has_side_effects = true;
+            refresh.step.dependOn(&convert.step);
+            b.step("reimport", "Convert, validate and install the source art").dependOn(&refresh.step);
         }
     }
 }
@@ -301,7 +307,7 @@ fn defaultFieldwork(b: *Build) []const u8 {
     return preferred;
 }
 
-pub fn build(b: *Build) void {
+pub fn build(b: *Build) !void {
     const minimum = @import("build.zig.zon").minimum_zig_version;
     if (comptime @import("builtin").zig_version.order(std.SemanticVersion.parse(minimum) catch unreachable) == .lt)
         @compileError("Grenville requires Zig " ++ minimum ++ " or newer");
@@ -334,9 +340,13 @@ pub fn build(b: *Build) void {
         data.dependOn(tree);
     }
     data.dependOn(groundMist(b, engine));
-    const assets = installTree(b, b.path("assets"), "assets");
-    assets.dependOn(engine.check);
-    data.dependOn(assets);
+    // Run the native compressor alongside C compilation and shader staging.
+    const pack = asset_build.pack(b, engine.sdk, "Compress Grenville assets");
+    pack.step.dependOn(engine.check);
+    const zip = asset_build.output(pack, "assets.zip");
+    pack.addArgs(&.{ "--skip", "assets/motion.glb" });
+    try asset_build.source(b, pack, "assets", "assets");
+    data.dependOn(&b.addInstallFileWithDir(zip, .bin, "assets.zip").step);
     // Link source directories so an atomic F12 save replaces the tracked file.
     inline for (.{ "maps", "assets" }, .{ "map-source", "character-source" }) |dir, source_link| {
         const source = b.addSystemCommand(&.{ "ln", if (b.graph.host.result.os.tag == .macos) "-sfn" else "-sfnT", b.pathFromRoot(dir), b.getInstallPath(.bin, source_link) });
@@ -471,7 +481,7 @@ pub fn build(b: *Build) void {
     coop.addArgs(b.args orelse &.{"1"});
     b.step("test-network", "Run local co-op tests (default one guest)").dependOn(&coop.step);
 
-    imports(b);
+    imports(b, engine);
     const package = b.addSystemCommand(&.{ "bash", "tools/package.sh", b.getInstallPath(.bin, "") });
     package.addDirectoryArg(engine.sdk);
     package.step.dependOn(install);

@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-recording-") as tmp:
     # editor build must not replace the driver between a crash and recovery.
     source, build = build, root / "bin"
     build.mkdir()
-    for name in ("grenville", "editor_test"):
+    for name in ("grenville", "editor_test", "assets.zip"):
         shutil.copy2(source / name, build / name)
     for name in ("assets", "shaders"):
         (build / name).symlink_to(source / name, target_is_directory=True)

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import resource
 import shutil
+import zipfile
 import signal
 import subprocess
 import tempfile
@@ -20,6 +21,7 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     root = Path(tmp).resolve()
     exe = root / "editor_test"
     shutil.copy2(build / exe.name, exe)
+    shutil.copy2(build / "assets.zip", root / "assets.zip")
     for folder in ("assets", "shaders"):
         (root / folder).symlink_to(build / folder, target_is_directory=True)
     (root / "maps").mkdir()
@@ -70,8 +72,10 @@ with tempfile.TemporaryDirectory(prefix="grenville-replay-") as tmp:
     # Only survivor physics contributes to the authoritative simulation.
     actors = root / "character-source"
     actors.mkdir()
-    for asset in (root / "assets").glob("actor??.glb"):
-        shutil.copy2(asset, actors)
+    with zipfile.ZipFile(root / "assets.zip") as archive:
+        for name in archive.namelist():
+            if name.startswith("assets/actor") and name.endswith(".glb"):
+                (actors / Path(name).name).write_bytes(archive.read(name))
     for name, mode in (("actor10.glb", "play"), ("actor09.glb", "reject")):
         actor = actors / name
         doc, skin, tail = read_glb(actor)

@@ -59,6 +59,7 @@ def check(work, stack, room):
         # Resolve the server map relative to a disposable executable. The
         # installed development map-source link points at the actual project.
         shutil.copy2(bin_dir / "grenville", work / "grenville")
+        shutil.copy2(bin_dir / "assets.zip", work / "assets.zip")
         for name in ("assets", "shaders", "character-source"):
             if (bin_dir / name).exists():
                 (work / name).symlink_to(bin_dir / name, target_is_directory=True)

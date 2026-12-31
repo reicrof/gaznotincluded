@@ -1,4 +1,5 @@
 #include "grenville.h"
+#include <fieldwork/paths.h>
 #include "fieldwork_world.h"
 #define CHECK(x)                                                                          \
    do                                                                                     \
@@ -1699,7 +1700,9 @@ static bool siege_check(App *g)
 
 static void *read_asset(fw_game_t *game, const char *path, size_t *bytes)
 {
-   FILE *file = fopen(path, "rb");
+   char resolved[4096];
+   const char *file_path = fw_asset_file(path, resolved, sizeof resolved);
+   FILE *file = file_path ? fopen(file_path, "rb") : NULL;
    if (!file)
    {
       perror(path);
