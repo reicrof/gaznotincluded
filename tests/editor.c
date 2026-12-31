@@ -388,6 +388,24 @@ static void click(fw_game_t *game, float x, float y)
    REQUIRE(fw_game_click(game, (panel.width - 288 + x) * panel.scale, y * panel.scale));
 }
 
+// Fieldwork's input helper lacks the Command modifier used by F12 on macOS.
+bool tap_editor_shortcut(SDL_Scancode key)
+{
+   SDL_Event e = {.type = SDL_EVENT_KEY_DOWN};
+   e.key.scancode = key;
+#ifdef SDL_PLATFORM_MACOS
+   e.key.mod = SDL_KMOD_GUI;
+#else
+   e.key.mod = SDL_KMOD_CTRL;
+#endif
+   e.key.down = true;
+   if (!SDL_PushEvent(&e))
+      return false;
+   e.type = SDL_EVENT_KEY_UP;
+   e.key.down = false;
+   return SDL_PushEvent(&e);
+}
+
 static void click_world(fw_game_t *game, const fw_view_t *view, V point)
 {
    V pixel;
@@ -1144,7 +1162,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 6:
             REQUIRE(rendered == FW_EDITOR_MAP && visible_eye && fabsf(table_x - start - .25f) < .001f);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_RETURN, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_RETURN));
             break;
          case 7: REQUIRE(fw_game_tap_key(game, FW_KEY_R)); break;
          case 8:
@@ -1351,9 +1369,11 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          case 9:
             REQUIRE(fw_audio_listener_room(g->audio) == 0);
             click(game, 144, 374); // Audition selected
-            click(game, left + 807, 17); // Add menu
             break;
-         case 10: click(game, left + 821, 114); break; // Acoustic volume
+         case 10:
+            REQUIRE(fw_audio_listener_room(g->audio) == 2);
+            click(game, left + 49, panel.height - 43); // + Volume in the Sound hierarchy
+            break;
          case 11:
             REQUIRE(rooms->count == 6 && panel.dirty);
             click(game, 100, 102);
@@ -1383,7 +1403,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             fw_reverb_t p = rooms->volumes[5].reverb;
             REQUIRE(p.tail > 0 && p.tail < .61f && fabsf(p.reflections * .61f - p.tail * .41f) < .00001f);
             REQUIRE(p.decay == 1.55f && p.damping == .29f);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true})); // One undo restores both levels.
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_Z)); // One undo restores both levels.
             break;
          }
          case 18:
@@ -1393,7 +1413,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          case 19: click(game, 175, 563); break; // Reflections alone
          case 20:
             REQUIRE(rooms->volumes[5].reverb.reflections != .41f && rooms->volumes[5].reverb.tail == .61f);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_Z));
             break;
          case 21: click(game, 75, 482); break; // Close Advanced
          case 22:
@@ -1402,7 +1422,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 23:
             REQUIRE(rooms->volumes[5].reverb.reflections != .41f);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true})); // Shared undo
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_Z)); // Shared undo
             break;
          case 24:
             REQUIRE(rooms->volumes[5].reverb.reflections == .41f);
@@ -1415,19 +1435,19 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 27:
             REQUIRE(rooms->count == 5);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_Z));
             break;
          case 28:
             REQUIRE(rooms->count == 6);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Y, .ctrl = true})); // Redo
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_Y)); // Redo
             break;
          case 29:
             REQUIRE(rooms->count == 5);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_Z));
             break;
          case 30:
             REQUIRE(rooms->count == 6);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_S));
             break;
          case 31:
             REQUIRE(!panel.dirty);
@@ -1491,7 +1511,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          case 10: click(game, 64, panel.height - 42); break;
          case 11:
             REQUIRE(panel.dirty);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_S));
             break;
          case 12:
             REQUIRE(!panel.dirty);
@@ -1523,7 +1543,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 5:
             REQUIRE(!panel.selected && panel.dirty);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_Z, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_Z));
             break;
          case 6:
             REQUIRE(!panel.dirty);
@@ -1560,7 +1580,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 14:
             REQUIRE(panel.dirty);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_S));
             break;
          case 15:
             REQUIRE(!panel.dirty);
@@ -1599,7 +1619,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TEXT, .text = "Trail pine"}));
             REQUIRE(fw_game_tap_key(game, FW_KEY_RETURN));
             break;
-         case 9: REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true})); break;
+         case 9: REQUIRE(tap_editor_shortcut(SDL_SCANCODE_S)); break;
          case 10:
             REQUIRE(!panel.dirty);
             fw_game_exit(game, 0);
@@ -1660,7 +1680,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 5:
             REQUIRE(panel.dirty);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_S));
             break;
          case 6:
             REQUIRE(!panel.dirty && !g->map->actions[CONTROL_BUTTON][0].hit);
@@ -1726,7 +1746,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
             break;
          case 5:
             REQUIRE(l->inspector && panel.selected && panel.dirty);
-            REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+            REQUIRE(tap_editor_shortcut(SDL_SCANCODE_S));
             break;
          case 6:
             REQUIRE(!panel.dirty && l->hasLocal && l->saved.moon == 0);
@@ -1857,7 +1877,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          break;
       case 5:
          REQUIRE(l->draft.lamps[1].position.y == 7.5f && intensity > 3 && l->saved.moon == 1);
-         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+         REQUIRE(tap_editor_shortcut(SDL_SCANCODE_S));
          break;
       case 6:
          REQUIRE(l->saved.moon == 2 && l->saved.lamps[1].intensity == 4);
@@ -1891,7 +1911,7 @@ static void presented(fw_game_t *game, fw_frame_info_t info)
          click(game, 65, 257);   // Shadows
          click(game, 214, 257);  // Disable grid flicker
          click(game, mid, 296);  // Pulse
-         REQUIRE(fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = FW_KEY_S, .ctrl = true}));
+         REQUIRE(tap_editor_shortcut(SDL_SCANCODE_S));
          break;
       case 12:
          REQUIRE(l->saved.lamps[0].position.x < -20 && l->page == LIGHT_POWER && l->previewTime > 0);

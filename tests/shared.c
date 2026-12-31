@@ -6,6 +6,7 @@
 #include <inttypes.h>
 
 // Only the offscreen integration driver consumes these commands.
+bool tap_editor_shortcut(SDL_Scancode key);
 static bool (*initialize)(fw_game_t *);
 static void (*frame)(fw_game_t *, fw_frame_info_t);
 static void (*update)(fw_game_t *, bool);
@@ -124,7 +125,7 @@ static void poll_key(fw_game_t *game)
    }
    else if (key == 'z' || key == 'y')
    {
-      if (!fw_game_inject_input(game, (fw_game_input_t){.kind = FW_INPUT_TAP, .key = key == 'z' ? FW_KEY_Z : FW_KEY_Y, .ctrl = true}))
+      if (!tap_editor_shortcut(key == 'z' ? SDL_SCANCODE_Z : SDL_SCANCODE_Y))
          fw_game_exit(game, 2);
    }
    else if (key == 'v')

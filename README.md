@@ -119,7 +119,9 @@ In a source checkout, press **F12** during solo play. Choose **Map** or **Live**
 * **Map** shows the starting lodge. Move a chair, edit a lamp or change an interaction. The golden eye is present even if someone collected it during the match.
 * **Live** shows the paused game. A chair pushed outdoors stays there. Inspect it or move it for this run. With rewind enabled, the timeline belongs to Live.
 
-Press **F12** to continue the same run. **Ctrl+S** saves a map edit to the source file without replacing that run. Choose **Restart draft** or press **Ctrl+Enter** to try the new layout. **R** restarts using the in-memory map, **S** saves and restarts, and **Esc** cancels. A restart replaces the current round. Unsaved edits remain in F12. Packaged games use personal marker layers when no editable GLB is available.
+Use **Ctrl+Z** to undo, **Ctrl+Y** to redo and **Ctrl+S** to save the map without replacing the current run. On macOS, use **Cmd** in place of **Ctrl** for these shortcuts. Press **F12** to continue the same run.
+
+Choose **Restart draft** or press **Ctrl+Enter** (**Cmd+Return** on macOS) to try the new layout. **R** restarts using the in-memory map, **S** saves and restarts, and **Esc** cancels. A restart replaces the current round. Unsaved edits remain in F12. Packaged games use personal marker layers when no editable GLB is available.
 
 ## Tune the lodge lighting
 
